@@ -66,6 +66,27 @@ for name in ("btc", "blake"):
     if not port or not datadir:
         raise SystemExit(0)
 
+    if name == "blake":
+        conf = Path(datadir) / "bitcoin.conf"
+
+        if conf.is_file():
+            for line in conf.read_text().splitlines():
+                line = line.strip()
+
+                if not line or line.startswith("#"):
+                    continue
+
+                key, sep, value = line.partition("=")
+
+                if key.strip().lower() != "walletoldsigs":
+                    continue
+
+                if not sep or value.strip().lower() not in ("", "0", "false", "no"):
+                    raise SystemExit(
+                        "serve-dev: walletoldsigs is not allowed on the XBT node; "
+                        "the XBT wallet must always sign SIGHASH_UNIFIED"
+                    )
+
     cookie = next(
         (
             candidate

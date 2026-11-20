@@ -22,8 +22,83 @@ pre-fork coins is native: the coinbase input does not exist on the other chain,
 so the whole transaction is invalid there. That is the distinction between a
 "mingled" transaction that is safe and a post-fork transaction that is not.
 
-The strict statement is: **no UTXO that is valid on both chains may be a swap
-candidate.**
+The strict statement used by the guard is: **no UTXO that is valid on both
+chains may be a swap candidate.**
+
+That is a **sufficient** rule, not the only one. Replay protection is a property
+of the **spending transaction**, not of the coin's ancestry. A transaction can be
+made invalid on the other chain by a signature or by a consensus rule even when
+the coin it spends is shared. The XBT node implements exactly that.
+
+### Replay protection is a transaction property
+
+The XBT fork has an opt-in **`SIGHASH_UNIFIED`** (`0x20`) signature hash. It is
+specified in the node's `doc/unified-sighash.md` (the source is at
+`/home/mleku/s/bitcoinknots/bitcoin`; the BLAKE2b node is built from it). The
+important properties are:
+
+- a signature that sets the bit commits to the unified tagged-hash message;
+- the bit is **opt-in per signature**, not a property of the coin;
+- a node that does not implement it (Bitcoin Core) computes the legacy message
+  for the same byte, so the signature does not verify there;
+- signing opts in by default wherever the fork is scheduled; `-walletoldsigs`
+  is the explicit opt-out;
+- **protection attaches to the signature, not to the coins**: every output,
+  including a pre-fork/shared one, can be spent with an opted-in signature, and
+  that spend is invalid on Bitcoin.
+
+So a shared XBT UTXO spent by the XBT wallet, which signs opted-in by default on
+mainnet, is already replay-protected. It is not necessary for that coin to have
+post-fork ancestry. The screenshot's categorical point is correct: provenance
+and replay protection are different tools.
+
+The reverse direction is not symmetric. Bitcoin Core does not implement the
+unified sighash, and a BTC wallet signs the legacy message. A shared BTC UTXO
+spent from Bitcoin Core is valid on both chains unless the transaction is
+invalid on XBT for another consensus reason. The BIP-110/RDTS reduced-data rule
+is one such reason: an OP_RETURN above the 83-byte cap is rejected by the XBT
+node. Two cautions:
+
+- Bitcoin Core's own default `datacarriersize` is also 83 bytes, so a larger
+  OP_RETURN is **non-standard** on BTC and will not relay without raising that
+  policy. It is consensus-valid on BTC but not a reliable mempool-level
+  differentiator by default.
+- The clean, opt-in differentiator is on the XBT side (`SIGHASH_UNIFIED`). The
+  BTC side has no equivalent wallet-level opt-in in this tree.
+
+### What this means for the guard
+
+The guard's ancestry rule is **conservative**: it refuses a shared UTXO even
+when the XBT wallet would spend it with an opted-in signature. That is safe, but
+it is stricter than the transaction-level invariant requires. It remains the
+right default for the current funding path because:
+
+- `fund.Fund` uses `sendtoaddress`, which signs and broadcasts in one step; the
+  guard cannot inspect the signature or ask the other chain's mempool about the
+  signed transaction before it is broadcast;
+- the BTC leg's legacy signature has no equivalent protection, so a shared BTC
+  UTXO is genuinely replayable unless a BTC-only rule is added;
+- `-walletoldsigs` can turn the XBT protection off, and the guard cannot verify
+  that option before signing.
+
+The truly correct enforcement is transaction-level and comes after signing:
+
+1. build the funding transaction with explicit coin control, not
+   `sendtoaddress`;
+2. sign the XBT inputs with `ALL|UNIFIED` (the XBT wallet does this by default);
+3. before broadcast, ask the **other chain's mempool** to `testmempoolaccept`
+   the signed transaction;
+4. accept the funding only if the other chain rejects it. If the other chain
+   accepts it, the transaction is valid on both and must not be broadcast.
+
+For a shared XBT UTXO, step 3 should reject on Bitcoin Core with a script
+signature-hash failure; that is the proof. For a BTC-native UTXO, the XBT node
+rejects because the input does not exist. For a BTC shared UTXO with no
+differentiator, both chains accept and the funding is refused. This replaces the
+whole-wallet ancestry check with the actual transaction check and allows shared
+XBT coins safely.
+
+That path is not wired yet. Until it is, the conservative rejection stays.
 
 ## The enforcement
 
@@ -115,12 +190,18 @@ Core value and documents the Knots value.
   there is still height-only and treats every unconfirmed incoming coin as
   native. The new guard is wired into the CLI's node-wallet path, which is the
   path that currently moves money.
-- **Explicit coin control.** The guard checks the whole spendable wallet rather
-  than the exact inputs the funding transaction will use. That is conservative
-  and safe, but a wallet with many coins pays RPC cost, and a newly arrived
-  shared coin could theoretically race the send. The next step is explicit
-  input selection (`walletcreatefundedpsbt`/`fundrawtransaction` with
-  `add_inputs=false`) plus the same guard on the selected coins.
+- **Explicit coin control and the transaction-level check.** The guard checks
+  the whole spendable wallet rather than the exact inputs the funding
+  transaction will use. That is conservative and safe, but a wallet with many
+  coins pays RPC cost, and a newly arrived shared coin could theoretically race
+  the send. The next step is explicit input selection
+  (`walletcreatefundedpsbt`/`fundrawtransaction` with `add_inputs=false`), a
+  unified signature on XBT, and `testmempoolaccept` on the other chain before
+  broadcast. That is what makes a shared XBT UTXO usable without ancestry.
+- **XBT signing option.** Do not set `walletoldsigs=1` on an XBT node used for
+  swaps. The default opted-in signature is the replay protection; the opt-out
+  gives it up. The BTC node has no unified opt-in and must use native BTC coins
+  or a BTC-only consensus rule.
 - **Transaction index.** Confirmed non-wallet ancestors need `txindex=1`; the
   guard fails closed without it. The Start9 setup script keeps txindex opt-in
   (`--txindex`); the local rig enables it.

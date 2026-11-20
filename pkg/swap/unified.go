@@ -45,6 +45,41 @@ func requireUnifiedFundingSignatures(tx *chain.Tx) error {
 	return nil
 }
 
+// requireLegacyFundingSignatures proves that every input of a BTC funding
+// transaction did not opt into SIGHASH_UNIFIED.
+//
+// A unified signature is invalid on Bitcoin, so the BTC node would not have
+// relayed the transaction; checking here makes the taker's rule explicit. It
+// says nothing about the coin's ancestry: a shared BTC coin is acceptable to
+// the taker because the funder bears the replay risk, and the taker only needs
+// a signature that is valid on Bitcoin.
+func requireLegacyFundingSignatures(tx *chain.Tx) error {
+	if tx == nil {
+		return fmt.Errorf("no funding transaction")
+	}
+
+	if len(tx.Vin) == 0 {
+		return fmt.Errorf("the funding transaction has no inputs")
+	}
+
+	for index, input := range tx.Vin {
+		signature, err := witnessSignature(input.Witness)
+
+		if err != nil {
+			return fmt.Errorf("input %d: %w", index, err)
+		}
+
+		if signature[len(signature)-1] == byte(chain.SighashAllUnified) {
+			return fmt.Errorf(
+				"input %d is signed with SIGHASH_UNIFIED, which Bitcoin does not implement",
+				index,
+			)
+		}
+	}
+
+	return nil
+}
+
 // witnessSignature finds the DER signature in one input's witness.
 //
 // A P2WPKH witness is [signature, pubkey]. A P2WSH witness carries the items

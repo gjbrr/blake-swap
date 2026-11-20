@@ -73,6 +73,9 @@ type engineDomain struct {
 	// nodes are built per call from the vault's proxy address, so changing the proxy
 	// takes effect without restarting the worker.
 	btc, blake *chain.Node
+	// mainnet caches the network read used to enable the taker signature checks.
+	// nil means not read yet; the checks stay off if the read fails.
+	mainnet *bool
 }
 
 // newEngineDomain builds the engine domain over a vault and a relay dialer.
@@ -343,6 +346,7 @@ func (d *engineDomain) Handle(ctx context.Context, request proto.Request) proto.
 			view.Action(request.Command, swapID, "publish-blake-funded"), result))
 
 	case "engine.receive-blake-funded":
+		d.enableTakerChecks(ctx, engine)
 		result, err := engine.ReceiveBlakeFunding(ctx, swapID)
 
 		if err != nil {
@@ -363,6 +367,7 @@ func (d *engineDomain) Handle(ctx context.Context, request proto.Request) proto.
 			view.Action(request.Command, swapID, "publish-btc-funded"), result))
 
 	case "engine.receive-btc-funded":
+		d.enableTakerChecks(ctx, engine)
 		result, err := engine.ReceiveBTCFunding(ctx, swapID)
 
 		if err != nil {
@@ -1060,6 +1065,33 @@ func (d *engineDomain) build(ctx context.Context) (*swap.Engine, error) {
 	engine.Role = store.Alice
 
 	return engine, nil
+}
+
+// enableTakerChecks turns on the funding-signature checks when the proxy's
+// node is on Bitcoin mainnet. It is called only on the receive-funding path, so
+// a status or dashboard read does not pay an extra chain round trip. Regtest
+// has no shared history and its node wallet signs legacy, so the checks stay
+// off there.
+func (d *engineDomain) enableTakerChecks(ctx context.Context, engine *swap.Engine) {
+	if engine == nil || d.btc == nil {
+		return
+	}
+
+	if d.mainnet == nil {
+		info, err := d.btc.ChainInfo(ctx)
+
+		if err != nil {
+			return
+		}
+
+		mainnet := info.Chain == "main"
+		d.mainnet = &mainnet
+	}
+
+	if *d.mainnet {
+		engine.RequireUnifiedBlake = true
+		engine.RequireLegacyBTC = true
+	}
 }
 
 // buildFor is buildForCommand without a command name, for a caller that only reads.

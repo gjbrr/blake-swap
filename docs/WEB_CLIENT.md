@@ -60,6 +60,9 @@ TLS, and the proxy should be given its own allowlist and rate limit.
    names them. The defaults are `blake`, `btc`, `blake-watch` and `btc-watch`. The client
    shows whether the node can see each one; a wallet the node does not have is the most
    common reason a funding refuses.
+   **For swap funds, the application's tinywallet wallet should use a fresh seed.** Reusing a
+   seed from an existing chain wallet is not recommended; a new seed keeps the swap keys and
+   the chain wallet's history separate.
 5. **Relays.** Where the market and coordination are read from. One public relay is the
    default; anything `ws://` or `wss://` is accepted.
 

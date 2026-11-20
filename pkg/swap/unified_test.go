@@ -56,3 +56,18 @@ func TestRequireUnifiedFundingSignaturesP2WSH(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRequireLegacyFundingSignatures(t *testing.T) {
+	legacy, pub := witnessSignatureForTest(t, 0x01)
+	unified, _ := witnessSignatureForTest(t, byte(chain.SighashAllUnified))
+
+	ok := &chain.Tx{Vin: []chain.Vin{{Witness: []string{legacy, pub}}}}
+	if err := requireLegacyFundingSignatures(ok); err != nil {
+		t.Fatal(err)
+	}
+
+	bad := &chain.Tx{Vin: []chain.Vin{{Witness: []string{unified, pub}}}}
+	if err := requireLegacyFundingSignatures(bad); err == nil {
+		t.Fatal("a unified BTC signature was accepted")
+	}
+}

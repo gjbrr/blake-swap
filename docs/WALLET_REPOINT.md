@@ -55,7 +55,9 @@ scheduled, which makes the spend invalid on Bitcoin regardless of the coin's anc
 `wallet.Profile.UnifiedSighash()` selects that path, `domain.Send` and `domain.SignPSBT` use the
 unified digest, and `Native` does not filter pre-fork coins for a unified profile. A pre-fork
 coin spent by the XBT wallet is therefore safe. The **BTC** wallet has no unified bit; a pre-fork
-or otherwise shared BTC coin remains unsafe, and the node-wallet provenance guard refuses it.
+or otherwise shared BTC coin can be replayed, so the funder bears that risk. The taker only
+requires the BTC signature to be a Bitcoin-valid legacy signature. The optional `pkg/native`
+guard is not wired into the CLI or the app.
 The height is a deployment parameter: zero is right for the regtest rig, whose chains diverge at
 genesis, and must be set for mainnet BLAKE.
 

@@ -119,7 +119,8 @@ daemon=0
 # Regtest has no fee estimation; without this sendtoaddress fails.
 fallbackfee=0.0001
 
-# The provenance guard asks the opposite chain whether a transaction is in its
+# The optional pkg/native guard (not wired into the CLI now) asks the opposite
+# chain whether a transaction is in its
 # mempool or confirmed chain. getmempoolentry needs no index; txindex lets a
 # confirmed transaction that has already left the mempool still be found.
 # persistmempool/maxmempool keep a low-fee transaction available for that query.

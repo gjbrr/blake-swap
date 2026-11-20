@@ -85,6 +85,13 @@ type Engine struct {
 	// shared coin spent with a legacy signature would be valid on Bitcoin; it
 	// is false on regtest, where there is no shared history.
 	RequireUnifiedBlake bool
+	// RequireLegacyBTC makes a taker reject BTC funding whose input signatures
+	// are SIGHASH_UNIFIED. A unified signature is invalid on Bitcoin, so a
+	// funding that carries one is not a Bitcoin transaction the taker can use.
+	// Shared and BTC-only coins are otherwise both acceptable; the funder bears
+	// the replay risk of a shared coin, and the taker only accepts a signature
+	// that is valid on Bitcoin.
+	RequireLegacyBTC bool
 	// TestMode enables the commands that exist to drive tests, such as Advance.
 	TestMode bool
 	// Funding is the fee and rig policy funding commands use.

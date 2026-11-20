@@ -28,7 +28,6 @@ import (
 	"github.com/gjbrr/blake-swap/pkg/fund"
 	"github.com/gjbrr/blake-swap/pkg/htlc"
 	"github.com/gjbrr/blake-swap/pkg/model"
-	"github.com/gjbrr/blake-swap/pkg/native"
 	"github.com/gjbrr/blake-swap/pkg/nodeconfig"
 	"github.com/gjbrr/blake-swap/pkg/nostr"
 	"github.com/gjbrr/blake-swap/pkg/reconcile"
@@ -2636,19 +2635,12 @@ func buildEngine() (*swap.Engine, func(), error) {
 	}
 
 	if fork > 0 {
-		// The XBT wallet signs SIGHASH_UNIFIED, so its coin's ancestry does not
-		// matter; the taker checks the signature instead. The BTC wallet has no
-		// unified bit, so its funding wallet still needs the native guard.
-		btcGuard := native.New(native.Wrap(btcNode), native.Wrap(blakeNode), fork)
-
-		if raw := strings.TrimSpace(os.Getenv("BLAKE_SWAP_NATIVE_WAIT_SECONDS")); raw != "" {
-			if seconds, err := strconv.Atoi(raw); err == nil && seconds > 0 {
-				btcGuard.WaitTimeout = time.Duration(seconds) * time.Second
-			}
-		}
-
-		engine.NativeBTC = btcGuard
+		// The XBT wallet signs SIGHASH_UNIFIED, so any shared or XBT-only coin
+		// is XBT-only when spent. The BTC wallet signs legacy, and a shared BTC
+		// coin is the funder's replay risk; the taker only needs to reject a
+		// signature that is not valid on Bitcoin. No UTXO-origin guard remains.
 		engine.RequireUnifiedBlake = true
+		engine.RequireLegacyBTC = true
 	}
 
 	settlementTarget, err := feeTargetBlocksFromEnv()

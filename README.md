@@ -69,6 +69,7 @@ without a public relay, a live chain or the nostrino gateway:
 ```bash
 scripts/test-nodes start     # the two regtest nodes (the demo does this too)
 make demo                    # one command: wallets, two participants, full swap
+make flow                    # happy, refund, recovery, market and the nostrino pull
 ```
 
 `make demo` runs the real engine, real HTLC funding/claims, real PSBT
@@ -76,6 +77,13 @@ finalisation and the real file coordination protocol against the regtest rig.
 It prints the swap id, every stage, the final states and a workdir with logs,
 records and sourceable participant environments. See
 [`docs/DEMO.md`](docs/DEMO.md).
+
+`make flow` runs the proven command-line scenarios: happy path, both-leg
+refund, recovery from chain evidence only, market negotiation and settlement,
+and a local two-chain nostrino gateway pull. See
+[`docs/CLI_FLOW.md`](docs/CLI_FLOW.md). `make nostrino-live` diagnoses a public
+gateway instead of the local one; the results and the two-chain sync evidence
+are in [`docs/NOSTRINO_PULL.md`](docs/NOSTRINO_PULL.md).
 
 > **Status note, 2026-11-20.** The CLI path above is the path that works today.
 > The browser build currently has no usable money path: node-wallet RPC is

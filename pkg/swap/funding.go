@@ -127,6 +127,7 @@ func (e *Engine) fundOptions(ch chain.Chain) fund.Options {
 	return fund.Options{
 		Wallet:          wallet,
 		WatchWallet:     watch,
+		SkipWatchOnly:   e.SkipWatchOnly,
 		FeeRate:         e.Funding.FeeRate,
 		FeeTargetBlocks: e.Funding.FeeTargetBlocks,
 		FeeMultiplier:   e.Funding.FeeMultiplier,

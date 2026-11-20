@@ -69,6 +69,11 @@ type Engine struct {
 	BlakeWallet, BTCWallet string
 	// WatchWallets are the watch-only wallet names per chain.
 	BlakeWatchWallet, BTCWatchWallet string
+	// SkipWatchOnly disables the pre-funding watch-only descriptor import.
+	// It is for a flow that only needs the signing wallet (and for regtest,
+	// where importing a new descriptor rescans the whole chain). The signing
+	// path is unaffected; recovery imports are separate.
+	SkipWatchOnly bool
 	// TestMode enables the commands that exist to drive tests, such as Advance.
 	TestMode bool
 	// Funding is the fee and rig policy funding commands use.

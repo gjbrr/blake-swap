@@ -2620,6 +2620,7 @@ func buildEngine() (*swap.Engine, func(), error) {
 	engine.BlakeWatchWallet = watchWalletFromEnv("BLAKE_SWAP_BLAKE_WATCH_WALLET", engine.BlakeWallet)
 	engine.BTCWatchWallet = watchWalletFromEnv("BLAKE_SWAP_BTC_WATCH_WALLET", engine.BTCWallet)
 	engine.TestMode = os.Getenv("BLAKE_SWAP_TEST_MODE") == "1"
+	engine.SkipWatchOnly = envBool("BLAKE_SWAP_SKIP_WATCH_ONLY")
 
 	settlementTarget, err := feeTargetBlocksFromEnv()
 	if err != nil {
@@ -2913,6 +2914,16 @@ func fundingFeeTargetBlocksFromEnv(which chain.Chain) (int64, error) {
 	}
 
 	return target, nil
+}
+
+// envBool reads a boolean switch that defaults off.
+func envBool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+
+	return false
 }
 
 // autoMine reads the regtest auto-mine switch, defaulting on like the reference.

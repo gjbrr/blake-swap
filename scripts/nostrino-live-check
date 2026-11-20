@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+#
+# nostrino-live-check - can a public gateway actually serve both chains?
+#
+# A probe is only a P2P handshake. This checks the two things a wallet needs
+# beyond it:
+#   * the node advertises NODE_COMPACT_FILTERS (0x40), and
+#   * a light client can pull verified chain data through the relay/gateway,
+#     starting from the published BLAKE checkpoint.
+#
+# It is a diagnostic, not the deterministic proof. The deterministic proof is
+# `scripts/cli-flow nostrino`, which runs torly, nostrino-bridge and both local
+# regtest nodes on this machine.
+#
+# Usage:
+#   scripts/nostrino-live-check [--gateway PUBKEY] [--relay URL] [--profile FILE]
+#
+# Defaults: the gateway that serves both chains on swaprelay.smesh.lol, the
+# published BLAKE profile under ~/.local/state/gateway-watch, and the installed
+# nostrino tools. Exit 0 only when both chains can be probed and the BLAKE
+# checkpoint sync adds data.
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+NOSTRINO_REPO="${NOSTRINO_REPO:-$HOME/s/tinygo/nostrino}"
+BIN="${NOSTRINO_BIN:-$HOME/.local/bin}"
+GATEWAY="${NOSTRINO_GATEWAY:-8964ed8cae7cb41286f9dc56344154f9491eace55ad6a18d7fb025ac02ec18a7}"
+RELAY="${NOSTRINO_RELAY:-wss://swaprelay.smesh.lol}"
+PROFILE="${NOSTRINO_PROFILE:-$HOME/.local/state/gateway-watch/blake.json}"
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --gateway) GATEWAY="${2:?}"; shift 2 ;;
+        --relay) RELAY="${2:?}"; shift 2 ;;
+        --profile) PROFILE="${2:?}"; shift 2 ;;
+        -h|--help)
+            sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        *) echo "unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
+
+if [[ ! -x "$BIN/nostrino-probe" || ! -x "$BIN/nostrino-neutrino" ]]; then
+    if [[ ! -d "$NOSTRINO_REPO" ]]; then
+        echo "no nostrino tools in $BIN and no checkout at $NOSTRINO_REPO" >&2
+        exit 2
+    fi
+    if [[ -x "$HOME/.local/goroot/bin/go" ]]; then
+        export GOROOT="$HOME/.local/goroot"
+        export PATH="$GOROOT/bin:$PATH"
+    fi
+    ( cd "$NOSTRINO_REPO" && go build -o "$BIN/nostrino-probe" ./cmd/nostrino-probe )
+    ( cd "$NOSTRINO_REPO" && go build -o "$BIN/nostrino-neutrino" ./cmd/nostrino-neutrino )
+fi
+
+if [[ ! -f "$PROFILE" ]]; then
+    echo "no BLAKE profile at $PROFILE" >&2
+    exit 2
+fi
+
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/nostrino-live.XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT
+
+FAILED=0
+say() { printf '%s\n' "$*"; }
+
+probe() {
+    local chain=$1 attempt out
+    for attempt in 1 2 3 4; do
+        out="$("$BIN/nostrino-probe" -gateway "$GATEWAY" -relay "$RELAY" \
+            -chain "$chain" -timeout 30s 2>&1 || true)"
+        if [[ "$out" == *'"ok":true'* ]]; then
+            printf '%s\n' "$out"
+            return 0
+        fi
+        # The monitor on this machine uses the same gateway; a per-client
+        # session limit is a transient collision, not a dead chain.
+        if [[ "$out" == *'session limit'* && "$attempt" -lt 4 ]]; then
+            sleep 10
+            continue
+        fi
+        printf '%s\n' "$out"
+        return 0
+    done
+}
+
+say "NOSTRINO LIVE CHECK"
+say "==================="
+say "gateway: $GATEWAY"
+say "relay:   $RELAY"
+say
+
+BTC_PROBE="$(probe btc)"
+BLAKE_PROBE="$(probe blake)"
+
+say "BTC probe:   $BTC_PROBE"
+say "BLAKE probe: $BLAKE_PROBE"
+say
+
+if [[ "$BTC_PROBE" == *'session limit'* || "$BLAKE_PROBE" == *'session limit'* ]]; then
+    say "NOTE: the gateway refused a stream at its per-client session limit;"
+    say "      this machine's watch-gateway.py uses the same key. Stop it or"
+    say "      raise the gateway's -max-sessions-per-client and retry."
+fi
+
+btc_ok=0
+blake_ok=0
+
+if [[ "$BTC_PROBE" == *'"ok":true'* ]]; then
+    btc_ok=1
+    if python3 - "$BTC_PROBE" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+raise SystemExit(0 if d.get("services", 0) & 0x40 else 1)
+PY
+    then
+        say "PASS: BTC advertises NODE_COMPACT_FILTERS"
+    else
+        say "FAIL: BTC handshake works but the node does not advertise NODE_COMPACT_FILTERS (0x40)."
+        say "      Enable blockfilterindex=1 and peerblockfilters=1 on the BTC node, then restart the gateway."
+        FAILED=1
+    fi
+else
+    say "FAIL: BTC gateway did not answer"
+    FAILED=1
+fi
+
+if [[ "$BLAKE_PROBE" == *'"ok":true'* ]]; then
+    blake_ok=1
+else
+    say "FAIL: BLAKE gateway did not answer"
+    FAILED=1
+fi
+
+if [[ "$blake_ok" == "1" ]]; then
+    say
+    say "BLAKE checkpoint sync (bounded to 2 minutes)"
+    set +e
+    OUT="$("$BIN/nostrino-neutrino" -gateway "$GATEWAY" -relay "$RELAY" \
+        -chain blake -profile "$PROFILE" -store "$TMP/blake" \
+        -timeout 2m -json 2>"$TMP/blake.err")"
+    CODE=$?
+    set -e
+    if [[ $CODE -ne 0 ]]; then
+        say "FAIL: $OUT"
+        tail -5 "$TMP/blake.err" || true
+        FAILED=1
+    else
+        say "$OUT"
+        if python3 - "$OUT" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+added = d.get("headers_added", 0) + d.get("filter_headers_added", 0) + d.get("filters_added", 0)
+tip = d.get("tip_height", 0)
+peer = d.get("peer_tip", 0)
+raise SystemExit(0 if added > 0 or (peer and tip >= peer) else 1)
+PY
+        then
+            say "PASS: BLAKE pulled data from the gateway"
+        else
+            say "FAIL: BLAKE probe works, but the client added no data."
+            say "      The published checkpoint is not leading to the gateway's active chain,"
+            say "      or getheaders is being answered from a different chain."
+            FAILED=1
+        fi
+    fi
+fi
+
+if [[ "$btc_ok" == "0" || "$blake_ok" == "0" || "$FAILED" != "0" ]]; then
+    say
+    say "RESULT: not both chains are usable through this gateway."
+    say "For the deterministic, local two-chain proof: scripts/cli-flow nostrino"
+    exit 1
+fi
+
+say
+say "RESULT: both chains probed and BLAKE pulled data through the gateway."

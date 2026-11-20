@@ -1,0 +1,668 @@
+#!/usr/bin/env bash
+#
+# cli-flow - the proven command-line path through every swap scenario.
+#
+# Scenarios:
+#   happy      offer, accept, fund both legs, claim, reveal, complete
+#   refund     fund both legs, mine to both timeouts, refund both legs
+#   recovery   lose every announcement; recover only from chain evidence
+#   market     local relay: market offer -> take -> match -> settle
+#   nostrino   a two-chain nostrino gateway over a local relay; sync both chains
+#   all        every scenario above
+#
+# The chain is the project's regtest rig. The happy/refund/recovery scenarios use
+# the file coordination transport; market uses a local Nostr relay; nostrino uses
+# torly plus nostrino-bridge, both local.
+#
+# Usage:
+#   scripts/cli-flow [--workdir DIR] [--keep|--clean] [--no-build] [--watch]
+#                    [happy|refund|recovery|market|nostrino|all]
+#
+# Exit status is non-zero if any requested scenario fails.
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+WORKDIR=""
+KEEP=1
+DO_BUILD=1
+SCENARIOS=()
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --workdir) WORKDIR="${2:?--workdir needs a value}"; shift 2 ;;
+        --keep) KEEP=1; shift ;;
+        --clean) KEEP=0; shift ;;
+        --no-build) DO_BUILD=0; shift ;;
+        --watch) SKIP_WATCH=0; shift ;;
+        happy|refund|recovery|market|nostrino|all) SCENARIOS+=("$1"); shift ;;
+        -h|--help|help)
+            sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        *) echo "unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
+
+if [[ ${#SCENARIOS[@]} -eq 0 ]]; then
+    SCENARIOS=(all)
+fi
+
+if [[ -n "${GOROOT:-}" && ! -x "$GOROOT/bin/go" ]]; then
+    unset GOROOT
+fi
+
+if [[ -z "${GOROOT:-}" && -x "$HOME/.local/goroot/bin/go" ]]; then
+    export GOROOT="$HOME/.local/goroot"
+    export PATH="$GOROOT/bin:$PATH"
+fi
+
+if [[ -z "${WORKDIR:-}" ]]; then
+    WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/blake-swap-flow.XXXXXX")"
+fi
+
+mkdir -p "$WORKDIR"
+WORKDIR="$(cd "$WORKDIR" && pwd)"
+BIN="$WORKDIR/bin"
+mkdir -p "$BIN"
+
+CLI="${BLAKE_SWAP_CLI:-$BIN/blake-swap-cli}"
+RELAY_BIN="$BIN/blake-swap-relay"
+NOSTRINO_REPO="${NOSTRINO_REPO:-$HOME/s/tinygo/nostrino}"
+TORLY_REPO="${TORLY_REPO:-$HOME/s/tinygo/torly}"
+TORLY_BIN="${TORLY_BIN:-$TORLY_REPO/torly}"
+NOSTRINO_BIN="$BIN"
+
+RIG_ROOT="${BLAKE_SWAP_TEST_ROOT:-$HOME/.blake-swap-test}"
+BTC_CLI="${BLAKE_SWAP_BTC_CLI:-$HOME/s/bitcoin-core/bin/bitcoin-cli}"
+BLAKE_CLI="${BLAKE_SWAP_BLAKE_CLI:-$HOME/s/bitcoin-blake2b/bin/bitcoin-cli}"
+BTC_DATADIR="${BLAKE_SWAP_BTC_DATADIR:-$RIG_ROOT/btc}"
+BLAKE_DATADIR="${BLAKE_SWAP_BLAKE_DATADIR:-$RIG_ROOT/blake}"
+
+BLAKE_AMOUNT="${BLAKE_SWAP_FLOW_BLAKE:-0.001}"
+SATS="${BLAKE_SWAP_FLOW_SATS:-25000}"
+# The pre-funding watch-only import rescans the whole regtest chain for every
+# new HTLC descriptor. The flow skips it for speed; `--watch` exercises it.
+SKIP_WATCH="${BLAKE_SWAP_FLOW_SKIP_WATCH:-1}"
+
+say() { printf '%s\n' "$*"; }
+section() { echo; say "========== $* =========="; }
+
+FAILED=()
+PASSED=()
+
+cleanup() {
+    local pid
+    for pid in "${BRIDGE_PID:-}" "${TORLY_PID:-}" "${RELAY_PID:-}"; do
+        if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+        fi
+    done
+    if [[ "$KEEP" == "0" ]]; then
+        rm -rf "$WORKDIR"
+    else
+        say
+        say "workdir: $WORKDIR (kept; use --clean to remove)"
+    fi
+}
+trap cleanup EXIT
+
+rpc() {
+    local cli=$1 datadir=$2; shift 2
+    "$cli" -datadir="$datadir" -rpcclienttimeout=600 "$@"
+}
+
+wallet_loaded() { rpc "$1" "$2" listwallets 2>/dev/null | grep -q "\"$3\""; }
+wallet_exists() { rpc "$1" "$2" listwalletdir 2>/dev/null | grep -q "\"$3\""; }
+
+ensure_wallet() {
+    local label=$1 cli=$2 datadir=$3 name=$4 watch=${5:-0}
+
+    if ! wallet_exists "$cli" "$datadir" "$name"; then
+        if [[ "$watch" == "1" ]]; then
+            rpc "$cli" "$datadir" createwallet "$name" true false "" false true >/dev/null
+        else
+            rpc "$cli" "$datadir" createwallet "$name" >/dev/null
+        fi
+    fi
+
+    if ! wallet_loaded "$cli" "$datadir" "$name"; then
+        rpc "$cli" "$datadir" loadwallet "$name" >/dev/null 2>&1 || true
+    fi
+
+    # Descriptor imports fail while a just-loaded wallet is rescanning.
+    local info
+    for _ in $(seq 1 60); do
+        info="$(rpc "$cli" "$datadir" -rpcwallet="$name" getwalletinfo 2>/dev/null || true)"
+        [[ "$info" != *'"rescanning": true'* ]] && return 0
+        sleep 1
+    done
+}
+
+balance() { rpc "$1" "$2" -rpcwallet="$3" getbalance 2>/dev/null | tr -d '\r' || echo 0; }
+
+ensure_rig() {
+    if ! timeout 10 "$BTC_CLI" -datadir="$BTC_DATADIR" getblockcount >/dev/null 2>&1 ||
+       ! timeout 10 "$BLAKE_CLI" -datadir="$BLAKE_DATADIR" getblockcount >/dev/null 2>&1; then
+        section "starting the regtest rig"
+        "$ROOT/scripts/test-nodes" start >/dev/null
+    fi
+}
+
+ensure_funds() {
+    local btc_alice btc_bob blake_alice blake_bob addr
+
+    ensure_wallet BTC "$BTC_CLI" "$BTC_DATADIR" alice 0
+    ensure_wallet BTC "$BTC_CLI" "$BTC_DATADIR" bob 0
+    ensure_wallet BTC "$BTC_CLI" "$BTC_DATADIR" alice-watch 1
+    ensure_wallet BTC "$BTC_CLI" "$BTC_DATADIR" bob-watch 1
+    ensure_wallet BLAKE "$BLAKE_CLI" "$BLAKE_DATADIR" alice 0
+    ensure_wallet BLAKE "$BLAKE_CLI" "$BLAKE_DATADIR" bob 0
+    ensure_wallet BLAKE "$BLAKE_CLI" "$BLAKE_DATADIR" alice-watch 1
+    ensure_wallet BLAKE "$BLAKE_CLI" "$BLAKE_DATADIR" bob-watch 1
+
+    btc_alice="$(balance "$BTC_CLI" "$BTC_DATADIR" alice)"
+    btc_bob="$(balance "$BTC_CLI" "$BTC_DATADIR" bob)"
+    blake_alice="$(balance "$BLAKE_CLI" "$BLAKE_DATADIR" alice)"
+    blake_bob="$(balance "$BLAKE_CLI" "$BLAKE_DATADIR" bob)"
+
+    if awk -v v="$btc_alice" 'BEGIN { exit !(v < 1) }'; then
+        addr="$(rpc "$BTC_CLI" "$BTC_DATADIR" -rpcwallet=alice getnewaddress)"
+        rpc "$BTC_CLI" "$BTC_DATADIR" -rpcwallet=alice generatetoaddress 101 "$addr" >/dev/null
+    fi
+    if awk -v v="$btc_bob" 'BEGIN { exit !(v < 1) }'; then
+        addr="$(rpc "$BTC_CLI" "$BTC_DATADIR" -rpcwallet=bob getnewaddress)"
+        rpc "$BTC_CLI" "$BTC_DATADIR" -rpcwallet=bob generatetoaddress 101 "$addr" >/dev/null
+    fi
+
+    ensure_wallet BLAKE "$BLAKE_CLI" "$BLAKE_DATADIR" rig 0
+    if awk -v v="$blake_alice" 'BEGIN { exit !(v < 1) }' ||
+       awk -v v="$blake_bob" 'BEGIN { exit !(v < 1) }'; then
+        local a b
+        a="$(rpc "$BLAKE_CLI" "$BLAKE_DATADIR" -rpcwallet=alice getnewaddress)"
+        b="$(rpc "$BLAKE_CLI" "$BLAKE_DATADIR" -rpcwallet=bob getnewaddress)"
+        rpc "$BLAKE_CLI" "$BLAKE_DATADIR" -rpcwallet=rig sendtoaddress "$a" 50 >/dev/null
+        rpc "$BLAKE_CLI" "$BLAKE_DATADIR" -rpcwallet=rig sendtoaddress "$b" 50 >/dev/null
+        rpc "$BLAKE_CLI" "$BLAKE_DATADIR" -rpcwallet=rig generatetoaddress 1 \
+            "$(rpc "$BLAKE_CLI" "$BLAKE_DATADIR" -rpcwallet=rig getnewaddress)" >/dev/null
+    fi
+}
+
+build_tools() {
+    if [[ "$DO_BUILD" == "1" ]]; then
+        section "building the tools"
+        ( cd "$ROOT" && go build -o "$CLI" ./cmd/blake-swap-cli )
+        ( cd "$ROOT" && go build -o "$RELAY_BIN" ./cmd/blake-swap-relay )
+        say "  blake-swap-cli and blake-swap-relay"
+    fi
+
+    if [[ ! -x "$CLI" ]]; then
+        echo "no CLI at $CLI; rerun without --no-build" >&2
+        exit 2
+    fi
+}
+
+build_nostrino() {
+    if [[ ! -d "$NOSTRINO_REPO" ]]; then
+        echo "no nostrino checkout at $NOSTRINO_REPO" >&2
+        return 1
+    fi
+
+    section "building nostrino"
+    ( cd "$NOSTRINO_REPO" && go build -o "$NOSTRINO_BIN/nostrino-bridge" ./cmd/nostrino-bridge )
+    ( cd "$NOSTRINO_REPO" && go build -o "$NOSTRINO_BIN/nostrino-neutrino" ./cmd/nostrino-neutrino )
+    ( cd "$NOSTRINO_REPO" && go build -o "$NOSTRINO_BIN/nostrino-probe" ./cmd/nostrino-probe )
+    say "  nostrino-bridge, nostrino-neutrino, nostrino-probe"
+}
+
+make_key() {
+    local path=$1
+    if [[ ! -s "$path" ]]; then
+        od -An -tx1 -N32 /dev/urandom | tr -d ' \n' > "$path"
+        chmod 600 "$path"
+    fi
+}
+
+BASE=""
+TRANSPORT="file"
+RELAYS=""
+MSG_DIR=""
+RELAY_PORT=""
+ID=""
+
+new_pair() {
+    local name=$1 transport=$2
+    BASE="$WORKDIR/$name"
+    rm -rf "$BASE"
+    mkdir -p "$BASE/alice" "$BASE/bob" "$BASE/logs" "$BASE/messages"
+    make_key "$BASE/alice.key"
+    make_key "$BASE/bob.key"
+    TRANSPORT="$transport"
+    MSG_DIR="$BASE/messages"
+    RELAYS=""
+
+    if [[ "$transport" == "nostr" ]]; then
+        RELAYS="ws://127.0.0.1:$RELAY_PORT"
+    fi
+
+    ID=""
+}
+
+env_for() {
+    local side=$1
+    printf '%s\n' \
+        "BLAKE_SWAP_STATE_DIR=$BASE/$side" \
+        "BLAKE_SWAP_MESSAGE_DIR=$MSG_DIR" \
+        "BLAKE_SWAP_ROLE=$side" \
+        "BLAKE_SWAP_TRANSPORT=$TRANSPORT" \
+        "BLAKE_SWAP_PARTICIPANT_KEY_FILE=$BASE/$side.key" \
+        "BLAKE_SWAP_BTC_DATADIR=$BTC_DATADIR" \
+        "BLAKE_SWAP_BLAKE_DATADIR=$BLAKE_DATADIR" \
+        "BLAKE_SWAP_BTC_CLI=$BTC_CLI" \
+        "BLAKE_SWAP_BLAKE_CLI=$BLAKE_CLI" \
+        "BLAKE_SWAP_BTC_WALLET=$side" \
+        "BLAKE_SWAP_BLAKE_WALLET=$side" \
+        "BLAKE_SWAP_AUTO_MINE=1" \
+        "BLAKE_SWAP_TEST_MODE=1" \
+        "BLAKE_SWAP_SKIP_WATCH_ONLY=$SKIP_WATCH" \
+        "BLAKE_SWAP_NOSTR_RELAYS=$RELAYS"
+}
+
+run_env() {
+    local side=$1; shift
+    local -a envs=()
+    local kv
+    while IFS= read -r kv; do
+        [[ -n "$kv" ]] && envs+=("$kv")
+    done < <(env_for "$side")
+    env "${envs[@]}" "$CLI" "$@"
+}
+
+run_as() {
+    local side=$1 log=$2; shift 2
+    if ! run_env "$side" "$@" >"$BASE/logs/$log.log" 2>&1; then
+        echo
+        echo "FAILED: $side $*  (log: $BASE/logs/$log.log)"
+        tail -50 "$BASE/logs/$log.log"
+        return 1
+    fi
+}
+
+assert_state() {
+    local side=$1 id=$2 want=$3
+    local got
+    got="$(run_env "$side" show "$id" 2>/dev/null | awk '/^state:/{print $2; exit}')"
+    if [[ "$got" != "$want" ]]; then
+        echo "state mismatch for $side $id: got '$got', want '$want'" >&2
+        return 1
+    fi
+    say "  $side: $got"
+}
+
+alice_pub() {
+    run_env alice coord-key | awk '/public key:/{print $3; exit}'
+}
+
+new_swap() {
+    run_as alice 01-new new --blake "$BLAKE_AMOUNT" --sats "$SATS"
+    ID="$(awk '/^swap id:/{print $3; exit}' "$BASE/logs/01-new.log")"
+    [[ -n "$ID" ]] || { echo "no swap id in 01-new.log" >&2; return 1; }
+    say "  swap id: $ID"
+}
+
+handshake() {
+    local pub
+    pub="$(alice_pub)"
+    [[ -n "$pub" ]] || { echo "no Alice pubkey" >&2; return 1; }
+    run_as alice 02-publish-offer publish-offer "$ID"
+    run_as bob 03-accept-offer accept-offer "$ID" --expected-alice-pub "$pub"
+    run_as alice 04-receive-accept receive-accept "$ID"
+}
+
+fund_both() {
+    run_as alice 05-fund-blake fund-blake "$ID"
+    run_as alice 06-publish-blake-funded publish-blake-funded "$ID"
+    run_as bob 07-receive-blake-funded receive-blake-funded "$ID"
+    run_as bob 08-fund-btc fund-btc "$ID"
+    run_as bob 09-publish-btc-funded publish-btc-funded "$ID"
+    run_as alice 10-receive-btc-funded receive-btc-funded "$ID"
+}
+
+settle_happy() {
+    run_as alice 11-claim-btc claim-btc "$ID"
+    run_as alice 12-publish-btc-claimed publish-btc-claimed "$ID"
+    run_as bob 13-receive-btc-claimed receive-btc-claimed "$ID"
+    run_as bob 14-extract-secret extract-secret "$ID"
+    run_as bob 15-claim-blake claim-blake "$ID"
+    run_as bob 16-publish-blake-claimed publish-blake-claimed "$ID"
+    run_as alice 17-receive-blake-claimed receive-blake-claimed "$ID"
+    run_as alice 18-complete complete "$ID"
+}
+
+timeouts() {
+    local file="$BASE/alice/$ID.json"
+    python3 - "$file" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    d = json.load(f)
+print(d["btc_timeout"], d["blake_timeout"])
+PY
+}
+
+mine_to() {
+    local chain=$1 wallet=$2 target=$3
+    local cli datadir height n addr
+    if [[ "$chain" == "btc" ]]; then
+        cli="$BTC_CLI"; datadir="$BTC_DATADIR"
+    else
+        cli="$BLAKE_CLI"; datadir="$BLAKE_DATADIR"
+    fi
+    height="$(rpc "$cli" "$datadir" getblockcount)"
+    n=$((target - height))
+    if [[ "$n" -le 0 ]]; then
+        say "  $chain already at $height (target $target)"
+        return 0
+    fi
+    addr="$(rpc "$cli" "$datadir" -rpcwallet="$wallet" getnewaddress)"
+    say "  mining $n $chain block(s): $height -> $target"
+    rpc "$cli" "$datadir" -rpcwallet="$wallet" generatetoaddress "$n" "$addr" >/dev/null
+}
+
+free_port() {
+    python3 - <<'PY'
+import socket
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])
+s.close()
+PY
+}
+
+wait_port() {
+    local port=$1 i
+    for i in $(seq 1 100); do
+        if (echo >/dev/tcp/127.0.0.1/"$port") 2>/dev/null; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    return 1
+}
+
+start_relay() {
+    RELAY_PORT="$(free_port)"
+    "$RELAY_BIN" -addr "127.0.0.1:$RELAY_PORT" >"$WORKDIR/relay.log" 2>&1 &
+    RELAY_PID=$!
+    wait_port "$RELAY_PORT" || { echo "relay did not start" >&2; return 1; }
+    say "  relay: ws://127.0.0.1:$RELAY_PORT"
+}
+
+start_torly() {
+    local port=$1 datadir=$2
+    TORLY_PORT="$port" TORLY_LISTEN=127.0.0.1 TORLY_DATA_DIR="$datadir" \
+        "$TORLY_BIN" >"$WORKDIR/torly.log" 2>&1 &
+    TORLY_PID=$!
+    wait_port "$port" || { echo "torly did not start" >&2; tail -20 "$WORKDIR/torly.log"; return 1; }
+    say "  torly:  ws://127.0.0.1:$port"
+}
+
+BRIDGE_URI=""
+
+start_bridge() {
+    local port=$1 base=$2 gateway_key=$3
+    local btc_profile="$base/btc.json" blake_profile="$base/blake.json"
+    rm -rf "$base/bridge"
+    mkdir -p "$base/bridge"
+
+    "$NOSTRINO_BIN/nostrino-bridge" \
+        -relay "ws://127.0.0.1:$port" \
+        -node "btc=127.0.0.1:18444" \
+        -node "blake=127.0.0.1:19444" \
+        -profile "btc=$btc_profile" \
+        -profile "blake=$blake_profile" \
+        -chains btc,blake \
+        -key "$gateway_key" \
+        -data "$base/bridge" \
+        -presence=false \
+        -v >"$base/bridge.log" 2>&1 &
+    BRIDGE_PID=$!
+
+    local i uri
+    for i in $(seq 1 100); do
+        uri="$(awk '/connection uri:/{print $3; exit}' "$base/bridge.log" 2>/dev/null || true)"
+        if [[ -n "$uri" ]]; then
+            BRIDGE_URI="$uri"
+            return 0
+        fi
+        if ! kill -0 "$BRIDGE_PID" 2>/dev/null; then
+            echo "gateway exited" >&2
+            tail -40 "$base/bridge.log"
+            return 1
+        fi
+        sleep 0.1
+    done
+
+    echo "gateway did not publish a URI" >&2
+    tail -40 "$base/bridge.log"
+    return 1
+}
+
+regtest_profiles() {
+    local base=$1
+    cat > "$base/btc.json" <<'JSON'
+{"name":"btc","magic":"fabfb5da","genesis_header":"0100000000000000000000000000000000000000000000000000000000000000000000003ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4adae5494dffff7f2002000000","genesis_hash":"0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206","p2p_port":"18444","bech32_hrp":"bcrt","coin_type":1,"pow_limit_bits":"207fffff","target_spacing":600,"target_timespan":1209600,"retarget_interval":2016,"no_retarget":true}
+JSON
+    cat > "$base/blake.json" <<'JSON'
+{"name":"blake","magic":"fabfb5da","genesis_header":"0100000000000000000000000000000000000000000000000000000000000000000000003ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4adae5494dffff7f2002000000","genesis_hash":"0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206","p2p_port":"19444","bech32_hrp":"bcrt","coin_type":1,"pow_limit_bits":"207fffff","target_spacing":600,"target_timespan":1209600,"retarget_interval":2016,"no_retarget":true}
+JSON
+}
+
+resume_timeouts() {
+    local file="$BASE/alice/$ID.json"
+    local btc blake
+    read -r btc blake < <(timeouts)
+    mine_to btc bob "$btc"
+    run_as bob 11-refund-btc refund-btc "$ID"
+    run_as bob 12-publish-btc-refunded publish-btc-refunded "$ID"
+    run_as alice 13-receive-btc-refunded receive-btc-refunded "$ID"
+    assert_state bob "$ID" BTC_REFUNDED
+
+    mine_to blake alice "$blake"
+    run_as alice 14-refund-blake refund-blake "$ID"
+    assert_state alice "$ID" BLAKE_REFUNDED
+}
+
+scenario_happy() {
+    section "happy path"
+    new_pair happy file
+    new_swap
+    handshake
+    fund_both
+    settle_happy
+    assert_state alice "$ID" COMPLETE
+    assert_state bob "$ID" BLAKE_CLAIMED
+}
+
+scenario_refund() {
+    section "refund both legs"
+    new_pair refund file
+    new_swap
+    handshake
+    fund_both
+    resume_timeouts
+}
+
+scenario_recovery() {
+    section "recovery from chain evidence only"
+    new_pair recovery file
+    new_swap
+    handshake
+
+    run_as alice 05-fund-blake fund-blake "$ID"
+    run_as bob 06-sync-funding-blake sync-funding "$ID"
+    assert_state bob "$ID" BLAKE_FUNDED
+
+    run_as bob 07-fund-btc fund-btc "$ID"
+    run_as alice 08-sync-funding-btc sync-funding "$ID"
+    assert_state alice "$ID" BTC_FUNDED
+
+    run_as alice 09-claim-btc claim-btc "$ID"
+    run_as bob 10-sync-settlement-btc sync-settlement "$ID"
+    assert_state bob "$ID" BTC_CLAIMED
+
+    run_as bob 11-extract-secret extract-secret "$ID"
+    run_as bob 12-claim-blake claim-blake "$ID"
+    assert_state bob "$ID" BLAKE_CLAIMED
+
+    run_as alice 13-sync-settlement-blake sync-settlement "$ID"
+    assert_state alice "$ID" BLAKE_CLAIMED
+    run_as alice 14-complete complete "$ID"
+    assert_state alice "$ID" COMPLETE
+}
+
+scenario_market() {
+    section "market negotiation and settlement"
+    start_relay
+    new_pair market nostr
+
+    run_as alice 01-publish-market-offer publish-market-offer \
+        --blake "$BLAKE_AMOUNT" --sats "$SATS" --minutes 30
+    local offer take match
+    offer="$(awk '/^offer id:/{print $3; exit}' "$BASE/logs/01-publish-market-offer.log")"
+    [[ -n "$offer" ]] || { echo "no market offer id" >&2; return 1; }
+
+    run_as bob 02-take-market-offer take-market-offer "$offer"
+    take="$(awk '/^take id:/{print $3; exit}' "$BASE/logs/02-take-market-offer.log")"
+    [[ -n "$take" ]] || { echo "no take id" >&2; return 1; }
+
+    run_as alice 03-accept-market-take accept-market-take "$take"
+    ID="$(awk '/^swap id:/{print $3; exit}' "$BASE/logs/03-accept-market-take.log")"
+    match="$(awk '/^match id:/{print $3; exit}' "$BASE/logs/03-accept-market-take.log")"
+    [[ -n "$ID" ]] || { echo "no swap id from accept-market-take" >&2; return 1; }
+    [[ -n "$match" ]] || { echo "no match id from accept-market-take" >&2; return 1; }
+    say "  offer: $offer"
+    say "  take:  $take"
+    say "  match: $match"
+    say "  swap:  $ID"
+
+    run_as bob 04-accept-market-match accept-market-match "$match"
+    # The taker's accept is on the relay; the maker must read it before funding.
+    run_as alice 05-receive-accept receive-accept "$ID"
+
+    fund_both
+    settle_happy
+    assert_state alice "$ID" COMPLETE
+    assert_state bob "$ID" BLAKE_CLAIMED
+}
+
+scenario_nostrino() {
+    section "nostrino pulls both chains through the relay and gateway"
+    build_nostrino || return 1
+
+    local base="$WORKDIR/nostrino"
+    local port gateway_key uri
+    mkdir -p "$base"
+    regtest_profiles "$base"
+    # Keep stores across runs: a first sync is minutes, a resume is seconds.
+    rm -rf "$base/torly" "$base/bridge"
+
+    port="$(free_port)"
+    start_torly "$port" "$base/torly" || return 1
+
+    gateway_key="$(printf '22%.0s' $(seq 1 32))"
+    start_bridge "$port" "$base" "$gateway_key" || return 1
+    uri="$BRIDGE_URI"
+    local gateway
+    gateway="$(printf '%s' "$uri" | sed -n 's#^nostr+chaindata://\([0-9a-f]\{64\}\).*#\1#p')"
+    [[ -n "$gateway" ]] || { echo "could not parse gateway pubkey from $uri" >&2; return 1; }
+    say "  gateway: ${gateway:0:16}…"
+    say "  uri:     $uri"
+
+    local chain result
+    for chain in btc blake; do
+        result="$("$NOSTRINO_BIN/nostrino-probe" \
+            -gateway "$gateway" -relay "ws://127.0.0.1:$port" \
+            -chain "$chain" -transport regtest -timeout 30s)"
+        say "  probe $chain: $result"
+        if [[ "$result" != *'"ok":true'* ]]; then
+            echo "probe failed for $chain" >&2
+            return 1
+        fi
+    done
+
+    for chain in btc blake; do
+        say "  syncing $chain from the gateway (first run may take minutes)"
+        result="$("$NOSTRINO_BIN/nostrino-neutrino" \
+            -gateway "$gateway" -relay "ws://127.0.0.1:$port" \
+            -chain "$chain" -profile "$base/$chain.json" \
+            -store "$base/stores/$chain" -timeout 20m -json 2>"$base/$chain.err")" || {
+                echo "sync failed for $chain" >&2
+                tail -30 "$base/$chain.err"
+                return 1
+            }
+        say "  $chain: $result"
+        python3 - "$chain" "$result" <<'PY'
+import json, sys
+chain, raw = sys.argv[1], sys.argv[2]
+d = json.loads(raw)
+tip = d.get("tip_height", 0)
+filters = d.get("filter_tip", 0)
+if tip <= 0 or filters != tip:
+    raise SystemExit(f"{chain}: incomplete sync: tip={tip} filter_tip={filters}")
+if d.get("peer_tip", 0) and d["peer_tip"] != tip:
+    raise SystemExit(f"{chain}: tip {tip} != peer_tip {d['peer_tip']}")
+print(f"  {chain}: tip {tip}, filters {filters}, filter bytes {d.get('filter_bytes', 0)}")
+PY
+    done
+}
+
+run_scenario() {
+    local name=$1
+    case "$name" in
+        happy) scenario_happy ;;
+        refund) scenario_refund ;;
+        recovery) scenario_recovery ;;
+        market) scenario_market ;;
+        nostrino) scenario_nostrino ;;
+        *) echo "unknown scenario: $name" >&2; return 1 ;;
+    esac
+}
+
+ensure_rig
+ensure_funds
+build_tools
+
+for name in "${SCENARIOS[@]}"; do
+    if [[ "$name" == "all" ]]; then
+        for scenario in happy refund recovery market nostrino; do
+            if run_scenario "$scenario"; then
+                PASSED+=("$scenario")
+                say "PASS: $scenario"
+            else
+                FAILED+=("$scenario")
+                say "FAIL: $scenario"
+            fi
+        done
+        continue
+    fi
+
+    if run_scenario "$name"; then
+        PASSED+=("$name")
+        say "PASS: $name"
+    else
+        FAILED+=("$name")
+        say "FAIL: $name"
+    fi
+done
+
+section "summary"
+say "passed: ${PASSED[*]:-none}"
+say "failed: ${FAILED[*]:-none}"
+say "workdir: $WORKDIR"
+
+if [[ ${#FAILED[@]} -gt 0 ]]; then
+    exit 1
+fi

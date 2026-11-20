@@ -31,7 +31,9 @@ HTLC funding/claim/refund construction, message flow, secret ordering,
 persistence) but not the browser's local-wallet path, a public relay, a real
 network reorg, or nostrino sync. Those have their own gates; see
 [`AUDIT_2026-11-20.md`](AUDIT_2026-11-20.md) and
-[`GO_VERIFICATION.md`](GO_VERIFICATION.md).
+[`GO_VERIFICATION.md`](GO_VERIFICATION.md). For refunds, recovery, the market
+and the two-chain nostrino gateway pull, use
+[`CLI_FLOW.md`](CLI_FLOW.md) (`make flow`).
 
 ## Requirements
 

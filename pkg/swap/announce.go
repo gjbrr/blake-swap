@@ -355,6 +355,18 @@ func (e *Engine) receiveFunding(
 		return nil, err
 	}
 
+	if ch == chain.Blake && e.RequireUnifiedBlake {
+		raw, err := node.RawTx(ctx, txid, blockHash)
+
+		if err != nil {
+			return nil, fmt.Errorf("read the BLAKE funding transaction: %w", err)
+		}
+
+		if err := requireUnifiedFundingSignatures(raw); err != nil {
+			return nil, fmt.Errorf("SECURITY FAILURE: %s funding is not replay-protected: %w", chainLabel(ch), err)
+		}
+	}
+
 	setFunding(swap, ch, &txid, &index, &blockHash)
 
 	if err := swap.Transition(target); err != nil {

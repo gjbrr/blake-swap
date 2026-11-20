@@ -31,6 +31,9 @@ import (
 	"github.com/gjbrr/blake-swap/pkg/rpc"
 )
 
+// SighashAllUnified is the XBT wallet's SIGHASH_ALL|SIGHASH_UNIFIED type byte.
+const SighashAllUnified uint32 = 0x21
+
 // Chain identifies which node is being addressed.
 type Chain string
 

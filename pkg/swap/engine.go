@@ -75,10 +75,16 @@ type Engine struct {
 	// path is unaffected; recovery imports are separate.
 	SkipWatchOnly bool
 	// NativeBlake and NativeBTC guard the funding wallets' UTXOs. They refuse a
-	// wallet that holds a coin valid on both chains. The CLI sets both from the
-	// two chain nodes and the XBT fork height; a nil guard is the regtest/no-fork
-	// case (or a caller that has not wired provenance).
+	// wallet that holds a coin valid on both chains. The CLI sets the BTC guard
+	// from the two chain nodes and the XBT fork height; a nil guard is the
+	// regtest/no-fork case (or a caller that has not wired provenance). The XBT
+	// leg no longer needs a native guard: its wallet signs SIGHASH_UNIFIED.
 	NativeBlake, NativeBTC fund.NativeGuard
+	// RequireUnifiedBlake makes a taker reject BLAKE funding whose input
+	// signatures are not SIGHASH_UNIFIED. It is set on mainnet XBT, where a
+	// shared coin spent with a legacy signature would be valid on Bitcoin; it
+	// is false on regtest, where there is no shared history.
+	RequireUnifiedBlake bool
 	// TestMode enables the commands that exist to drive tests, such as Advance.
 	TestMode bool
 	// Funding is the fee and rig policy funding commands use.

@@ -2636,18 +2636,19 @@ func buildEngine() (*swap.Engine, func(), error) {
 	}
 
 	if fork > 0 {
-		blakeGuard := native.New(native.Wrap(blakeNode), native.Wrap(btcNode), fork)
+		// The XBT wallet signs SIGHASH_UNIFIED, so its coin's ancestry does not
+		// matter; the taker checks the signature instead. The BTC wallet has no
+		// unified bit, so its funding wallet still needs the native guard.
 		btcGuard := native.New(native.Wrap(btcNode), native.Wrap(blakeNode), fork)
 
 		if raw := strings.TrimSpace(os.Getenv("BLAKE_SWAP_NATIVE_WAIT_SECONDS")); raw != "" {
 			if seconds, err := strconv.Atoi(raw); err == nil && seconds > 0 {
-				blakeGuard.WaitTimeout = time.Duration(seconds) * time.Second
 				btcGuard.WaitTimeout = time.Duration(seconds) * time.Second
 			}
 		}
 
-		engine.NativeBlake = blakeGuard
 		engine.NativeBTC = btcGuard
+		engine.RequireUnifiedBlake = true
 	}
 
 	settlementTarget, err := feeTargetBlocksFromEnv()

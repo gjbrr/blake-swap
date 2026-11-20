@@ -47,9 +47,9 @@ specified in the node's `doc/unified-sighash.md` (source at
   that spend is invalid on Bitcoin.
 
 The XBT node's wallet and the tinywallet XBT wallet always opt in, so a shared
-XBT coin is XBT-only when spent. The regtest rig is the one exception: the fork
-is not scheduled, its node wallet signs legacy, and the taker checks are off
-there.
+XBT coin is XBT-only when spent. The regtest **node-wallet** path is the one
+exception: the fork is not scheduled, its node wallet signs legacy, and the
+taker checks are off there. The tinywallet client itself always opts in.
 
 ### What "coins created after the fork" does and does not mean
 

@@ -50,16 +50,17 @@ spend from a pre-fork coin would exchange Bitcoin for Bitcoin. `wallet.Profile.F
 records the boundary, and a legacy profile's `domain.SpendableOn`/`domain.Send` exclude a pre-fork
 coin with `ErrNotNative`.
 
-The XBT wallet is no longer legacy. It signs `SIGHASH_UNIFIED` by default when the fork is
-scheduled, which makes the spend invalid on Bitcoin regardless of the coin's ancestry.
+The XBT wallet is no longer legacy. It always signs `SIGHASH_UNIFIED`, which makes the spend
+invalid on Bitcoin regardless of the coin's ancestry.
 `wallet.Profile.UnifiedSighash()` is always true for the XBT profile, `domain.Send` and
 `domain.SignPSBT` use the unified digest, and `Native` does not filter pre-fork coins there. A pre-fork
 coin spent by the XBT wallet is therefore safe. The **BTC** wallet has no unified bit; a pre-fork
 or otherwise shared BTC coin can be spent on both chains, and the funder may intend that. The
 taker only requires the BTC signature to be a Bitcoin-valid legacy signature. The optional
 `pkg/native` guard is not wired into the CLI or the app.
-The height is a deployment parameter: zero is right for the regtest rig, whose chains diverge at
-genesis, and must be set for mainnet BLAKE.
+The XBT profile no longer branches on the fork height. The old height rule remains for a legacy
+profile; the regtest node-wallet path still signs legacy and its swap flow bypasses the taker
+checks.
 
 ## What remains
 

@@ -52,6 +52,38 @@ mainnet, is already replay-protected. It is not necessary for that coin to have
 post-fork ancestry. The screenshot's categorical point is correct: provenance
 and replay protection are different tools.
 
+#### What "coins created after the fork" does and does not mean
+
+The spec's sentence is about the **signature hash**, not about the validity of
+the coin. A post-fork coinbase is an output like any other to the algorithm, but
+on Bitcoin the block does not exist, so the outpoint is absent and the spend is
+invalid there for a reason that has nothing to do with the sighash. A descendant
+of that coinbase is native for the same reason: its input is absent on Bitcoin.
+These coins are already XBT-only; an opted-in signature is valid but redundant
+for replay. The same is true, mirrored, for a post-fork Bitcoin coinbase or its
+descendants: they are already BTC-only, and Bitcoin Core signs legacy because it
+has no unified bit.
+
+The sentence does **not** say every output confirmed after the fork is native. A
+transaction confirmed after the fork that spends only pre-fork coins creates a
+**shared** output; its entire ancestry is shared. That is the category
+`SIGHASH_UNIFIED` protects: the coin remains valid on both chains, but the
+opted-in signature makes the spend XBT-only. The guard classifies that category
+as non-native and rejects it conservatively; the chain-bound funding path would
+allow it.
+
+Two separate layers:
+
+| layer | question | examples |
+|---|---|---|
+| coin validity / provenance | is the outpoint, and its ancestry, present on the other chain? | post-fork coinbase or descendant: no, native. pre-fork coin, or post-fork tx spending only pre-fork coins: yes, shared. |
+| spend validity | is the transaction invalid on the other chain? | native input absent, `ALL|UNIFIED` signature, or a BTC-only consensus rule: yes. legacy shared spend: no. |
+
+The spec's "no distinction between coins that predate the fork and coins created
+after it" says the **first layer is invisible to the signature algorithm**. It
+does not say the second layer treats those coins the same, and it does not turn
+a post-fork coinbase or a shared descendant into a coin valid on both chains.
+
 The reverse direction is not symmetric. Bitcoin Core does not implement the
 unified sighash, and a BTC wallet signs the legacy message. A shared BTC UTXO
 spent from Bitcoin Core is valid on both chains unless the transaction is

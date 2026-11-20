@@ -356,6 +356,7 @@ silently omitting them.
 | `docs/PERFORMANCE_AND_RECOVERY.md` | why live coordination, historical recovery, and chain settlement are separated |
 | `docs/ROADMAP.md` | known, scoped work that is not yet done, and what is deliberately deferred |
 | `docs/KEY_RECOVERY.md` | recovering an HTLC after a wallet key loss: the recovery plan, the descriptor-import traps, and how to spend each branch |
+| `docs/MEMPOOL_PROBE.md` | two-node mempool probe: signature types, shared inputs, and the other chain's verdict |
 | `docs/MOXIE_SECURITY_CONFORMANCE.md` | portable C1-C47 security and economic conformance contract |
 | `docs/IMPLEMENTATION_ADAPTER_PROTOCOL.md` | role-split implementation-adapter architecture |
 | `docs/ADAPTER_WIRE_PROTOCOL.md` | language-neutral JSON subprocess adapter protocol |

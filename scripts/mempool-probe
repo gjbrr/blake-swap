@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""
+Probe the BTC and XBT mempools for the chain differential.
+
+For every mempool transaction it reports:
+  * the signature type of each input (0x21 = SIGHASH_ALL|UNIFIED),
+  * which inputs also exist in the other chain's UTXO set (shared coins),
+  * whether the same txid is in the other mempool,
+  * the other node's testmempoolaccept verdict.
+
+The two nodes are addressed through their own bitcoin-cli and datadir; no
+wallet is required and neither node needs txindex for mempool transactions.
+
+Usage:
+    scripts/mempool-probe
+    scripts/mempool-probe --json
+    scripts/mempool-probe --rig ~/.blake-swap-test/rig-env.json
+    scripts/mempool-probe --no-other-test
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+DEFAULT_XBT_CLI = "/home/mleku/s/bitcoin-blake2b/bin/bitcoin-cli"
+DEFAULT_XBT_DATADIR = "/home/mleku/.bitcoin"
+DEFAULT_BTC_CLI = "/home/mleku/s/bitcoin-core-29/bin/bitcoin-cli"
+DEFAULT_BTC_DATADIR = "/home/mleku/.bitcoin-core"
+
+
+def load_rig(path):
+    data = json.loads(Path(path).read_text())
+    return {
+        "xbt_cli": data.get("blake_cli"),
+        "xbt_datadir": data.get("blake_datadir"),
+        "btc_cli": data.get("btc_cli"),
+        "btc_datadir": data.get("btc_datadir"),
+    }
+
+
+TIMEOUT = 60
+
+
+def cli(binary, datadir, *args, timeout=None):
+    proc = subprocess.run(
+        [binary, f"-datadir={datadir}", *map(str, args)],
+        capture_output=True,
+        text=True,
+        timeout=timeout or TIMEOUT,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or proc.stdout.strip())
+    raw = proc.stdout.strip()
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return raw
+
+
+def der_shape(raw):
+    # 0x30 | length | R | S, with the trailing signature-hash byte removed
+    # before this check by the caller.
+    return len(raw) >= 9 and raw[0] == 0x30 and raw[1] == len(raw) - 3
+
+
+def signature_types(tx):
+    """Return [(input_index, type or None, kind)] for every input."""
+    out = []
+    for index, vin in enumerate(tx.get("vin", [])):
+        found = None
+        kind = None
+        for item in vin.get("txinwitness") or []:
+            try:
+                raw = bytes.fromhex(item)
+            except ValueError:
+                continue
+            if der_shape(raw):
+                found = raw[-1]
+                kind = "witness"
+                break
+        if found is None:
+            script = vin.get("scriptSig", {}).get("hex", "")
+            if script:
+                try:
+                    raw = bytes.fromhex(script)
+                except ValueError:
+                    raw = b""
+                # The last push is usually the signature; walk the pushes.
+                pos = 0
+                while pos < len(raw):
+                    op = raw[pos]
+                    pos += 1
+                    if op == 0:
+                        continue
+                    if 1 <= op <= 75:
+                        size = op
+                    elif op == 76 and pos + 1 <= len(raw):
+                        size = raw[pos]
+                        pos += 1
+                    else:
+                        break
+                    chunk = raw[pos:pos + size]
+                    pos += size
+                    if der_shape(chunk):
+                        found = chunk[-1]
+                        kind = "scriptSig"
+                if found is None:
+                    found = 0x01
+                    kind = "scriptSig/legacy"
+        out.append((index, found, kind))
+    return out
+
+
+def probe(chain, cli_path, datadir, other_cli, other_datadir, other_name,
+          other_mempool, other_test):
+    info = cli(cli_path, datadir, "getmempoolinfo")
+    txids = cli(cli_path, datadir, "getrawmempool")
+    result = {
+        "chain": chain,
+        "mempool": {
+            "size": info.get("size"),
+            "bytes": info.get("bytes"),
+            "maxmempool": info.get("maxmempool"),
+            "mempoolminfee": info.get("mempoolminfee"),
+            "fullrbf": info.get("fullrbf"),
+        },
+        "transactions": [],
+    }
+    for txid in txids:
+        tx = cli(cli_path, datadir, "getrawtransaction", txid, "true")
+        inputs = []
+        shared = 0
+        for vin in tx.get("vin", []):
+            try:
+                same = cli(cli_path, datadir, "gettxout", vin["txid"], vin["vout"])
+            except Exception:
+                same = None
+            try:
+                other = cli(other_cli, other_datadir, "gettxout", vin["txid"], vin["vout"])
+            except Exception:
+                other = None
+            if other:
+                shared += 1
+            inputs.append({
+                "txid": vin["txid"],
+                "vout": vin["vout"],
+                "unspent_here": bool(same),
+                f"unspent_{other_name}": bool(other),
+            })
+        types = signature_types(tx)
+        verdict = None
+        if other_test:
+            try:
+                verdict = cli(other_cli, other_datadir, "testmempoolaccept",
+                              json.dumps([tx["hex"]]))
+            except Exception as exc:
+                verdict = {"error": str(exc)}
+        result["transactions"].append({
+            "txid": txid,
+            "vsize": tx.get("vsize"),
+            "fee": tx.get("fee"),
+            "signature_types": [
+                {"input": i, "type": (f"0x{t:02x}" if t is not None else None), "kind": k}
+                for i, t, k in types
+            ],
+            "unified_inputs": sum(1 for _, t, _ in types if t == 0x21),
+            "legacy_inputs": sum(1 for _, t, _ in types if t != 0x21),
+            "inputs": inputs,
+            "shared_inputs": shared,
+            "in_other_mempool": txid in other_mempool,
+            "other_testmempoolaccept": verdict,
+        })
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--rig", default=os.environ.get("BLAKE_SWAP_RIG_FILE"),
+                        help="rig-env.json from scripts/test-nodes")
+    parser.add_argument("--xbt-cli", default=None)
+    parser.add_argument("--xbt-datadir", default=None)
+    parser.add_argument("--btc-cli", default=None)
+    parser.add_argument("--btc-datadir", default=None)
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--no-other-test", action="store_true")
+    parser.add_argument("--timeout", type=int, default=60,
+                        help="per-RPC timeout in seconds (default 60)")
+    args = parser.parse_args()
+
+    global TIMEOUT
+    TIMEOUT = args.timeout
+
+    rig = {}
+    if args.rig and Path(args.rig).is_file():
+        rig = load_rig(args.rig)
+
+    def pick(explicit, env_names, rig_key, default):
+        if explicit:
+            return explicit
+        for name in env_names:
+            value = os.environ.get(name)
+            if value:
+                return value
+        return rig.get(rig_key) or default
+
+    xbt_cli = pick(args.xbt_cli, ("BLAKE_SWAP_XBT_CLI", "BLAKE_SWAP_BLAKE_CLI"), "xbt_cli", DEFAULT_XBT_CLI)
+    xbt_datadir = pick(args.xbt_datadir, ("BLAKE_SWAP_XBT_DATADIR", "BLAKE_SWAP_BLAKE_DATADIR"), "xbt_datadir", DEFAULT_XBT_DATADIR)
+    btc_cli = pick(args.btc_cli, ("BLAKE_SWAP_BTC_CLI",), "btc_cli", DEFAULT_BTC_CLI)
+    btc_datadir = pick(args.btc_datadir, ("BLAKE_SWAP_BTC_DATADIR",), "btc_datadir", DEFAULT_BTC_DATADIR)
+
+    btc_error = None
+    xbt_error = None
+    try:
+        btc_txids = set(cli(btc_cli, btc_datadir, "getrawmempool"))
+    except Exception as exc:
+        btc_txids = set()
+        btc_error = str(exc)
+    try:
+        xbt_txids = set(cli(xbt_cli, xbt_datadir, "getrawmempool"))
+    except Exception as exc:
+        xbt_txids = set()
+        xbt_error = str(exc)
+
+    def safe_probe(chain, cli_path, datadir, other_cli, other_datadir,
+                   other_name, other_mempool, other_test, error):
+        if error:
+            return {"chain": chain, "error": error, "mempool": {}, "transactions": []}
+        try:
+            return probe(chain, cli_path, datadir, other_cli, other_datadir,
+                         other_name, other_mempool, other_test)
+        except Exception as exc:
+            return {"chain": chain, "error": str(exc), "mempool": {}, "transactions": []}
+
+    report = {
+        "xbt": safe_probe("xbt", xbt_cli, xbt_datadir,
+                          btc_cli, btc_datadir, "btc", btc_txids,
+                          not args.no_other_test, xbt_error),
+        "btc": safe_probe("btc", btc_cli, btc_datadir,
+                          xbt_cli, xbt_datadir, "xbt", xbt_txids,
+                          not args.no_other_test, btc_error),
+    }
+
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return 0
+
+    for chain in ("xbt", "btc"):
+        data = report[chain]
+        print(f"== {chain.upper()} mempool ==")
+        if data.get("error"):
+            print(f"  unavailable: {data['error']}")
+            continue
+        m = data["mempool"]
+        print(f"  size {m['size']} txs, {m['bytes']} bytes, max {m['maxmempool']}, "
+              f"minfee {m['mempoolminfee']}, fullrbf {m['fullrbf']}")
+        if not data["transactions"]:
+            print("  empty")
+            continue
+        for tx in data["transactions"]:
+            print(f"  {tx['txid']}")
+            print(f"    vsize {tx['vsize']}, fee {tx['fee']}")
+            print(f"    unified inputs {tx['unified_inputs']}, legacy {tx['legacy_inputs']}, "
+                  f"shared {tx['shared_inputs']}, in other mempool {tx['in_other_mempool']}")
+            print(f"    types {[(s['input'], s['type'], s['kind']) for s in tx['signature_types']]}")
+            other = tx["other_testmempoolaccept"]
+            if other:
+                print(f"    other verdict {other}")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        print(f"mempool-probe: {exc}", file=sys.stderr)
+        sys.exit(1)

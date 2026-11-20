@@ -88,9 +88,9 @@ type Engine struct {
 	// RequireLegacyBTC makes a taker reject BTC funding whose input signatures
 	// are SIGHASH_UNIFIED. A unified signature is invalid on Bitcoin, so a
 	// funding that carries one is not a Bitcoin transaction the taker can use.
-	// Shared and BTC-only coins are otherwise both acceptable; the funder bears
-	// the replay risk of a shared coin, and the taker only accepts a signature
-	// that is valid on Bitcoin.
+	// Shared and BTC-only coins are both acceptable. A shared coin can be spent
+	// on both chains; that may be intentional, and it is the funder's choice.
+	// The taker only needs a funding transaction that is valid on Bitcoin.
 	RequireLegacyBTC bool
 	// TestMode enables the commands that exist to drive tests, such as Advance.
 	TestMode bool

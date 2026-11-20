@@ -51,8 +51,9 @@ func requireUnifiedFundingSignatures(tx *chain.Tx) error {
 // A unified signature is invalid on Bitcoin, so the BTC node would not have
 // relayed the transaction; checking here makes the taker's rule explicit. It
 // says nothing about the coin's ancestry: a shared BTC coin is acceptable to
-// the taker because the funder bears the replay risk, and the taker only needs
-// a signature that is valid on Bitcoin.
+// the taker. The same coin may be spent on XBT as well; that can be an
+// intentional two-chain spend by the funder, not a defect the taker must
+// prevent. The taker only needs a signature that is valid on Bitcoin.
 func requireLegacyFundingSignatures(tx *chain.Tx) error {
 	if tx == nil {
 		return fmt.Errorf("no funding transaction")

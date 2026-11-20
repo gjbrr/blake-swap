@@ -211,6 +211,8 @@ node RPC directly, and its proxy allowlist already includes
   pass; the regtest CLI flow is unchanged because both taker checks are off
   there.
 - The full Go CLI suite, including both parity walks, passes (about 250 s).
+- `scripts/cli-flow all` passes all five scenarios — happy, refund, recovery,
+  market and nostrino — with `failed: none`.
 - The Start9 Python black-box suite runs against the local rig now; the full
   `all` suite passes 86/86, including happy, refund, race, market, pending and
   reorg scenarios. The concurrent-funding race also passes on its own.

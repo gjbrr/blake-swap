@@ -2736,6 +2736,12 @@ func nodeFromDatadir(ch chain.Chain) (*chain.Node, error) {
 		return nil, fmt.Errorf("%s node: %s", label, strings.Join(reasons, "; "))
 	}
 
+	if ch == chain.Blake {
+		if err := nodeconfig.CheckXBTWalletPolicy(datadir); err != nil {
+			return nil, err
+		}
+	}
+
 	port, err := rpcPort(datadir)
 
 	if err != nil {

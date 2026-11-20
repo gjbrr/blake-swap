@@ -397,3 +397,28 @@ func hasFragment(problems []string, fragment string) bool {
 
 	return false
 }
+
+func TestCheckXBTWalletPolicy(t *testing.T) {
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "bitcoin.conf")
+
+	if err := nodeconfig.CheckXBTWalletPolicy(dir); err != nil {
+		t.Fatalf("missing config: %v", err)
+	}
+
+	if err := os.WriteFile(conf, []byte("server=1\nwalletoldsigs=0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := nodeconfig.CheckXBTWalletPolicy(dir); err != nil {
+		t.Fatalf("walletoldsigs=0: %v", err)
+	}
+
+	if err := os.WriteFile(conf, []byte("server=1\nwalletoldsigs=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := nodeconfig.CheckXBTWalletPolicy(dir); err == nil {
+		t.Fatal("walletoldsigs=1 was accepted")
+	}
+}

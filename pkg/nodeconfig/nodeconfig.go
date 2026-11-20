@@ -23,6 +23,7 @@ package nodeconfig
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -476,4 +477,59 @@ func formatArgs(args []string) string {
 	}
 
 	return "[" + strings.Join(quoted, ", ") + "]"
+}
+
+// CheckXBTWalletPolicy refuses a local XBT node whose wallet has
+// -walletoldsigs enabled.
+//
+// The swap is between BTC and XBT, so the XBT wallet must always sign
+// SIGHASH_UNIFIED; there is no legacy mode. The check is local-only: a remote
+// node's config is not readable here, and the taker's funding check still
+// rejects a legacy BLAKE signature. A missing bitcoin.conf is not an error for
+// the same reason.
+func CheckXBTWalletPolicy(datadir string) error {
+	if datadir == "" {
+		return nil
+	}
+
+	conf := filepath.Join(datadir, "bitcoin.conf")
+
+	data, err := os.ReadFile(conf)
+
+	if err != nil {
+		return nil
+	}
+
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+
+		key, value, hasValue := strings.Cut(line, "=")
+
+		if !strings.EqualFold(strings.TrimSpace(key), "walletoldsigs") {
+			continue
+		}
+
+		if !hasValue {
+			return fmt.Errorf(
+				"the XBT node at %s has walletoldsigs enabled; the XBT wallet must always sign SIGHASH_UNIFIED",
+				conf,
+			)
+		}
+
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "", "0", "false", "no":
+			continue
+		default:
+			return fmt.Errorf(
+				"the XBT node at %s has walletoldsigs=%s; the XBT wallet must always sign SIGHASH_UNIFIED",
+				conf, strings.TrimSpace(value),
+			)
+		}
+	}
+
+	return nil
 }

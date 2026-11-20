@@ -180,8 +180,11 @@ node RPC directly, and its proxy allowlist already includes
   OP_RETURN cap (83 bytes) is consensus-valid on BTC only if it is not relayed
   by Core's default 83-byte datacarrier policy; it is not a reliable default.
 - **XBT signing option.** `walletoldsigs=1` is not allowed on the XBT wallet.
-  The XBT wallet always signs unified; the Start9 engine refuses the option, and
-  the taker rejects a legacy BLAKE funding. There is no user-facing legacy mode.
+  The XBT wallet always signs unified; the Start9 engine refuses the option,
+  the Go CLI checks a local BLAKE datadir's `bitcoin.conf`, and the taker
+  rejects a legacy BLAKE funding. There is no user-facing legacy mode. A remote
+  node's config is not readable from the CLI, so the taker check is the backstop
+  there.
 - **Taker check scope.** The check covers the counterparty's funding, not every
   later claim/refund. The XBT wallet signs those opted in as well; the BTC
   wallet signs them legacy. A shared funding is the replay-critical one.

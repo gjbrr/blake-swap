@@ -28,6 +28,7 @@ import (
 	"github.com/gjbrr/blake-swap/pkg/fund"
 	"github.com/gjbrr/blake-swap/pkg/htlc"
 	"github.com/gjbrr/blake-swap/pkg/model"
+	"github.com/gjbrr/blake-swap/pkg/native"
 	"github.com/gjbrr/blake-swap/pkg/nodeconfig"
 	"github.com/gjbrr/blake-swap/pkg/nostr"
 	"github.com/gjbrr/blake-swap/pkg/reconcile"
@@ -2622,6 +2623,33 @@ func buildEngine() (*swap.Engine, func(), error) {
 	engine.TestMode = os.Getenv("BLAKE_SWAP_TEST_MODE") == "1"
 	engine.SkipWatchOnly = envBool("BLAKE_SWAP_SKIP_WATCH_ONLY")
 
+	//
+	// The provenance guard is the strict fork rule: a funding wallet may only
+	// hold coins that are invalid on the other chain. It is disabled when the
+	// two chains share no history (the regtest rig) and when the operator has
+	// not configured the fork height.
+	//
+	fork, err := xbtForkHeight(btcNode)
+
+	if err != nil {
+		return nil, cleanup, err
+	}
+
+	if fork > 0 {
+		blakeGuard := native.New(native.Wrap(blakeNode), native.Wrap(btcNode), fork)
+		btcGuard := native.New(native.Wrap(btcNode), native.Wrap(blakeNode), fork)
+
+		if raw := strings.TrimSpace(os.Getenv("BLAKE_SWAP_NATIVE_WAIT_SECONDS")); raw != "" {
+			if seconds, err := strconv.Atoi(raw); err == nil && seconds > 0 {
+				blakeGuard.WaitTimeout = time.Duration(seconds) * time.Second
+				btcGuard.WaitTimeout = time.Duration(seconds) * time.Second
+			}
+		}
+
+		engine.NativeBlake = blakeGuard
+		engine.NativeBTC = btcGuard
+	}
+
 	settlementTarget, err := feeTargetBlocksFromEnv()
 	if err != nil {
 		return nil, cleanup, err
@@ -2924,6 +2952,42 @@ func envBool(name string) bool {
 	}
 
 	return false
+}
+
+// xbtMainnetForkHeight is the last block Bitcoin and BLAKE share on mainnet.
+// The XBT profile pins the same checkpoint; the fork rule uses it for the
+// provenance guard on both legs.
+const xbtMainnetForkHeight uint32 = 961631
+
+// xbtForkHeight chooses the fork boundary for the provenance guard.
+//
+// An explicit BLAKE_SWAP_XBT_FORK_HEIGHT wins. Otherwise mainnet uses the
+// published XBT checkpoint, and every other network is treated as having no
+// shared history (regtest and test networks do not run the XBT fork). A node
+// that cannot be asked is left unguarded rather than guessed: the caller sees a
+// clear startup error instead of a silent wrong boundary.
+func xbtForkHeight(btc *chain.Node) (uint32, error) {
+	if raw := strings.TrimSpace(os.Getenv("BLAKE_SWAP_XBT_FORK_HEIGHT")); raw != "" {
+		value, err := strconv.ParseUint(raw, 10, 32)
+
+		if err != nil {
+			return 0, fmt.Errorf("BLAKE_SWAP_XBT_FORK_HEIGHT must be a block height: %w", err)
+		}
+
+		return uint32(value), nil
+	}
+
+	info, err := btc.ChainInfo(context.Background())
+
+	if err != nil {
+		return 0, fmt.Errorf("the provenance guard cannot read the node's chain: %w", err)
+	}
+
+	if info.Chain == "main" {
+		return xbtMainnetForkHeight, nil
+	}
+
+	return 0, nil
 }
 
 // autoMine reads the regtest auto-mine switch, defaulting on like the reference.

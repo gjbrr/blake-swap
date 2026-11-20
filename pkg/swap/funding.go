@@ -124,10 +124,16 @@ func (e *Engine) fundOptions(ch chain.Chain) fund.Options {
 		watch = e.BTCWatchWallet
 	}
 
+	native := e.NativeBlake
+	if ch == chain.BTC {
+		native = e.NativeBTC
+	}
+
 	return fund.Options{
 		Wallet:          wallet,
 		WatchWallet:     watch,
 		SkipWatchOnly:   e.SkipWatchOnly,
+		Native:          native,
 		FeeRate:         e.Funding.FeeRate,
 		FeeTargetBlocks: e.Funding.FeeTargetBlocks,
 		FeeMultiplier:   e.Funding.FeeMultiplier,

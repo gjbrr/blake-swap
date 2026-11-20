@@ -97,6 +97,14 @@ Set BLAKE_SWAP_TEST_BLAKE_CLI, or see ~/s/bitcoin-knots/README.md"
 
 write_conf() {
     local datadir="$1" rpcport="$2" port="$3" label="$4"
+    local maxmempool=100
+
+    # Bitcoin Core carries the busier chain: a >500 MB backlog has been seen, so
+    # give it 1 GiB. The BLAKE2b Knots chain rarely has any backlog at all; 100
+    # MiB is ample and leaves the memory to the nodes and filters.
+    if [[ "$label" == btc* ]]; then
+        maxmempool=1024
+    fi
 
     mkdir -p "$datadir"
 
@@ -111,10 +119,13 @@ daemon=0
 # Regtest has no fee estimation; without this sendtoaddress fails.
 fallbackfee=0.0001
 
-# Keep txindex OFF: the settlement code passes a block hash to
-# getrawtransaction, and one recovery suite deliberately covers the
-# no-txindex case.
-txindex=0
+# The provenance guard asks the opposite chain whether a transaction is in its
+# mempool or confirmed chain. getmempoolentry needs no index; txindex lets a
+# confirmed transaction that has already left the mempool still be found.
+# persistmempool/maxmempool keep a low-fee transaction available for that query.
+txindex=1
+persistmempool=1
+maxmempool=$maxmempool
 
 # Serve BIP157 compact block filters. The wasm wallet follows the chain
 # through nostrino, and a node without these two flags answers

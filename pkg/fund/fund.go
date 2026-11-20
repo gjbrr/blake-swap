@@ -61,6 +61,14 @@ type Node interface {
 	MineToAddress(ctx context.Context, blocks int64, address string) ([]string, error)
 }
 
+// NativeGuard refuses a funding wallet that holds a coin valid on both chains.
+//
+// It is optional so command tests and callers without an opposite chain keep
+// working; production wiring sets it for both legs.
+type NativeGuard interface {
+	CheckWallet(ctx context.Context, wallet string) error
+}
+
 // Options is everything funding needs beyond the swap and the node.
 type Options struct {
 	// Wallet is the signing wallet that pays for this leg.
@@ -72,6 +80,9 @@ type Options struct {
 	// tests that exercise a node refusing the import; normal operation never
 	// wants it.
 	SkipWatchOnly bool
+	// Native refuses a signing wallet that holds a UTXO valid on both chains.
+	// It is checked immediately before a new funding transaction is built.
+	Native NativeGuard
 	// FeeRate is an explicit feerate in sat/vB. It outranks the estimator,
 	// because the client driving this swap knows what it wants to pay and the
 	// node's estimate is only a default.
@@ -184,6 +195,17 @@ func Fund(
 		receipt.Vout = payment.Vout
 		receipt.BlockHash = payment.BlockHash
 	} else {
+		//
+		// The wallet may choose any spendable coin, so the whole spendable set
+		// must be native to this chain. This runs after recovery (a payment
+		// already made is not a new candidate) and before any new funds move.
+		//
+		if opts.Native != nil {
+			if err := opts.Native.CheckWallet(ctx, opts.Wallet); err != nil {
+				return nil, fmt.Errorf("%s funding refused: %w", chainName(ch), err)
+			}
+		}
+
 		if ch == chain.Blake {
 			if err := preflightBalance(ctx, node, opts.Wallet, derived); err != nil {
 				return nil, err

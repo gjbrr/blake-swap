@@ -960,3 +960,37 @@ func TestFeeRateForBlakeIgnoresTheBTCOverride(t *testing.T) {
 		t.Fatalf("the BLAKE leg read the BTC override: %s from %q", rate, source)
 	}
 }
+
+// nativeRefusal is a guard that refuses every wallet.
+type nativeRefusal struct{}
+
+func (nativeRefusal) CheckWallet(context.Context, string) error {
+	return fmt.Errorf("a coin is unspent on the other chain")
+}
+
+// TestFundRefusesANonNativeWallet: the provenance guard runs before an intent
+// is written, a watch-only descriptor is imported, or any funds move.
+func TestFundRefusesANonNativeWallet(t *testing.T) {
+	node := newFakeChain()
+	swap := testSwap()
+	store := NewMemStore()
+
+	wallet := node.Bind("alice").(*fakeWallet)
+	wallet.balance = decimal.MustParse("5")
+
+	_, err := Fund(context.Background(), node, swap, chain.Blake, Options{
+		Wallet: "alice", Intents: store, Native: nativeRefusal{},
+	})
+
+	if err == nil || !strings.Contains(err.Error(), "unspent on the other chain") {
+		t.Fatalf("err = %v", err)
+	}
+
+	if len(wallet.sent) != 0 {
+		t.Fatalf("a refused funding sent %d transaction(s)", len(wallet.sent))
+	}
+
+	if keys := store.Keys(); len(keys) != 0 {
+		t.Fatalf("a refused funding left an intent: %v", keys)
+	}
+}

@@ -333,6 +333,38 @@ func (n *Node) RawTx(ctx context.Context, txid, blockHash string) (*Tx, error) {
 	return &tx, nil
 }
 
+// TxByID fetches a transaction by id without a wallet binding.
+//
+// It uses getrawtransaction, which answers for the mempool by default and for
+// confirmed transactions when txindex is enabled. Callers that must not guess
+// whether a transaction exists should treat a lookup error as "unknown", not as
+// "absent".
+func (n *Node) TxByID(ctx context.Context, txid string) (*Tx, error) {
+	return n.RawTx(ctx, txid, "")
+}
+
+// MempoolHas reports whether a transaction is currently in the node's mempool.
+//
+// A transaction enters the mempool only after the node has validated it, so its
+// presence is evidence that it is valid on this chain. This is the question the
+// provenance guard asks the opposite chain: a low-fee transaction may sit far
+// back in the backlog, but if it is still in the mempool it is still valid.
+func (n *Node) MempoolHas(ctx context.Context, txid string) (bool, error) {
+	raw, err := n.call(ctx, "getmempoolentry", txid)
+
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "not in mempool") {
+			return false, nil
+		}
+
+		return false, err
+	}
+
+	_ = raw
+
+	return true, nil
+}
+
 // TxOut is one unspent output as gettxout reports it.
 type TxOut struct {
 	Value         amount.Coin `json:"value"`
@@ -677,6 +709,14 @@ func (n *Node) ListUnspent(ctx context.Context) ([]Unspent, error) {
 	return unspent, nil
 }
 
+// ListUnspentFor lists a named wallet's unspent outputs.
+//
+// The provenance guard works from a wallet name, not a node already bound to a
+// wallet, because funding needs the same wallet it is about to spend from.
+func (n *Node) ListUnspentFor(ctx context.Context, wallet string) ([]Unspent, error) {
+	return n.WithWallet(wallet).ListUnspent(ctx)
+}
+
 // Unspent is one listunspent entry.
 type Unspent struct {
 	TxID          string      `json:"txid"`
@@ -687,6 +727,10 @@ type Unspent struct {
 	Confirmations int64       `json:"confirmations"`
 	Spendable     bool        `json:"spendable"`
 	Solvable      bool        `json:"solvable"`
+	// Coinbase is listunspent's coinbase flag. A post-fork coinbase is
+	// chain-native; a pre-fork one is shared with the other chain and must not
+	// be spendable in a swap.
+	Coinbase bool `json:"coinbase"`
 }
 
 // Sats returns the amount in satoshis, exactly.

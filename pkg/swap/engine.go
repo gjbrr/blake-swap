@@ -74,6 +74,11 @@ type Engine struct {
 	// where importing a new descriptor rescans the whole chain). The signing
 	// path is unaffected; recovery imports are separate.
 	SkipWatchOnly bool
+	// NativeBlake and NativeBTC guard the funding wallets' UTXOs. They refuse a
+	// wallet that holds a coin valid on both chains. The CLI sets both from the
+	// two chain nodes and the XBT fork height; a nil guard is the regtest/no-fork
+	// case (or a caller that has not wired provenance).
+	NativeBlake, NativeBTC fund.NativeGuard
 	// TestMode enables the commands that exist to drive tests, such as Advance.
 	TestMode bool
 	// Funding is the fee and rig policy funding commands use.

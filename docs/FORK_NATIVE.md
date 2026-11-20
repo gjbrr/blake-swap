@@ -1,4 +1,4 @@
-# Fork-native UTXOs: the strict rule and what the code actually enforces
+# Fork-native UTXOs: the strict rule and its enforcement
 
 ## The rule
 
@@ -16,144 +16,114 @@ transaction is therefore invalid there.
 
 A transaction confirmed **after** the fork is not automatically native. A
 post-fork transaction that spends only pre-fork coins is valid on both chains
-and can be replayed. Its outputs are shared, even though their confirming
-height is above the fork.
+and can be replayed. Its outputs are shared, even though their confirming height
+is above the fork. A transaction that spends a post-fork coinbase **and** some
+pre-fork coins is native: the coinbase input does not exist on the other chain,
+so the whole transaction is invalid there. That is the distinction between a
+"mingled" transaction that is safe and a post-fork transaction that is not.
 
-The practical test for "valid on both" is the other chain's UTXO set:
+The strict statement is: **no UTXO that is valid on both chains may be a swap
+candidate.**
+
+## The enforcement
+
+The `Guard` type in `pkg/native` implements the rule. `fund.Fund` calls it
+before writing a funding intent, importing a watch-only descriptor, or
+broadcasting.
+
+It checks **every spendable coin in the signing wallet**, because
+`sendtoaddress` chooses the inputs. A single shared coin blocks funding until it
+is moved out of the wallet; that is deliberately conservative. For each coin:
+
+1. **Confirmed.** An unconfirmed coin is refused. It could be replaced, or the
+   other chain may not have seen it.
+2. **Height.** A coin at or below the fork is refused. This catches every
+   pre-fork coin, including one that is currently spent on the other chain.
+3. **Coinbase.** A post-fork coinbase is native once mature (100 confirmations).
+4. **Opposite mempool.** `getmempoolentry` on the other chain. A transaction
+   enters a mempool only after that node has validated it; a low-fee transaction
+   far back in the backlog is still valid there and disqualifies the coin.
+5. **Opposite chain and UTXO set.** `getrawtransaction` (via txindex) and
+   `gettxout` on the other chain. A confirmed transaction is valid there even if
+   this particular output has been spent; an unspent output is definitely
+   shared.
+6. **Next block when not found.** If the other chain does not find the
+   transaction, the guard waits once for that chain's next block and asks again.
+   Only after that does it treat the absence as meaningful. The wait is bounded
+   (default 20 minutes) and fails closed on timeout.
+7. **Ancestry.** The creating transaction is native only if it is a post-fork
+   coinbase, or spends at least one input that is itself native. The walk uses
+   the funding wallet's transaction store and the node's transaction index. A
+   transaction that cannot be fetched fails closed: without txindex a
+   non-wallet ancestor cannot be proved.
+
+### Wiring
+
+The CLI sets two guards, one per leg:
+
+- `NativeBlake` checks the BLAKE wallet against BTC,
+- `NativeBTC` checks the BTC wallet against BLAKE.
+
+`BLAKE_SWAP_XBT_FORK_HEIGHT` overrides the boundary. Mainnet defaults to 961631;
+regtest and other networks default to 0, which disables the guard because those
+chains share no pre-fork history. `BLAKE_SWAP_NATIVE_WAIT_SECONDS` bounds the
+next-block wait.
+
+### What was verified
+
+- Unit tests (`pkg/native/guard_test.go`) cover:
+  pre-fork coins; post-fork spends of pre-fork coins; post-fork coinbases;
+  mempool hits; confirmed opposite-chain transactions; unspent opposite-chain
+  outputs; mingled native/shared inputs; missing ancestry; an opposite chain
+  that never advances; the fork-zero disable.
+- `pkg/fund` proves a refusing guard stops the funding before an intent or
+  broadcast.
+- On the real rig, the guard listed 36,179 alice coins, asked the BTC node for
+  `gettxout`, `getmempoolentry` and `getrawtransaction`, and refused a coin at
+  height 35,220 when the configured fork was 44,000.
+- The normal CLI flow still completes on regtest, where the fork height is zero
+  and the guard is intentionally disabled.
+
+## Node configuration
+
+The guard asks the opposite chain three questions: mempool, confirmed chain and
+UTXO set. The mempool question is the important one. If the node evicts a
+low-fee shared transaction, that evidence disappears.
+
+Both nodes should have:
 
 ```text
-for every funding input:
-    if other_chain.gettxout(txid, vout, include_mempool=true) != null:
-        reject the funding
+txindex=1          # confirmed getrawtransaction by txid (mempool needs no index)
+persistmempool=1   # keep the mempool across restarts
 ```
 
-That catches pre-fork coins, post-fork transactions spending pre-fork coins,
-unconfirmed incoming coins and mempool-mixed coins. It does not require an
-ancestry walk, and it is the same rule stated from the other side.
+The mempool size is not symmetric:
 
-## What the code does today
+| node | `maxmempool` | reason |
+|---|---:|---|
+| Bitcoin Core (BTC) | 1024 MiB | a >500 MB backlog has been observed; the default 300 MiB evicts low-fee transactions the guard needs |
+| BLAKE2b Knots (XBT) | 100 MiB | the fork's backlog is extremely rare; 100 MiB is ample and leaves memory for the chain and filters |
 
-### 1. The CLI / node-wallet path: no check at all
+The local rig writes those values: 1 GiB for BTC, 100 MiB for BLAKE. The Start9
+setup script in `../blake-swap-startos/scripts/setup-shared-chain` writes the
+Core value and documents the Knots value.
 
-The CLI builds `chain.Node` directly:
+## Remaining gaps
 
-- `cmd/blake-swap-cli/main.go:2688` `nodeFromDatadir` returns a `chain.Node`.
-- `pkg/fund/fund.go:231` funds with
-  `node.Bind(opts.Wallet).SendToAddress(...)`.
-- `pkg/chain/chain.go:1130` calls the node's `sendtoaddress`, which lets the
-  node's wallet choose the inputs.
-
-`sendtoaddress` does not expose the chosen inputs, and nothing in `fund.Fund`
-asks the other chain whether those outpoints are unspent. The wallet may spend a
-pre-fork coin, a post-fork transaction that spends pre-fork coins, or an
-unconfirmed incoming coin. Nothing rejects it.
-
-`pkg/chain/chain.go:680` `Unspent` also omits the `coinbase` field from
-`listunspent`, so a caller could not check coinbase maturity or provenance even
-if it wanted to.
-
-### 2. The local wallet path: height only, and not wired
-
-The intended local-wallet rule is documented in
-`docs/WALLET_REPOINT.md:45-51`: "only the coinbases mined after [the fork], and
-what spends them, are BLAKE", with `wallet.Profile.ForkHeight` and
-`ErrNotNative`.
-
-The implementation is narrower:
-
-- `tinywallet/pkg/wallet/wallet.go:63-68`:
-
-  ```go
-  func (p Profile) Native(height uint32) bool {
-      if p.ForkHeight == 0 || height == 0 {
-          return true
-      }
-      return height > p.ForkHeight
-  }
-  ```
-
-  It checks the coin's **confirming height**, not its creating transaction's
-  inputs. A post-fork transaction spending a pre-fork coin has height >
-  `ForkHeight` and is accepted.
-
-- `tinywallet/pkg/domain/send.go:127-136` and
-  `tinywallet/pkg/domain/domain.go:965-986` call `Native(coin.Height)` only.
-  There is no transaction fetch and no input check.
-
-- Unconfirmed coins (`height == 0`) are **native by construction** in that
-  function. That is true for change the wallet created from native inputs, but
-  false for an incoming unconfirmed payment that spends pre-fork coins.
-
-- `tinywallet/pkg/wallet/wallet.go:104` uses `ForkHeightFrom(profile)`, which is
-  zero unless the network profile has a checkpoint. The **BTC** mainnet profile
-  has no checkpoint, so `ProfileFor("btc", "btc")` gets `ForkHeight = 0`, and
-  `Native` returns true for every BTC coin, including pre-fork coins. The BLAKE
-  profile gets 961631; the BTC side has no equivalent boundary.
-
-- `tinywallet/pkg/utxo/utxo.go:32-52` has no `Coinbase` field, so the wallet
-  cannot tell a coinbase from an ordinary output.
-
-- `pkg/localwallet` is not imported by the worker or the CLI (see the audit);
-  this path is not the one the proven CLI flow uses.
-
-### 3. The funding transaction's inputs are never checked
-
-`fund.Fund` verifies the destination address and amount after the send
-(`LocatePaymentOutput`), and `contract.CheckFunding` verifies the HTLC output.
-Neither looks at the inputs. A funding transaction whose inputs are all
-pre-fork/dual-valid passes every check.
-
-### 4. The regtest rig cannot catch it
-
-The local chains have no fork in the wallet profiles: `ForkHeightFrom` returns
-zero for the regtest profile, so every coin is native. The test suites prove
-HTLC mechanics, not fork separation. A test that only funds from a post-fork
-coinbase is not exercising the rejection path.
-
-## Verdict
-
-**The strict rule is correct. The current code does not enforce it.**
-
-- CLI / node wallet: no fork, coinbase or cross-chain outpoint check.
-- Local wallet: height-only, BTC `ForkHeight` is zero, unconfirmed coins are
-  accepted, no `coinbase` flag, no cross-chain check, and the path is not
-  wired.
-- Funding verifies the output, not the inputs.
-
-The claim that blake-swap "only exchanges UTXOs that are separate" is an
-intention, not an invariant today. On regtest it is hidden because there is no
-fork; on mainnet the CLI can spend a shared coin.
-
-## What would make the claim true
-
-1. **Explicit eligible inputs.** Do not use `sendtoaddress` for funding. Build
-   the funding transaction with coin control: `listunspent` → filter → explicit
-   inputs → `createrawtransaction`/`walletcreatefundedpsbt` →
-   `walletprocesspsbt` → `finalizepsbt` → `sendrawtransaction`.
-2. **Cross-chain outpoint check.** For every selected input, call the other
-   chain's `gettxout(txid, vout, true)`. If it is non-null, the input is unspent
-   on both chains; refuse. This is the direct test of the strict rule and
-   includes the other chain's mempool.
-3. **Coinbase/maturity check.** For a coinbase input, require its height >
-   fork and the node's maturity rule (100 confirmations on Bitcoin/XBT).
-   Add `Coinbase` and `Confirmations` to `chain.Unspent` and to the local
-   wallet's `Coin`.
-4. **Both legs.** Apply the check to the BLAKE leg and the BTC leg. The BTC
-   profile needs the same fork boundary (961631), not zero.
-5. **Local wallet.** Add an eligible-outpoint filter to `domain.Send` (or a
-   callback that can ask the other chain), and stop treating every unconfirmed
-   incoming coin as native unless its inputs are proven native.
-6. **Test with a simulated fork.** A regtest chain pair with a fork height and
-   four cases:
-   - a pre-fork coin → reject;
-   - a post-fork transaction spending the pre-fork coin → reject;
-   - a post-fork coinbase → accept after maturity;
-   - a transaction spending that coinbase (or mingling it with a pre-fork coin)
-     → accept, because the outpoint is absent on the other chain.
-
-   Assert the refusal happens **before** a signature or broadcast, and that the
-   other chain's mempool is included in the check.
-
-The cross-chain `gettxout` check is the smallest honest implementation of the
-rule; the ancestry walk is the alternative when the other chain's node is not
-available. Neither exists in the present tree.
+- **Local wallet / browser.** The browser money path is not wired to
+  `pkg/localwallet` (see the audit). The tinywallet `Native(height)` check used
+  there is still height-only and treats every unconfirmed incoming coin as
+  native. The new guard is wired into the CLI's node-wallet path, which is the
+  path that currently moves money.
+- **Explicit coin control.** The guard checks the whole spendable wallet rather
+  than the exact inputs the funding transaction will use. That is conservative
+  and safe, but a wallet with many coins pays RPC cost, and a newly arrived
+  shared coin could theoretically race the send. The next step is explicit
+  input selection (`walletcreatefundedpsbt`/`fundrawtransaction` with
+  `add_inputs=false`) plus the same guard on the selected coins.
+- **Transaction index.** Confirmed non-wallet ancestors need `txindex=1`; the
+  guard fails closed without it. The Start9 setup script keeps txindex opt-in
+  (`--txindex`); the local rig enables it.
+- **Opposite chain freshness.** The guard waits one block when a lookup is not
+  found. One block is the chosen refresh; a node that is far behind will time
+  out and fail closed rather than guess.

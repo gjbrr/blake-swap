@@ -32,7 +32,9 @@ func (d *Direct) Height(_ context.Context, chain string) (int64, error) {
 	return int64(status.Position.Tip), nil
 }
 
-// Coins lists the chain's own money, post-fork only.
+// Coins lists the chain's own spendable money. The unified XBT profile
+// includes pre-fork coins because the spend opts into SIGHASH_UNIFIED; a
+// legacy profile filters them.
 func (d *Direct) Coins(_ context.Context, chain string) ([]Coin, error) {
 	coins, err := d.Domain.SpendableOn(chain)
 

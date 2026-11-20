@@ -52,6 +52,18 @@ mainnet, is already replay-protected. It is not necessary for that coin to have
 post-fork ancestry. The screenshot's categorical point is correct: provenance
 and replay protection are different tools.
 
+#### The client wallet
+
+The tinywallet transaction package implements the unified digest and signing for both P2WPKH and P2WSH,
+validated against the node's `unified_sighash.json` vectors (ALL and
+ALL|ANYONECANPAY, segwit v0). The wallet profile's `UnifiedSighash` selects it for
+the forked chain when the fork is scheduled; tinywallet's domain `Send` and `SignPSBT` pass that choice through; its PSBT
+signer has `SignUnified`/`SignWithContractsUnified`; and `pkg/localwallet` uses
+the domain for both funding (`Send`) and HTLC spend PSBTs. The BTC profile stays legacy.
+
+Tests include the node's vectors, a real XBT send whose witness verifies over the
+unified digest and not over BIP143, and unified HTLC claim/refund signatures.
+
 #### What "coins created after the fork" does and does not mean
 
 The spec's sentence is about the **signature hash**, not about the validity of
@@ -217,11 +229,23 @@ Core value and documents the Knots value.
 
 ## Remaining gaps
 
-- **Local wallet / browser.** The browser money path is not wired to
-  `pkg/localwallet` (see the audit). The tinywallet `Native(height)` check used
-  there is still height-only and treats every unconfirmed incoming coin as
-  native. The new guard is wired into the CLI's node-wallet path, which is the
-  path that currently moves money.
+- **Client wallet.** The XBT client wallet (tinywallet) now signs
+  `SIGHASH_UNIFIED` for `domain.Send` and PSBT signing when
+  `Profile.UnifiedSighash()` is true (`Name == "blake"` and a scheduled fork).
+  `pkg/localwallet` uses that for funding and for HTLC claim/refund PSBTs, so the
+  client-side XBT spend is invalid on Bitcoin even from a shared post-fork coin.
+  Its `Native` filter no longer excludes pre-fork coins when the profile is
+  unified: the spend itself is invalid on Bitcoin, so the coin's ancestry does
+  not decide safety. The **BTC** client wallet remains legacy — Bitcoin has no
+  unified bit — so its `Native` filter still rejects pre-fork coins, and shared
+  BTC coins remain unsafe there.
+- **Browser wiring.** The browser money path is still not wired to
+  `pkg/localwallet` (see the audit); the client-wallet signing change is in the
+  shared tinywallet package, ready for that wiring. The CLI guard is wired into
+  the node-wallet path, which is the path that currently moves money.
+- **CLI conservatism.** The CLI guard still rejects shared coins on both legs
+  even though the XBT client wallet now spends them safely. The chain-bound
+  funding path for the CLI is the remaining piece.
 - **Explicit coin control and the transaction-level check.** The guard checks
   the whole spendable wallet rather than the exact inputs the funding
   transaction will use. That is conservative and safe, but a wallet with many

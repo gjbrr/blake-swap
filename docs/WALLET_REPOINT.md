@@ -45,11 +45,19 @@ contract is watched through `domain.WatchHTLC`, so neither `getdescriptorinfo` n
 ## The fork rule the BLAKE leg depends on
 
 At the fork there are no new coins. Every UTXO that existed then exists on both chains and is
-Bitcoin; only the coinbases mined after it, and what spends them, are BLAKE. A BLAKE swap funded
-from a pre-fork coin would exchange Bitcoin for Bitcoin. `wallet.Profile.ForkHeight` records the
-boundary, `domain.SpendableOn` lists only a chain's own money, and `domain.Send` refuses a
-pre-fork coin with `ErrNotNative`. The height is a deployment parameter: zero is right for the
-regtest rig, whose chains diverge at genesis, and must be set for mainnet BLAKE.
+Bitcoin; only the coinbases mined after it, and what spends them, are BLAKE. A **legacy** BLAKE
+spend from a pre-fork coin would exchange Bitcoin for Bitcoin. `wallet.Profile.ForkHeight`
+records the boundary, and a legacy profile's `domain.SpendableOn`/`domain.Send` exclude a pre-fork
+coin with `ErrNotNative`.
+
+The XBT wallet is no longer legacy. It signs `SIGHASH_UNIFIED` by default when the fork is
+scheduled, which makes the spend invalid on Bitcoin regardless of the coin's ancestry.
+`wallet.Profile.UnifiedSighash()` selects that path, `domain.Send` and `domain.SignPSBT` use the
+unified digest, and `Native` does not filter pre-fork coins for a unified profile. A pre-fork
+coin spent by the XBT wallet is therefore safe. The **BTC** wallet has no unified bit; a pre-fork
+or otherwise shared BTC coin remains unsafe, and the node-wallet provenance guard refuses it.
+The height is a deployment parameter: zero is right for the regtest rig, whose chains diverge at
+genesis, and must be set for mainnet BLAKE.
 
 ## What remains
 

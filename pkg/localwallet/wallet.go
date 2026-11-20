@@ -64,7 +64,9 @@ type Policy struct {
 type Wallet interface {
 	// Height is the chain's verified tip.
 	Height(ctx context.Context, chain string) (int64, error)
-	// Coins lists the chain's own spendable coins, post-fork only.
+	// Coins lists the chain's own spendable coins. A unified XBT profile includes
+	// pre-fork coins because the spend opts into SIGHASH_UNIFIED; a legacy profile
+	// filters them.
 	Coins(ctx context.Context, chain string) ([]Coin, error)
 	// Address returns a fresh receive address and its public key.
 	Address(ctx context.Context, chain string) (text string, pubkey []byte, err error)

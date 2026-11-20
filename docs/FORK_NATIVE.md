@@ -187,6 +187,10 @@ node RPC directly, and its proxy allowlist already includes
 - **The older guard.** `pkg/native` is optional now; its mempool wait and
   ancestry walk are not on the active funding path. If it is re-enabled, it is
   stricter than the taker rule and will refuse shared coins the taker accepts.
+- **Start9 Python engine.** The package's Python engine still runs its earlier
+  provenance logic. The Go CLI and the browser worker are the updated paths;
+  porting `RequireUnifiedBlake`/`RequireLegacyBTC` to the Python engine is the
+  remaining package work.
 
 ## What was verified
 

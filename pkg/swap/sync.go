@@ -55,6 +55,10 @@ func (e *Engine) SyncFunding(ctx context.Context, swapID string) (*SyncResult, e
 
 			setFunding(swap, chain.Blake, ptr(funding.TxID), ptr(int32(funding.Vout)), ptr(funding.BlockHash))
 
+			if err := e.requireFundingSignatures(ctx, chain.Blake, funding.TxID, funding.BlockHash); err != nil {
+				return result, err
+			}
+
 			if err := swap.Transition(state.BlakeFunded); err != nil {
 				return result, err
 			}
@@ -78,6 +82,10 @@ func (e *Engine) SyncFunding(ctx context.Context, swapID string) (*SyncResult, e
 			}
 
 			setFunding(swap, chain.BTC, ptr(funding.TxID), ptr(int32(funding.Vout)), ptr(funding.BlockHash))
+
+			if err := e.requireFundingSignatures(ctx, chain.BTC, funding.TxID, funding.BlockHash); err != nil {
+				return result, err
+			}
 
 			if err := swap.Transition(state.BTCFunded); err != nil {
 				return result, err

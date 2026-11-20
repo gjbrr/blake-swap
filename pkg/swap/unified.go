@@ -1,6 +1,7 @@
 package swap
 
 import (
+	"context"
 	"encoding/hex"
 	"fmt"
 
@@ -8,6 +9,40 @@ import (
 
 	"github.com/gjbrr/blake-swap/pkg/chain"
 )
+
+// requireFundingSignatures applies the taker's rule to a confirmed funding
+// transaction. It is shared by the live announcement path and the sync/recovery
+// path, so recovering a funding cannot bypass the check.
+func (e *Engine) requireFundingSignatures(
+	ctx context.Context, ch chain.Chain, txid, blockHash string,
+) error {
+	if !e.RequireUnifiedBlake && !e.RequireLegacyBTC {
+		return nil
+	}
+
+	raw, err := e.nodeFor(ch).RawTx(ctx, txid, blockHash)
+
+	if err != nil {
+		return fmt.Errorf("read the %s funding transaction: %w", chainLabel(ch), err)
+	}
+
+	switch {
+	case ch == chain.Blake && e.RequireUnifiedBlake:
+		if err := requireUnifiedFundingSignatures(raw); err != nil {
+			return fmt.Errorf(
+				"SECURITY FAILURE: %s funding is not replay-protected: %w", chainLabel(ch), err,
+			)
+		}
+	case ch == chain.BTC && e.RequireLegacyBTC:
+		if err := requireLegacyFundingSignatures(raw); err != nil {
+			return fmt.Errorf(
+				"SECURITY FAILURE: %s funding is not a Bitcoin-valid spend: %w", chainLabel(ch), err,
+			)
+		}
+	}
+
+	return nil
+}
 
 // requireUnifiedFundingSignatures proves that every input of an XBT funding
 // transaction opted into SIGHASH_UNIFIED.

@@ -81,9 +81,9 @@ does not say the second layer treats those coins the same.
 ## What the taker checks
 
 `Engine.RequireUnifiedBlake` and `Engine.RequireLegacyBTC` are set on mainnet by
-the CLI and by the browser worker. In `receiveFunding`, after the funding
-outpoint and block have been verified, the receiver reads the signed transaction
-and checks every input's DER signature:
+the CLI and by the browser worker. Both `receiveFunding` and `SyncFunding` (the
+recovery path) read the confirmed transaction and check every input's DER
+signature, so a recovered funding cannot bypass the live-announcement check:
 
 - **BLAKE**: `requireUnifiedFundingSignatures` requires the last byte of each
   signature to be `0x21`. A legacy signature over a shared coin could be

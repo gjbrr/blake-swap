@@ -306,6 +306,7 @@ func (d *engineDomain) Handle(ctx context.Context, request proto.Request) proto.
 		return actionResult(request, action)
 
 	case "engine.sync-funding":
+		d.enableTakerChecks(ctx, engine)
 		result, err := engine.SyncFunding(ctx, swapID)
 
 		if err != nil {
@@ -326,6 +327,7 @@ func (d *engineDomain) Handle(ctx context.Context, request proto.Request) proto.
 			view.Action(request.Command, swapID, "sync-settlement"), result))
 
 	case "engine.resume":
+		d.enableTakerChecks(ctx, engine)
 		result, err := engine.Resume(ctx, swapID)
 
 		if err != nil {

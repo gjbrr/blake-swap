@@ -355,27 +355,8 @@ func (e *Engine) receiveFunding(
 		return nil, err
 	}
 
-	if e.RequireUnifiedBlake || e.RequireLegacyBTC {
-		raw, err := node.RawTx(ctx, txid, blockHash)
-
-		if err != nil {
-			return nil, fmt.Errorf("read the %s funding transaction: %w", chainLabel(ch), err)
-		}
-
-		switch {
-		case ch == chain.Blake && e.RequireUnifiedBlake:
-			if err := requireUnifiedFundingSignatures(raw); err != nil {
-				return nil, fmt.Errorf(
-					"SECURITY FAILURE: %s funding is not replay-protected: %w", chainLabel(ch), err,
-				)
-			}
-		case ch == chain.BTC && e.RequireLegacyBTC:
-			if err := requireLegacyFundingSignatures(raw); err != nil {
-				return nil, fmt.Errorf(
-					"SECURITY FAILURE: %s funding is not a Bitcoin-valid spend: %w", chainLabel(ch), err,
-				)
-			}
-		}
+	if err := e.requireFundingSignatures(ctx, ch, txid, blockHash); err != nil {
+		return nil, err
 	}
 
 	setFunding(swap, ch, &txid, &index, &blockHash)

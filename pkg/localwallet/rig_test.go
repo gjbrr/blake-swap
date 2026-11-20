@@ -107,6 +107,38 @@ func (s seam) Position() (chaindata.Position, error) {
 	return chaindata.Position{Tip: tip, Filters: filters}, nil
 }
 
+// Prepare verifies headers and filter headers without downloading filters.
+// The light client's SyncFrom always does both, so the test seam can prepare by
+// syncing the headers and filter headers directly.
+func (s seam) Prepare() (chaindata.Position, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	if _, err := s.client.SyncHeaders(ctx); err != nil {
+		return chaindata.Position{}, err
+	}
+
+	if _, err := s.client.SyncFilterHeaders(ctx); err != nil {
+		return chaindata.Position{}, err
+	}
+
+	return s.Position()
+}
+
+// FetchFilters downloads and verifies the filters in [from, to].
+func (s seam) FetchFilters(from, to uint32) error {
+	if to < from {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+
+	_, _, err := s.client.SyncFilters(ctx, from, int(to-from+1))
+
+	return err
+}
+
 func (s seam) Sync(from uint32) (chaindata.Position, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()

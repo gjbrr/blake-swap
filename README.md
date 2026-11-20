@@ -61,6 +61,32 @@ Use the same commit on both hosts.
 
 ---
 
+## Local swap demo (no live chain)
+
+The CLI engine can complete a swap between two participants on this machine
+without a public relay, a live chain or the nostrino gateway:
+
+```bash
+scripts/test-nodes start     # the two regtest nodes (the demo does this too)
+make demo                    # one command: wallets, two participants, full swap
+```
+
+`make demo` runs the real engine, real HTLC funding/claims, real PSBT
+finalisation and the real file coordination protocol against the regtest rig.
+It prints the swap id, every stage, the final states and a workdir with logs,
+records and sourceable participant environments. See
+[`docs/DEMO.md`](docs/DEMO.md).
+
+> **Status note, 2026-11-20.** The CLI path above is the path that works today.
+> The browser build currently has no usable money path: node-wallet RPC is
+> refused in wasm (`pkg/chain/nodewallet_js.go`) and `pkg/localwallet` is not
+> wired into the worker. The browser's fund/claim buttons therefore cannot move
+> money in this tree. The dev proxy also needs authentication before it is safe
+> to run on a shared machine. Both are findings in
+> [`docs/AUDIT_2026-11-20.md`](docs/AUDIT_2026-11-20.md).
+
+---
+
 ## How it works, in one paragraph
 
 Alice sells BLAKE and buys BTC; Bob sells BTC and buys BLAKE. Alice

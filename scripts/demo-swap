@@ -1,0 +1,356 @@
+#!/usr/bin/env bash
+#
+# One-command local swap demo.
+#
+# This is the shortest honest path through the swap engine:
+#
+#   * the live chain is faked with the project's two regtest nodes;
+#   * the Nostr relay is faked with the file coordination transport;
+#   * both participants are real participants: separate Nostr keys, separate
+#     state directories and separate signing wallets on the same two nodes.
+#
+# It runs the happy path only. Refunds, reorgs, crashes and market negotiation
+# are covered by the rig suites; this script is for seeing an actual swap move
+# money end to end and for exercising the mechanics quickly after a change.
+#
+# Usage:
+#   scripts/demo-swap [--workdir DIR] [--keep|--clean] [--no-build]
+#                     [--blake AMOUNT] [--sats SATS]
+#
+# Exit status is non-zero if any command fails or either final record is not
+# in the expected state.
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+WORKDIR=""
+BLAKE_AMOUNT="0.001"
+SATS="25000"
+DO_BUILD=1
+KEEP=1
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --workdir) WORKDIR="${2:?--workdir needs a value}"; shift 2 ;;
+        --keep) KEEP=1; shift ;;
+        --clean) KEEP=0; shift ;;
+        --no-build) DO_BUILD=0; shift ;;
+        --blake) BLAKE_AMOUNT="${2:?--blake needs an amount}"; shift 2 ;;
+        --sats) SATS="${2:?--sats needs an amount}"; shift 2 ;;
+        -h|--help|help)
+            sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        *)
+            echo "unknown argument: $1" >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [[ -n "${GOROOT:-}" && ! -x "$GOROOT/bin/go" ]]; then
+    unset GOROOT
+fi
+
+if [[ -z "${GOROOT:-}" && -x "$HOME/.local/goroot/bin/go" ]]; then
+    export GOROOT="$HOME/.local/goroot"
+    export PATH="$GOROOT/bin:$PATH"
+fi
+
+if [[ -z "${WORKDIR:-}" ]]; then
+    WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/blake-swap-demo.XXXXXX")"
+fi
+mkdir -p "$WORKDIR/logs" "$WORKDIR/alice" "$WORKDIR/bob" "$WORKDIR/messages"
+WORKDIR="$(cd "$WORKDIR" && pwd)"
+
+CLI="${BLAKE_SWAP_CLI:-}"
+if [[ -z "$CLI" ]]; then
+    CLI="$WORKDIR/blake-swap-cli"
+    if [[ "$DO_BUILD" == "1" ]]; then
+        echo "building blake-swap-cli ..."
+        go build -o "$CLI" ./cmd/blake-swap-cli
+    else
+        CLI="$ROOT/bin/blake-swap-cli"
+        if [[ ! -x "$CLI" ]]; then
+            echo "no CLI at $CLI; rerun without --no-build" >&2
+            exit 2
+        fi
+    fi
+fi
+
+RIG_ROOT="${BLAKE_SWAP_TEST_ROOT:-$HOME/.blake-swap-test}"
+BTC_CLI="${BLAKE_SWAP_BTC_CLI:-$HOME/s/bitcoin-core/bin/bitcoin-cli}"
+BLAKE_CLI="${BLAKE_SWAP_BLAKE_CLI:-$HOME/s/bitcoin-blake2b/bin/bitcoin-cli}"
+BTC_DATADIR="${BLAKE_SWAP_BTC_DATADIR:-$RIG_ROOT/btc}"
+BLAKE_DATADIR="${BLAKE_SWAP_BLAKE_DATADIR:-$RIG_ROOT/blake}"
+
+say() { printf '%s\n' "$*"; }
+section() { echo; echo "== $* =="; }
+
+rpc() {
+    local cli=$1 datadir=$2; shift 2
+    "$cli" -datadir="$datadir" -rpcclienttimeout=600 "$@"
+}
+
+wallet_loaded() {
+    local cli=$1 datadir=$2 name=$3
+    rpc "$cli" "$datadir" listwallets 2>/dev/null | grep -q "\"$name\""
+}
+
+wallet_exists() {
+    local cli=$1 datadir=$2 name=$3
+    rpc "$cli" "$datadir" listwalletdir 2>/dev/null | grep -q "\"$name\""
+}
+
+ensure_wallet() {
+    local label=$1 cli=$2 datadir=$3 name=$4 watch=${5:-0}
+
+    if ! wallet_exists "$cli" "$datadir" "$name"; then
+        if [[ "$watch" == "1" ]]; then
+            rpc "$cli" "$datadir" createwallet "$name" true false "" false true >/dev/null
+        else
+            rpc "$cli" "$datadir" createwallet "$name" >/dev/null
+        fi
+        say "  created $label wallet $name"
+    fi
+
+    if ! wallet_loaded "$cli" "$datadir" "$name"; then
+        rpc "$cli" "$datadir" loadwallet "$name" >/dev/null 2>&1 || true
+        say "  loaded  $label wallet $name"
+    fi
+
+    # A wallet loaded just now may still be rescanning. Descriptor imports
+    # during a rescan fail, so wait for the wallet to settle before the swap.
+    for _ in $(seq 1 60); do
+        local info
+        info="$(rpc "$cli" "$datadir" -rpcwallet="$name" getwalletinfo 2>/dev/null || true)"
+        if [[ "$info" != *'"rescanning": true'* ]]; then
+            return 0
+        fi
+        sleep 1
+    done
+}
+
+ensure_rig() {
+    if ! timeout 10 "$BTC_CLI" -datadir="$BTC_DATADIR" getblockcount >/dev/null 2>&1 ||
+       ! timeout 10 "$BLAKE_CLI" -datadir="$BLAKE_DATADIR" getblockcount >/dev/null 2>&1; then
+        section "starting the regtest rig"
+        "$ROOT/scripts/test-nodes" start >/dev/null
+        say "  rig ready"
+    fi
+}
+
+balance() {
+    local cli=$1 datadir=$2 wallet=$3
+    rpc "$cli" "$datadir" -rpcwallet="$wallet" getbalance 2>/dev/null | tr -d '\r' || echo 0
+}
+
+ensure_funds() {
+    section "preparing wallets and capital"
+
+    ensure_wallet BTC "$BTC_CLI" "$BTC_DATADIR" alice 0
+    ensure_wallet BTC "$BTC_CLI" "$BTC_DATADIR" bob 0
+    ensure_wallet BTC "$BTC_CLI" "$BTC_DATADIR" alice-watch 1
+    ensure_wallet BTC "$BTC_CLI" "$BTC_DATADIR" bob-watch 1
+    ensure_wallet BLAKE "$BLAKE_CLI" "$BLAKE_DATADIR" alice 0
+    ensure_wallet BLAKE "$BLAKE_CLI" "$BLAKE_DATADIR" bob 0
+    ensure_wallet BLAKE "$BLAKE_CLI" "$BLAKE_DATADIR" alice-watch 1
+    ensure_wallet BLAKE "$BLAKE_CLI" "$BLAKE_DATADIR" bob-watch 1
+
+    local btc_alice btc_bob blake_alice blake_bob
+    btc_alice="$(balance "$BTC_CLI" "$BTC_DATADIR" alice)"
+    btc_bob="$(balance "$BTC_CLI" "$BTC_DATADIR" bob)"
+    blake_alice="$(balance "$BLAKE_CLI" "$BLAKE_DATADIR" alice)"
+    blake_bob="$(balance "$BLAKE_CLI" "$BLAKE_DATADIR" bob)"
+
+    if awk -v v="$btc_alice" 'BEGIN { exit !(v < 1) }'; then
+        local addr
+        addr="$(rpc "$BTC_CLI" "$BTC_DATADIR" -rpcwallet=alice getnewaddress)"
+        rpc "$BTC_CLI" "$BTC_DATADIR" -rpcwallet=alice generatetoaddress 101 "$addr" >/dev/null
+        say "  mined 101 BTC blocks to alice"
+    fi
+    if awk -v v="$btc_bob" 'BEGIN { exit !(v < 1) }'; then
+        local addr
+        addr="$(rpc "$BTC_CLI" "$BTC_DATADIR" -rpcwallet=bob getnewaddress)"
+        rpc "$BTC_CLI" "$BTC_DATADIR" -rpcwallet=bob generatetoaddress 101 "$addr" >/dev/null
+        say "  mined 101 BTC blocks to bob"
+    fi
+
+    ensure_wallet BLAKE "$BLAKE_CLI" "$BLAKE_DATADIR" rig 0
+    if awk -v v="$blake_alice" 'BEGIN { exit !(v < 1) }' ||
+       awk -v v="$blake_bob" 'BEGIN { exit !(v < 1) }'; then
+        local a b
+        a="$(rpc "$BLAKE_CLI" "$BLAKE_DATADIR" -rpcwallet=alice getnewaddress)"
+        b="$(rpc "$BLAKE_CLI" "$BLAKE_DATADIR" -rpcwallet=bob getnewaddress)"
+        rpc "$BLAKE_CLI" "$BLAKE_DATADIR" -rpcwallet=rig sendtoaddress "$a" 50 >/dev/null
+        rpc "$BLAKE_CLI" "$BLAKE_DATADIR" -rpcwallet=rig sendtoaddress "$b" 50 >/dev/null
+        rpc "$BLAKE_CLI" "$BLAKE_DATADIR" -rpcwallet=rig generatetoaddress 1 \
+            "$(rpc "$BLAKE_CLI" "$BLAKE_DATADIR" -rpcwallet=rig getnewaddress)" >/dev/null
+        say "  funded both BLAKE wallets"
+    fi
+}
+
+make_key() {
+    local path=$1
+    if [[ ! -s "$path" ]]; then
+        od -An -tx1 -N32 /dev/urandom | tr -d ' \n' > "$path"
+        chmod 600 "$path"
+    fi
+}
+
+# env_for prints the environment prefix for one participant. It is used with
+# "env $(env_for alice) $CLI ..." so each subprocess is a fresh participant.
+env_for() {
+    local side=$1
+    local role=$side
+    local state="$WORKDIR/$side"
+    local key="$WORKDIR/$side.key"
+
+    printf '%s\n' \
+        "BLAKE_SWAP_STATE_DIR=$state" \
+        "BLAKE_SWAP_MESSAGE_DIR=$WORKDIR/messages" \
+        "BLAKE_SWAP_ROLE=$role" \
+        "BLAKE_SWAP_TRANSPORT=file" \
+        "BLAKE_SWAP_PARTICIPANT_KEY_FILE=$key" \
+        "BLAKE_SWAP_BTC_DATADIR=$BTC_DATADIR" \
+        "BLAKE_SWAP_BLAKE_DATADIR=$BLAKE_DATADIR" \
+        "BLAKE_SWAP_BTC_CLI=$BTC_CLI" \
+        "BLAKE_SWAP_BLAKE_CLI=$BLAKE_CLI" \
+        "BLAKE_SWAP_BTC_WALLET=$side" \
+        "BLAKE_SWAP_BLAKE_WALLET=$side" \
+        "BLAKE_SWAP_AUTO_MINE=1" \
+        "BLAKE_SWAP_TEST_MODE=1"
+}
+
+write_env_file() {
+    local side=$1
+    local path="$WORKDIR/$side.env"
+    : > "$path"
+    while IFS= read -r kv; do
+        [[ -n "$kv" ]] && printf 'export %s\n' "$kv" >> "$path"
+    done < <(env_for "$side")
+    printf 'export BLAKE_SWAP_CLI=%q\n' "$CLI" >> "$path"
+    echo "$path"
+}
+
+run_as() {
+    local side=$1 logname=$2; shift 2
+    local log="$WORKDIR/logs/$logname.log"
+    if ! env $(env_for "$side") "$CLI" "$@" >"$log" 2>&1; then
+        echo
+        echo "FAILED: $side $*"
+        echo "----- $log (tail) -----"
+        tail -40 "$log"
+        echo "------------------------"
+        exit 1
+    fi
+}
+
+extract_swap_id() {
+    awk '/^swap id:/ {print $3; exit}' "$1"
+}
+
+swap_state() {
+    local side=$1 id=$2
+    env $(env_for "$side") "$CLI" show "$id" 2>/dev/null |
+        awk '/^state:/ {print $2; exit}'
+}
+
+cleanup() {
+    if [[ "$KEEP" == "0" ]]; then
+        rm -rf "$WORKDIR"
+        say "removed $WORKDIR"
+    fi
+}
+
+trap cleanup EXIT
+
+ensure_rig
+ensure_funds
+make_key "$WORKDIR/alice.key"
+make_key "$WORKDIR/bob.key"
+ALICE_ENV="$(write_env_file alice)"
+BOB_ENV="$(write_env_file bob)"
+
+section "participants"
+ALICE_PUB="$(env $(env_for alice) "$CLI" coord-key | awk '/public key:/ {print $3; exit}')"
+BOB_PUB="$(env $(env_for bob) "$CLI" coord-key | awk '/public key:/ {print $3; exit}')"
+say "  alice pubkey: $ALICE_PUB"
+say "  bob pubkey:   $BOB_PUB"
+say "  workdir:      $WORKDIR"
+
+section "1/8 create and publish the offer"
+run_as alice 01-new new --blake "$BLAKE_AMOUNT" --sats "$SATS"
+ID="$(extract_swap_id "$WORKDIR/logs/01-new.log")"
+if [[ -z "$ID" ]]; then
+    echo "could not find the swap id in $WORKDIR/logs/01-new.log" >&2
+    exit 1
+fi
+say "  swap id: $ID"
+run_as alice 02-publish-offer publish-offer "$ID"
+
+section "2/8 accept the offer"
+run_as bob 03-accept-offer accept-offer "$ID" --expected-alice-pub "$ALICE_PUB"
+run_as alice 04-receive-accept receive-accept "$ID"
+
+section "3/8 fund BLAKE (Alice)"
+run_as alice 05-fund-blake fund-blake "$ID"
+run_as alice 06-publish-blake-funded publish-blake-funded "$ID"
+run_as bob 07-receive-blake-funded receive-blake-funded "$ID"
+
+section "4/8 fund BTC (Bob)"
+run_as bob 08-fund-btc fund-btc "$ID"
+run_as bob 09-publish-btc-funded publish-btc-funded "$ID"
+run_as alice 10-receive-btc-funded receive-btc-funded "$ID"
+
+section "5/8 claim BTC (Alice reveals the secret on-chain)"
+run_as alice 11-claim-btc claim-btc "$ID"
+run_as alice 12-publish-btc-claimed publish-btc-claimed "$ID"
+run_as bob 13-receive-btc-claimed receive-btc-claimed "$ID"
+
+section "6/8 Bob extracts the secret from Bitcoin"
+run_as bob 14-extract-secret extract-secret "$ID"
+
+section "7/8 claim BLAKE (Bob)"
+run_as bob 15-claim-blake claim-blake "$ID"
+run_as bob 16-publish-blake-claimed publish-blake-claimed "$ID"
+run_as alice 17-receive-blake-claimed receive-blake-claimed "$ID"
+
+section "8/8 complete"
+run_as alice 18-complete complete "$ID"
+
+ALICE_STATE="$(swap_state alice "$ID")"
+BOB_STATE="$(swap_state bob "$ID")"
+
+echo
+say "SWAP DEMO COMPLETE"
+say "=================="
+say "  swap:        $ID"
+say "  alice state: ${ALICE_STATE:-unknown}"
+say "  bob state:   ${BOB_STATE:-unknown}"
+say "  trade:       $BLAKE_AMOUNT BLAKE for $SATS sats"
+say "  workdir:     $WORKDIR"
+say "  logs:        $WORKDIR/logs"
+say "  records:     $WORKDIR/alice/$ID.json, $WORKDIR/bob/$ID.json"
+say "  messages:    $WORKDIR/messages"
+say
+say "Inspect with:"
+say "  source $ALICE_ENV"
+say "  \$BLAKE_SWAP_CLI show $ID"
+say "  \$BLAKE_SWAP_CLI dashboard"
+say "  (source $BOB_ENV for Bob)"
+say
+say "This used regtest for the chain and the file spool for coordination."
+say "The wallets are the rig's node wallets; no relay, market or nostrino"
+say "gateway was involved."
+
+if [[ "$ALICE_STATE" != "COMPLETE" || "$BOB_STATE" != "BLAKE_CLAIMED" ]]; then
+    echo >&2
+    echo "unexpected final states: alice=$ALICE_STATE bob=$BOB_STATE" >&2
+    exit 1
+fi
+
+say
+say "PASS: swap completed and both records agree"

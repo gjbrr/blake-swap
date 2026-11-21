@@ -25,9 +25,9 @@ origins, then hand the operator two panes to assess and simplify.
 | T1.1 | done | T0 | `localwallet.Node` satisfies the engine's `swap.Node`; assertion compiles | `var _ swap.Node = (*Node)(nil)` compiles |
 | T1.2 | done | T1.1 | headless wallet chain adapter: tinywallet `domain` synced from the regtest node, 4 demo-seeded chain wallets | `TestHeadlessFourWallets` passes: two domains, four 1,000,000-sat wallets, one 200,000-sat send with change |
 | T1.3 | done | T1.2 | T1 headless two-head test: offer, take, fund both legs, claim, complete | `TestTwoHeadLocalWalletExchange` passes: Alice `COMPLETE`, Bob `BLAKE_CLAIMED`, six coordination messages, no preimage in any of them |
-| T1.4 | pending | T1.1 | wallet API methods needed by the head worker, if missing (height, coins, address, send, derive, watch, raw tx, sign PSBT) | unit tests; no browser |
+| T1.4 | done | T1.1 | wallet API methods needed by the head worker, if missing (height, coins, address, send, derive, watch, raw tx, sign PSBT) | no method was missing: `LightChain` + `Direct` already cover them; the head adds only the chain view |
 | T1.5 | done | T1.3, T1.4 | head worker: tinywallet domain + swap engine in one wasm worker; page channel contract | worker smoke test; engine runs against the domain |
-| T2.1 | in progress | T1.5 | two origins, head config, demo-seed prefill, wallet cards (BTC/XBT per page) | two pages show two funded wallets each |
+| T2.1 | done | T1.5 | two origins, head config, demo-seed prefill, wallet cards (BTC/XBT per page) | `scripts/verify-heads.py` passes: both origins show the two derived addresses and the funding delta after a refresh |
 | T2.2 | pending | T2.1 | market view: live offer list, composer, take confirmation, my offers | A publishes; B lists and takes |
 | T2.3 | pending | T2.2 | swap detail: timeline, next action, funding, claim/refund, recovery, errors | the full exchange is clickable/verifiable |
 | T2.4 | pending | T2.3 | browser automation of two pages running the T1 scenario | automated test passes; screenshots saved |
@@ -136,3 +136,38 @@ in T1.5 is not wired into the worker yet. Until it is, the panes are two
 browser origins over the same node wallets, not two independent heads. That
 wiring is the next piece of T2.1 and the gate for T2.4's relay/market/restore
 run.
+
+## Proven on 2026-11-21 (regtest)
+
+The chain-data path is real in both places now:
+
+- `TestTwoHeadNostrinoExchange` (native, `pkg/localwallet`) passes: two
+  independent heads, four wallets, one relay, two gateways, full exchange to
+  `COMPLETE` / `BLAKE_CLAIMED`. Every wallet read, broadcast and settlement
+  witness came over the tunnel; JSON-RPC only funded the wallets and mined.
+- `scripts/verify-heads.py` passes in two headless origins: each page creates
+  its own vault, connects the injected head, shows the BTC and BLAKE addresses
+  the demo seed derives, and after funding + `Refresh wallets` shows the delta
+  (0.01 -> 0.02 BTC, 1 -> 2 BLAKE) on both pages.
+
+Run it:
+
+    scripts/test-nodes start          # the two regtest nodes
+    scripts/nostrino-two-head         # two strfry relays + two gateways; prints the URIs
+    scripts/two-head-sim              # Alice :8787, Bob :8788, head configs written
+    python3 scripts/verify-heads.py   # optional: the headless-browser proof
+
+The gateways keep the keys in `rig/gw-*/gateway.key`, so a restart prints the
+same URI. `scripts/nostrino-two-head --stop` stops only the processes it
+started. `make wasm server` rebuilds the two modules and the server.
+
+Two fixes in nostrino were needed and are committed there: `SyncHeaders` now
+treats every headers message as data (announcements used to be mistaken for
+the getheaders answer, one block short), and `Client.Block` asks for
+`MSG_WITNESS_BLOCK` (a plain block has no witness, so no settlement could be
+classified).
+
+Still open before T2.4/T2.5 are "done": the browser swap itself (offer, take,
+fund, claim) is driven headlessly in Go, not through the page's buttons; the
+two origins show the wallets and the chain, and the swap buttons still need
+the click-through pass.

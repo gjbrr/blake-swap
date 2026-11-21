@@ -28,7 +28,16 @@
    * label; this only displays it, so the operator can tell the panes apart and
    * a screenshot of one pane says which side it is.
    */
-  const head = (window.__BLAKE_SWAP_HEAD__ || "").trim();
+  const headConfig = (() => {
+    const raw = window.__BLAKE_SWAP_HEAD__;
+
+    if (!raw) return null;
+    if (typeof raw === "string") return { name: raw };
+
+    return raw;
+  })();
+
+  const head = (headConfig && headConfig.name ? String(headConfig.name) : "").trim();
 
   if (head) {
     const chip = document.getElementById("head-chip");
@@ -230,6 +239,56 @@
    * check asserts data-vault-verified afterwards, so a browser that cannot run
    * the encrypted round trip fails loudly instead of showing an empty panel.
    */
+  /*
+   * ?headauto=0 turns the automatic head connect off. A head configuration
+   * injected by the server is the two-origin demo's own fixture: the panes are
+   * meant to come up with their chains already connected, and the Connect head
+   * button stays for the case where the fields are typed by hand.
+   */
+  const headauto = new URLSearchParams(location.search).get("headauto") !== "0";
+
+  if (headConfig && headConfig.btc_peer && headConfig.blake_peer &&
+      headConfig.btc_phrase && headConfig.blake_phrase) {
+    const fill = (id, value) => {
+      const field = document.getElementById(id);
+      if (field && value) field.value = value;
+    };
+
+    fill("head-btc-phrase", headConfig.btc_phrase);
+    fill("head-blake-phrase", headConfig.blake_phrase);
+    fill("head-btc-peer", headConfig.btc_peer);
+    fill("head-blake-peer", headConfig.blake_peer);
+    fill("head-network", headConfig.network);
+    fill("head-hrp", headConfig.hrp);
+  }
+
+  if (headauto && headConfig && headConfig.btc_peer && headConfig.blake_peer &&
+      headConfig.btc_phrase && headConfig.blake_phrase) {
+    // The head needs the vault's identity and relay list, so the automatic
+    // connect waits for the one-time setup instead of racing it. The click is
+    // repeated until the page marks the head configured: a click that lands
+    // while another command is in flight is ignored by design.
+    const timer = setInterval(() => {
+      const dataset = document.body.dataset;
+
+      if (dataset.headConfigured === "true") {
+        clearInterval(timer);
+
+        return;
+      }
+
+      if (dataset.bootComplete !== "true" || dataset.vaultOpen !== "true" ||
+          dataset.identitySet !== "true") return;
+
+      const relays = document.getElementById("relays");
+
+      if (!relays || !relays.value.trim()) return;
+
+      const button = document.querySelector("[data-uicmd='head-configure']");
+      if (button) button.click();
+    }, 250);
+  }
+
   if (new URLSearchParams(location.search).get("vaulttest") === "1") {
     const timer = setInterval(() => {
       if (document.body.dataset.bootComplete !== "true") return;

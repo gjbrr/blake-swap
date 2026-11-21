@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 
+	twdomain "git.smesh.lol/tinywallet/pkg/domain"
+
 	"github.com/gjbrr/blake-swap/pkg/amount"
 	"github.com/gjbrr/blake-swap/pkg/chain"
 	"github.com/gjbrr/blake-swap/pkg/coord"
@@ -66,8 +68,13 @@ const (
 // unchanged: the browser may do less than the CLI, but it must never decide something the
 // engine would have decided differently.
 type engineDomain struct {
-	head  *headPlan
-	vault *vaultDomain
+	head *headPlan
+	// headEngine is the built head. Unlike the RPC path, the head owns an
+	// in-memory wallet store, so rebuilding it per command would forget the
+	// coins it just found. configureHead clears both on a new plan.
+	headEngine *swap.Engine
+	headDomain *twdomain.Domain
+	vault      *vaultDomain
 	// dialer is the relay seam the engine's coordination transport is built over. It
 	// is the browser's own WebSocket, injectable so the domain can be tested.
 	dialer nostr.Dialer
@@ -104,6 +111,20 @@ func (d *engineDomain) Handle(ctx context.Context, request proto.Request) proto.
 		return d.createWallet(ctx, request)
 	}
 
+	// head.configure comes before any engine build: the first build is what
+	// opens the two chains, and it cannot be the thing that needs the plan.
+	if request.Command == "head.configure" {
+		return d.configureHead(request)
+	}
+
+	if request.Command == "head.sync" {
+		if d.head == nil {
+			return failed(request.Command, fmt.Errorf("no head configured"))
+		}
+
+		return d.headSync(ctx, request)
+	}
+
 	if request.Command == "engine.status" {
 		return d.status(ctx, request)
 	}
@@ -134,8 +155,6 @@ func (d *engineDomain) Handle(ctx context.Context, request proto.Request) proto.
 	}
 
 	switch request.Command {
-	case "head.configure":
-		return d.configureHead(request)
 	case "engine.new":
 		return d.newSwap(ctx, engine, request)
 
@@ -800,6 +819,10 @@ func (d *engineDomain) settlement(
 // does not have is the single most common reason a funding refuses, and the refusal on
 // its own does not say which of the four is wrong.
 func (d *engineDomain) walletStatus(ctx context.Context, request proto.Request) proto.Result {
+	if d.head != nil {
+		return d.headWalletStatus(ctx, request)
+	}
+
 	names, err := d.wallets(ctx)
 
 	if err != nil {
@@ -1024,6 +1047,10 @@ func (d *engineDomain) chainNode(name string) *chain.Node {
 // build assembles the engine from the vault.
 func (d *engineDomain) build(ctx context.Context) (*swap.Engine, error) {
 	if d.head != nil {
+		if d.headEngine != nil {
+			return d.headEngine, nil
+		}
+
 		return d.buildHead(ctx)
 	}
 
@@ -1495,12 +1522,18 @@ func (d *engineDomain) configureHead(request proto.Request) proto.Result {
 
 	for _, name := range []string{"btc", "blake"} {
 		if plan.Phrases[name] == "" || plan.Peers[name] == "" {
-			return proto.Result{Text: "head.configure needs btc_phrase, blake_phrase, btc_peer and blake_peer"}
+			return failed(request.Command,
+				fmt.Errorf("head.configure needs btc_phrase, blake_phrase, btc_peer and blake_peer"))
 		}
 	}
 
 	d.head = plan
+	d.headEngine = nil
+	d.headDomain = nil
 
-	return proto.Result{Text: "head configured: " + plan.Network + ", hrp " + plan.HRP +
-		", peers " + plan.Peers["btc"] + " / " + plan.Peers["blake"]}
+	return proto.Result{
+		Command: request.Command, OK: true,
+		Text: "head configured: " + plan.Network + ", hrp " + plan.HRP +
+			", peers " + plan.Peers["btc"] + " / " + plan.Peers["blake"],
+	}
 }

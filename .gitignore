@@ -66,3 +66,9 @@ web/boot-screenshot.png
 
 # TinyGo-built server binary
 bin/
+
+# Local chain-data rig: gateway keys, relay databases, logs, screenshots.
+/rig/
+
+# A stray `go build ./cmd/server` output at the repository root.
+/server

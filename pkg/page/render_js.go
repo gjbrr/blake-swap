@@ -136,6 +136,8 @@ func panelFor(command string) string {
 		return ElementProxy
 	case strings.HasPrefix(command, "wallets."):
 		return ElementWallets
+	case command == "head.configure":
+		return ElementHeadOut
 	case command == "engine.status":
 		return ElementEngineStatus
 	case strings.HasPrefix(command, "engine."):
@@ -686,7 +688,7 @@ func renderWalletCards(state *app) {
 		facts = facts.child(elem("dt").text("address")).
 			child(elem("dd").class("mono").text(orDash(slot.Address)))
 
-		appendTo(ElementWalletCards, elem("section").class("card wallet-card").
+		appendTo(ElementWalletCards, elem("section").class("card").class("wallet-card").
 			child(elem("h3").text(slot.Label)).
 			child(facts))
 	}

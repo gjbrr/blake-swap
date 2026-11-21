@@ -328,6 +328,31 @@
         </div>
       </div>
 
+      <!-- The head is the wallet: two seeds over two chain-data gateways. -->
+      <section class="card" id="head-card">
+        <h3>This head</h3>
+        <p class="hint">
+          Two seeds, one per chain, each following a chain-data gateway over a Nostr
+          relay. Connect the head once and the wallet cards below fill from the two
+          chains. Nothing here talks to the node's JSON-RPC.
+        </p>
+        <div class="row">
+          <input id="head-btc-phrase" class="field" type="password" placeholder="BTC seed phrase" autocomplete="off" spellcheck="false">
+          <input id="head-blake-phrase" class="field" type="password" placeholder="BLAKE seed phrase" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="row">
+          <input id="head-btc-peer" class="field" type="text" placeholder="BTC gateway: nostr+chaindata://..." autocomplete="off" spellcheck="false">
+          <input id="head-blake-peer" class="field" type="text" placeholder="BLAKE gateway: nostr+chaindata://..." autocomplete="off" spellcheck="false">
+        </div>
+        <div class="row">
+          <input id="head-network" class="field narrow" type="text" value="regtest" placeholder="network" autocomplete="off" spellcheck="false">
+          <input id="head-hrp" class="field narrow" type="text" value="bcrt" placeholder="hrp" autocomplete="off" spellcheck="false">
+          <button type="button" data-uicmd="head-configure">Connect head</button>
+          <button type="button" data-uicmd="head-sync">Refresh wallets</button>
+        </div>
+        <pre id="head-out" class="out" aria-live="polite">not configured</pre>
+      </section>
+
       <!-- The two chain wallets this head holds, always visible above the swap. -->
       <section class="cards" id="wallet-cards" aria-label="chain wallets"></section>
       <p class="hint" id="wallet-cards-empty">Run Wallet status in Setup to load the two chain wallets.</p>

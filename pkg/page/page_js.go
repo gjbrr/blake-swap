@@ -66,6 +66,9 @@ const (
 	UICmdWalletsStatus UICmd = "wallets-status"
 	UICmdWalletsSet    UICmd = "wallets-set"
 
+	UICmdHeadConfigure UICmd = "head-configure"
+	UICmdHeadSync      UICmd = "head-sync"
+
 	UICmdEngineStatus    UICmd = "engine-status"
 	UICmdEngineList      UICmd = "engine-list"
 	UICmdEngineShow      UICmd = "engine-show"
@@ -160,6 +163,7 @@ const (
 	ElementListSettled         = "list-settled"
 	ElementListArchived        = "list-archived"
 	ElementEngineNewOut        = "engine-new-out"
+	ElementHeadOut             = "head-out"
 
 	ElementSwapTitle     = "swap-title"
 	ElementSwapState     = "swap-state-badge"
@@ -203,6 +207,13 @@ const (
 	InputWalletBTC         = "wallet-btc"
 	InputWalletBlakeWatch  = "wallet-blake-watch"
 	InputWalletBTCWatch    = "wallet-btc-watch"
+
+	InputHeadBTCPhrase   = "head-btc-phrase"
+	InputHeadBlakePhrase = "head-blake-phrase"
+	InputHeadBTCPeer     = "head-btc-peer"
+	InputHeadBlakePeer   = "head-blake-peer"
+	InputHeadNetwork     = "head-network"
+	InputHeadHRP         = "head-hrp"
 
 	InputCoordBlake = "coord-blake"
 	InputCoordSats  = "coord-sats"
@@ -760,6 +771,22 @@ func uiRequest(state *app, cmd UICmd) (proto.Request, bool) {
 	case UICmdWalletsStatus:
 		return proto.Request{Command: "wallets.status"}, true
 
+	case UICmdHeadSync:
+		return proto.Request{Command: "head.sync"}, true
+
+	case UICmdHeadConfigure:
+		return proto.Request{
+			Command: "head.configure",
+			Args: map[string]string{
+				"btc_phrase":   inputValue(InputHeadBTCPhrase),
+				"blake_phrase": inputValue(InputHeadBlakePhrase),
+				"btc_peer":     inputValue(InputHeadBTCPeer),
+				"blake_peer":   inputValue(InputHeadBlakePeer),
+				"network":      inputValue(InputHeadNetwork),
+				"hrp":          inputValue(InputHeadHRP),
+			},
+		}, true
+
 	case UICmdWalletsSet:
 		return proto.Request{
 			Command: "wallets.set",
@@ -977,6 +1004,14 @@ func finishCommand(
 		setView(state, ViewSwap)
 
 		queueSelection(state, link, seq, refresh)
+	}
+
+	// Configuring the head is the start of the work, not the answer: load the
+	// two wallets it just opened so the swap view has cards to show.
+	if result.Command == "head.configure" {
+		setView(state, ViewSwap)
+
+		queueCommand(refresh, state, link, seq, proto.Request{Command: "wallets.status"})
 	}
 
 	// The swap the person last opened is restored after a reload, which is the one thing
@@ -1214,6 +1249,15 @@ func applyResult(state *app, result proto.Result) {
 	case "wallets.status":
 		renderWallets(state, result)
 		renderSettings(state)
+
+	case "head.configure":
+		routeText(ElementHeadOut, result.Text, "ok")
+		mark("data-head-configured")
+
+	case "head.sync":
+		renderWallets(state, result)
+		renderSettings(state)
+		routeText(ElementHeadOut, result.Text, "ok")
 
 	case "wallets.create":
 		// Its own panel: the status read that follows replaces the wallets panel, and what

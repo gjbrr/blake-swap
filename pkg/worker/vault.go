@@ -706,7 +706,7 @@ func dispatchToDomain(
 		strings.HasPrefix(request.Command, "wallets."),
 		strings.HasPrefix(request.Command, "ui."):
 		return vault.handle(ctx, request)
-	case strings.HasPrefix(request.Command, "engine."):
+	case strings.HasPrefix(request.Command, "engine."), strings.HasPrefix(request.Command, "head."):
 		return engine.Handle(ctx, request)
 	case strings.HasPrefix(request.Command, "market."):
 		if market == nil {

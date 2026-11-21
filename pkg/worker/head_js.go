@@ -12,15 +12,18 @@ import (
 	"git.smesh.lol/nostrino/pkg/idbstore"
 	"git.smesh.lol/nostrino/pkg/jsws"
 	"git.smesh.lol/nostrino/pkg/neutrino"
+	"git.smesh.lol/nostrino/pkg/relay"
 	"git.smesh.lol/nostrino/pkg/tunnel"
 	"git.smesh.lol/tinywallet/pkg/domain"
 	"git.smesh.lol/tinywallet/pkg/store"
 	"git.smesh.lol/tinywallet/pkg/wallet"
 
+	"github.com/gjbrr/blake-swap/pkg/amount"
 	"github.com/gjbrr/blake-swap/pkg/coord"
 	"github.com/gjbrr/blake-swap/pkg/fund"
 	"github.com/gjbrr/blake-swap/pkg/localwallet"
 	"github.com/gjbrr/blake-swap/pkg/nostr"
+	"github.com/gjbrr/blake-swap/pkg/proto"
 	enginestore "github.com/gjbrr/blake-swap/pkg/store"
 	"github.com/gjbrr/blake-swap/pkg/swap"
 )
@@ -73,11 +76,15 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 			return nil, fmt.Errorf("head %s profile: %w", name, err)
 		}
 
+		println("head " + name + ": opening the chain store")
+
 		chainStore, err := idbstore.Open(ctx, idbstore.Config{Chain: name})
 
 		if err != nil {
 			return nil, fmt.Errorf("head %s store: %w", name, err)
 		}
+
+		println("head " + name + ": chain store open")
 
 		client, err := neutrino.New(neutrino.Config{
 			Profile: source, Store: chainStore,
@@ -90,9 +97,13 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 			return nil, fmt.Errorf("head %s client: %w", name, err)
 		}
 
+		println("head " + name + ": dialing " + peer)
+
 		if err := client.Connect(ctx); err != nil {
 			return nil, fmt.Errorf("head %s connect: %w", name, err)
 		}
+
+		println("head " + name + ": connected")
 
 		adapter, err := localwallet.NewNostrinoChain(client)
 
@@ -108,9 +119,30 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 			return nil, fmt.Errorf("head %s restore: %w", name, err)
 		}
 
+		// The head's wallet store starts empty on every build, so the wallet is
+		// born at the tip: verify the headers and filter headers first, then
+		// start the filter scan there rather than at the chain's genesis.
+		println("head " + name + ": preparing headers")
+
+		position, err := adapter.Prepare()
+
+		if err != nil {
+			return nil, fmt.Errorf("head %s prepare: %w", name, err)
+		}
+
+		println(fmt.Sprintf("head %s: prepared at %d", name, position.Tip))
+
+		if err := dom.SetFilterFrom(name, position.Tip); err != nil {
+			return nil, fmt.Errorf("head %s birthday: %w", name, err)
+		}
+
+		println("head " + name + ": syncing filters")
+
 		if _, err := dom.Sync(name, 0); err != nil {
 			return nil, fmt.Errorf("head %s sync: %w", name, err)
 		}
+
+		println("head " + name + ": ready")
 
 		light := &localwallet.LightChain{
 			ChainName: name, HRP: plan.HRP,
@@ -157,7 +189,99 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 		Identity: identity,
 	}
 
+	d.headEngine = engine
+	d.headDomain = dom
+
 	return engine, nil
+}
+
+// headSync advances both chains and reports the wallets.
+//
+// The head engine is built once, so its wallet view is a snapshot. This is the
+// refresh: it walks each chain to its tip, scans the new filters and blocks,
+// then answers with what the two wallets hold now.
+func (d *engineDomain) headSync(ctx context.Context, request proto.Request) proto.Result {
+	if _, err := d.build(ctx); err != nil {
+		return failed(request.Command, err)
+	}
+
+	for _, name := range []string{"btc", "blake"} {
+		report, err := d.headDomain.Sync(name, 0)
+
+		if err != nil {
+			return failed(request.Command, fmt.Errorf("head %s sync: %w", name, err))
+		}
+
+		logHeadSync(name, report)
+	}
+
+	return d.headWalletStatus(ctx, request)
+}
+
+// logHeadSync writes one sync line to the browser console.
+func logHeadSync(name string, report domain.Report) {
+	println(fmt.Sprintf("head %s sync: from=%d tip=%d filters=%d matched=%v new=%v",
+		name, report.From, report.Position.Tip, report.Position.Filters,
+		report.Matched, report.New))
+}
+
+// headWalletStatus reports the two wallets this head holds.
+//
+// The RPC path asks a node which named wallets it has. A head has no node
+// wallet names at all: its two wallets are the domain's, so the status is the
+// domain's own spendable total and receive address per chain.
+func (d *engineDomain) headWalletStatus(ctx context.Context, request proto.Request) proto.Result {
+	if _, err := d.build(ctx); err != nil {
+		return failed(request.Command, err)
+	}
+
+	dom := d.headDomain
+	slots := make([]proto.WalletSlotView, 0, 2)
+	lines := make([]string, 0, 2)
+
+	for _, item := range []struct {
+		name  string
+		label string
+	}{
+		{name: "btc", label: "BTC"},
+		{name: "blake", label: "BLAKE"},
+	} {
+		spendable, err := dom.SpendableOn(item.name)
+
+		if err != nil {
+			return failed(request.Command, err)
+		}
+
+		var total uint64
+
+		for _, coin := range spendable {
+			total += coin.Value
+		}
+
+		address := ""
+
+		if addresses, err := dom.Addresses(item.name, false, 0, 1); err == nil && len(addresses) > 0 {
+			address = addresses[0].Text
+		}
+
+		slots = append(slots, proto.WalletSlotView{
+			Slot: item.name, Label: item.label, Chain: item.name,
+			Name: item.name, State: "loaded", Loaded: true,
+			Balance: amount.Sats(total).String(), Address: address,
+		})
+
+		lines = append(lines, item.label+": "+amount.Sats(total).String()+" to "+address)
+	}
+
+	views := proto.WalletView{
+		Blake: "blake", BTC: "btc",
+		Visible: map[string]bool{"blake": true, "btc": true},
+		Slots:   slots,
+	}
+
+	return withView(proto.Result{
+		Command: request.Command, OK: true, Text: strings.Join(lines, "\n"),
+	}, views)
 }
 
 // chainProfileName is the nostrino profile a head follows. The profile carries
@@ -182,7 +306,14 @@ func chainProfileName(app, network string) string {
 func dialPeer(ctx context.Context, peer, app string) (net.Conn, error) {
 	switch {
 	case strings.HasPrefix(peer, tunnel.Scheme+"://"):
-		return tunnel.DialURI(ctx, peer, tunnel.DialConfig{Chain: app})
+		return tunnel.DialURI(ctx, peer, tunnel.DialConfig{
+			Chain: app,
+			// Inside the browser the relay WebSocket is the browser's own:
+			// a Go net dialer in wasm has no netdev and cannot resolve a host.
+			TransportFactory: func(url string) (relay.Transport, error) {
+				return jsws.Dial(url)
+			},
+		})
 	case strings.HasPrefix(peer, "ws://"), strings.HasPrefix(peer, "wss://"):
 		return jsws.DialStream(peer)
 	default:

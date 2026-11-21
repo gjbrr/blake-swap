@@ -6,8 +6,10 @@
 # and its own vault. That is the whole point of two origins rather than two tabs:
 # the two heads must not share wallet state by accident.
 #
-# The nodes are discovered from scripts/test-nodes; start that first. With no rig
-# the two pages still start and report the chain as unreachable.
+# The chain-data gateways are brought up first (scripts/nostrino-two-head), then
+# each origin is given a head config: its own seed and the two gateway URIs, so
+# the pages come up already connected to both chains. Ctrl-C stops the servers;
+# the gateways keep running and `scripts/nostrino-two-head --stop` stops them.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -15,6 +17,10 @@ cd "$ROOT"
 
 ALICE="127.0.0.1:8787"
 BOB="127.0.0.1:8788"
+RIG="$ROOT/rig"
+
+ALICE_PHRASE="zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong"
+BOB_PHRASE="letter advice cage absurd amount doctor acoustic avoid letter advice cage above"
 
 PIDS=()
 
@@ -26,10 +32,57 @@ cleanup() {
 
 trap cleanup EXIT INT TERM
 
-./scripts/serve-dev.sh --addr "$ALICE" --head alice --no-build &
+# The gateways are idempotent: a second run reuses the two already listening and
+# prints the same two URIs.
+if [ ! -f "$RIG/nostrino.env" ]; then
+  ./scripts/nostrino-two-head
+fi
+
+# The head configuration is the two seeds and the two gateway URIs. It is a
+# development fixture, written here so the operator never pastes a phrase or a
+# URI by hand.
+python3 - "$RIG/nostrino.env" "$RIG/head-alice.json" "$RIG/head-bob.json" \
+  "$ALICE_PHRASE" "$BOB_PHRASE" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+env = {}
+
+for line in Path(sys.argv[1]).read_text().splitlines():
+    line = line.strip()
+
+    if not line or line.startswith("#"):
+        continue
+
+    key, _, value = line.partition("=")
+    env[key.strip()] = value.strip().strip("'\"")
+
+for path, name, phrase in (
+    (sys.argv[2], "alice", sys.argv[4]),
+    (sys.argv[3], "bob", sys.argv[5]),
+):
+    config = {
+        "name": name,
+        "network": "regtest",
+        "hrp": "bcrt",
+        "btc_phrase": phrase,
+        "blake_phrase": phrase,
+        "btc_peer": env["NOSTRINO_BTC_URI"],
+        "blake_peer": env["NOSTRINO_BLAKE_URI"],
+    }
+
+    Path(path).write_text(json.dumps(config, indent=2) + "\n")
+PY
+
+echo "two-head-sim: head configs in $RIG/head-alice.json and $RIG/head-bob.json"
+
+./scripts/serve-dev.sh --addr "$ALICE" --head alice \
+  --head-config "$RIG/head-alice.json" --no-build &
 PIDS+=("$!")
 
-./scripts/serve-dev.sh --addr "$BOB" --head bob --no-build &
+./scripts/serve-dev.sh --addr "$BOB" --head bob \
+  --head-config "$RIG/head-bob.json" --no-build &
 PIDS+=("$!")
 
 cat <<TXT
@@ -38,8 +91,11 @@ two heads running:
   Alice  http://$ALICE/
   Bob    http://$BOB/
 
-Open the two URLs side by side. Each origin has its own vault and wallet
-state. Ctrl-C stops both.
+Open the two URLs side by side. Each origin has its own vault, its own seed and
+its own nostrino store; only the relay and the swap messages are shared.
+
+Ctrl-C stops both servers. The chain-data gateways keep running; stop them with
+scripts/nostrino-two-head --stop.
 TXT
 
 wait

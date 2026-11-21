@@ -9,6 +9,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"net"
@@ -17,7 +18,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 
 	"github.com/gjbrr/blake-swap/pkg/proxy"
@@ -27,6 +27,7 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:8787", "listen address")
 	dir := flag.String("dir", "web", "directory holding index.html and the wasm modules")
 	head := flag.String("head", "", "participant label for this origin, such as alice or bob")
+	headConfigPath := flag.String("head-config", "", "JSON head configuration (network, hrp, seeds and gateway peers) for the two-origin demo")
 	open := flag.Bool("open", false, "open the application in the default browser")
 	btcRPC := flag.String("btc-rpc", "", "Bitcoin node JSON-RPC URL, such as http://127.0.0.1:18443")
 	blakeRPC := flag.String("blake-rpc", "", "BLAKE node JSON-RPC URL")
@@ -64,7 +65,13 @@ func main() {
 		}
 	}
 
-	appHandler := handler(root, *head)
+	headConfig, err := loadHeadConfig(*head, *headConfigPath)
+
+	if err != nil {
+		fail("%v", err)
+	}
+
+	appHandler := handler(root, headConfig)
 
 	rpcProxy, err := buildProxy(proxyConfig{
 		btcRPC: *btcRPC, blakeRPC: *blakeRPC,
@@ -196,10 +203,61 @@ const contentSecurityPolicy = "default-src 'self'; " +
 	"form-action 'none'; " +
 	"frame-ancestors 'none'"
 
+// headConfig is the two-origin demo's configuration of one head.
+//
+// It carries the fields the page's head form shows: the two seed phrases the
+// app restores into its own wallets, the two nostr+chaindata gateway URIs, and
+// the network and address prefix. It is a development fixture, which is why it
+// is a file rather than part of the vault.
+type headConfig struct {
+	Name        string `json:"name,omitempty"`
+	Network     string `json:"network,omitempty"`
+	HRP         string `json:"hrp,omitempty"`
+	BTCPhrase   string `json:"btc_phrase,omitempty"`
+	BlakePhrase string `json:"blake_phrase,omitempty"`
+	BTCPeer     string `json:"btc_peer,omitempty"`
+	BlakePeer   string `json:"blake_peer,omitempty"`
+}
+
+// loadHeadConfig merges the label and the JSON file into what the page is given.
+func loadHeadConfig(label, path string) (*headConfig, error) {
+	config := &headConfig{Name: label}
+
+	if path != "" {
+		raw, err := os.ReadFile(path)
+
+		if err != nil {
+			return nil, fmt.Errorf("head config: %w", err)
+		}
+
+		if err := json.Unmarshal(raw, config); err != nil {
+			return nil, fmt.Errorf("head config %s: %w", path, err)
+		}
+
+		if config.Name == "" {
+			config.Name = label
+		}
+	}
+
+	if config.Name == "" && config.BTCPeer == "" {
+		return nil, nil
+	}
+
+	if config.Network == "" {
+		config.Network = "regtest"
+	}
+
+	if config.HRP == "" {
+		config.HRP = "bcrt"
+	}
+
+	return config, nil
+}
+
 // handler serves the app directory with the headers wasm needs. A head label
 // is injected into the served index so two origins on one machine can say which
 // participant they are.
-func handler(root, head string) http.Handler {
+func handler(root string, head *headConfig) http.Handler {
 	files := http.FileServer(http.Dir(root))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -222,7 +280,24 @@ func handler(root, head string) http.Handler {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		}
 
-		if head != "" && (r.URL.Path == "/" || r.URL.Path == "/index.html") {
+		// The head configuration is a same-origin script rather than an inline
+		// one: the page's Content-Security-Policy allows no inline script, and
+		// loosening it for a development fixture would weaken every build.
+		if head != nil && r.URL.Path == "/head-config.js" {
+			payload, err := json.Marshal(head)
+
+			if err != nil {
+				http.Error(w, "head config: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			_, _ = fmt.Fprintf(w, "window.__BLAKE_SWAP_HEAD__ = %s;\n", payload)
+
+			return
+		}
+
+		if head != nil && (r.URL.Path == "/" || r.URL.Path == "/index.html") {
 			raw, err := os.ReadFile(filepath.Join(root, "index.html"))
 
 			if err != nil {
@@ -233,7 +308,7 @@ func handler(root, head string) http.Handler {
 			injected := strings.Replace(
 				string(raw),
 				"</head>",
-				"<script>window.__BLAKE_SWAP_HEAD__ = "+strconv.Quote(head)+";</script></head>",
+				"<script src=\"/head-config.js\"></script></head>",
 				1,
 			)
 

@@ -9,7 +9,8 @@
 # unreachable is a perfectly good way to work on the page.
 #
 # Usage:
-#   scripts/serve-dev.sh [--addr 127.0.0.1:8787] [--open] [--no-build]
+#   scripts/serve-dev.sh [--addr 127.0.0.1:8787] [--head NAME] [--head-config FILE]
+#                        [--open] [--no-build]
 #
 # The proxy listens on loopback by default and forwards only the JSON-RPC methods the
 # client needs. Do not expose it: it has no authentication, because it is meant to be the
@@ -22,6 +23,7 @@ cd "$ROOT"
 
 ADDR="127.0.0.1:8787"
 HEAD=""
+HEAD_CONFIG=""
 OPEN=""
 BUILD=1
 
@@ -29,6 +31,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --addr) ADDR="$2"; shift 2 ;;
     --head) HEAD="$2"; shift 2 ;;
+    --head-config) HEAD_CONFIG="$2"; shift 2 ;;
     --open) OPEN="-open"; shift ;;
     --no-build) BUILD=0; shift ;;
     -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -45,6 +48,11 @@ ARGS=(-addr "$ADDR" -dir web)
 if [ -n "$HEAD" ]; then
   ARGS+=(-head "$HEAD")
   echo "serve-dev: head is $HEAD"
+fi
+
+if [ -n "$HEAD_CONFIG" ]; then
+  ARGS+=(-head-config "$HEAD_CONFIG")
+  echo "serve-dev: head config is $HEAD_CONFIG"
 fi
 
 RIG_FILE="${RIG_ENV:-$HOME/.blake-swap-test/rig-env.json}"

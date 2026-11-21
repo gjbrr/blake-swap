@@ -26,7 +26,7 @@ origins, then hand the operator two panes to assess and simplify.
 | T1.2 | done | T1.1 | headless wallet chain adapter: tinywallet `domain` synced from the regtest node, 4 demo-seeded chain wallets | `TestHeadlessFourWallets` passes: two domains, four 1,000,000-sat wallets, one 200,000-sat send with change |
 | T1.3 | done | T1.2 | T1 headless two-head test: offer, take, fund both legs, claim, complete | `TestTwoHeadLocalWalletExchange` passes: Alice `COMPLETE`, Bob `BLAKE_CLAIMED`, six coordination messages, no preimage in any of them |
 | T1.4 | pending | T1.1 | wallet API methods needed by the head worker, if missing (height, coins, address, send, derive, watch, raw tx, sign PSBT) | unit tests; no browser |
-| T1.5 | pending | T1.3, T1.4 | head worker: tinywallet domain + swap engine in one wasm worker; page channel contract | worker smoke test; engine runs against the domain |
+| T1.5 | in progress | T1.3, T1.4 | head worker: tinywallet domain + swap engine in one wasm worker; page channel contract | worker smoke test; engine runs against the domain |
 | T2.1 | pending | T1.5 | two origins, head config, demo-seed prefill, wallet cards (BTC/XBT per page) | two pages show two funded wallets each |
 | T2.2 | pending | T2.1 | market view: live offer list, composer, take confirmation, my offers | A publishes; B lists and takes |
 | T2.3 | pending | T2.2 | swap detail: timeline, next action, funding, claim/refund, recovery, errors | the full exchange is clickable/verifiable |
@@ -93,11 +93,16 @@ Same flow, now through the swap page on two origins:
   contract's P2WSH output, `contract.Derive` carries the canonical descriptor on
   the local path, `SendToAddress` uses a 200-vbyte fee margin, and the regtest
   XBT profile signs legacy because the rig has no scheduled fork.
-- T1.4: started. `localwallet.Chain` is the node surface the adapter reads
-  through; `*chain.Node` implements it for the CLI and regtest, and the head
-  worker will supply one backed by the tinywallet domain's chain client and
-  block store. The domain-backed light reader and the remaining head-worker
-  API methods are next.
+- T1.4: done. `localwallet.Chain` is the node surface the adapter reads
+  through. `LightChain` implements it from the tinywallet domain and the
+  nostrino chain client: blocks and transactions from the verified block
+  reader, coins and sent transactions from the domain, a fixed regtest fee,
+  and named refusals for the node-only raw/PSBT/mine calls. Its unit test
+  proves the transaction, block, decode, mempool and coin reads without a
+  node RPC. `nostrino/pkg/block` now keeps the raw transaction bytes.
+- T1.5: next. Run the full T1.3 exchange with `LightChain` in place of the
+  `*chain.Node`, then assemble the head worker (domain + engine + page
+  channel) and the two origins for T2.
 
 ## Risks
 

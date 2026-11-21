@@ -136,6 +136,8 @@ const (
 	ElementCoord           = "coord"
 	ElementWallets         = "wallets"
 	ElementWalletSlots     = "wallet-slots"
+	ElementWalletCards     = "wallet-cards"
+	ElementWalletCardEmpty = "wallet-cards-empty"
 	ElementWalletSlotEmpty = "wallet-slots-empty"
 	ElementWalletAction    = "wallets-action-out"
 	ElementActivityRows    = "activity-rows"
@@ -236,17 +238,17 @@ const (
 	MarketVerifiedAttribute   = "data-market-verified"
 
 	// The client's own markers.
-	BusyAttribute        = "data-busy"
-	ActivityCountAttr    = "data-activity-count"
-	ActivityEmptyAttr    = "data-activity-empty"
-	ActivityEntryAttr    = "data-activity-entry"
-	ActivityCommandAttr  = "data-activity-command"
-	ActivityOKAttr       = "data-activity-ok"
-	ViewAttribute   = "data-view"
-	SwapStateAttr   = "data-swap-state"
-	NextActionAttr  = "data-next-action"
-	MarketCountAttr = "data-market-count"
-	LastErrorAttr   = "data-last-error"
+	BusyAttribute       = "data-busy"
+	ActivityCountAttr   = "data-activity-count"
+	ActivityEmptyAttr   = "data-activity-empty"
+	ActivityEntryAttr   = "data-activity-entry"
+	ActivityCommandAttr = "data-activity-command"
+	ActivityOKAttr      = "data-activity-ok"
+	ViewAttribute       = "data-view"
+	SwapStateAttr       = "data-swap-state"
+	NextActionAttr      = "data-next-action"
+	MarketCountAttr     = "data-market-count"
+	LastErrorAttr       = "data-last-error"
 )
 
 // actionSpec is one act the UI may perform, and what the confirmation says about it.

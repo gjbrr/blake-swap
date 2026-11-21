@@ -142,6 +142,10 @@ type WalletSlotView struct {
 	Signing bool `json:"signing"`
 	// State is absent, loaded, wrong type, or unknown when the node could not be asked.
 	State string `json:"state"`
+	// Balance is the wallet's trusted balance, exact, for the two chain cards.
+	Balance string `json:"balance"`
+	// Address is one receiving address, for the two chain cards.
+	Address string `json:"address"`
 }
 
 // HeightView is the two chain tips.

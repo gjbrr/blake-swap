@@ -840,6 +840,20 @@ func (d *engineDomain) walletStatus(ctx context.Context, request proto.Request) 
 		slot.Signing = signing
 		slot.State = state
 
+		if slot.Loaded && slot.Name != "" {
+			wallet := d.chainNode(slot.Chain).Bind(slot.Name)
+
+			if balances, err := wallet.Balances(ctx); err == nil {
+				if trusted, err := balances.TrustedAmount(); err == nil {
+					slot.Balance = trusted.String()
+				}
+			}
+
+			if address, err := wallet.NewAddress(ctx); err == nil {
+				slot.Address = address
+			}
+		}
+
 		views.Visible[slot.Name] = slot.Loaded
 
 		lines = append(lines, slot.Label+": "+state)

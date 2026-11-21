@@ -49,6 +49,7 @@ func setView(state *app, view string) {
 
 	if view == ViewSwaps || view == ViewSwap {
 		startDashboardTimer(state)
+		renderWalletCards(state)
 	}
 
 	focusCommand("view-" + view)
@@ -600,6 +601,7 @@ func renderWallets(state *app, result proto.Result) {
 	state.walletSlots = wallets.Slots
 
 	renderWalletSlots(state)
+	renderWalletCards(state)
 
 	routeText(ElementWallets, result.Text, "ok")
 }
@@ -650,6 +652,43 @@ func renderWalletSlots(state *app) {
 			child(elem("td").text(orDash(slot.Name))).
 			child(elem("td").text(slot.State)).
 			child(actions))
+	}
+}
+
+// renderWalletCards renders the two chain wallets above the swap.
+//
+// It is the always-visible half of the wallet status: the Settings table has
+// the four slots and their create buttons, while this shows the two signing
+// wallets with the facts an operator checks before funding a swap.
+func renderWalletCards(state *app) {
+	clear(ElementWalletCards)
+
+	var cards []proto.WalletSlotView
+
+	for _, slot := range state.walletSlots {
+		if slot.Slot == "blake" || slot.Slot == "btc" {
+			cards = append(cards, slot)
+		}
+	}
+
+	if len(cards) == 0 {
+		toggle(ElementWalletCardEmpty, true)
+
+		return
+	}
+
+	toggle(ElementWalletCardEmpty, false)
+
+	for _, slot := range cards {
+		facts := elem("dl").class("facts")
+		facts = facts.child(elem("dt").text("state")).child(elem("dd").text(orDash(slot.State)))
+		facts = facts.child(elem("dt").text("balance")).child(elem("dd").text(orDash(slot.Balance)))
+		facts = facts.child(elem("dt").text("address")).
+			child(elem("dd").class("mono").text(orDash(slot.Address)))
+
+		appendTo(ElementWalletCards, elem("section").class("card wallet-card").
+			child(elem("h3").text(slot.Label)).
+			child(facts))
 	}
 }
 

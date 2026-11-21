@@ -111,3 +111,28 @@ Same flow, now through the swap page on two origins:
 - The two-origin worker/page wiring and the demo seed prefill.
 - The browser automation selectors if the page has no stable hooks; test IDs
   will be added without changing the workflow.
+
+## T2.5 readiness: the two panes start and serve
+
+Verified on the rig:
+
+- `make wasm` rebuilt `web/page.wasm` and `web/worker.wasm`.
+- `scripts/two-head-sim` started Alice on `:8787` and Bob on `:8788`.
+- Each origin served its own injected label: `__BLAKE_SWAP_HEAD__ = "alice"`
+  and `"bob"`.
+- Both served the head chip, the market view and the new wallet-cards section.
+- `page.js`, `page.wasm` and `worker.wasm` returned 200.
+- The node proxy answered: `getblockcount` on `/rpc/btc` returned 26701.
+
+The build gotcha: `make wasm` and `go build` need
+`GOROOT=$HOME/.local/goroot` in the environment. Without it the toolchain
+looks for stdlib under `/home/mleku/go/src` and fails on `sync`.
+
+## Remaining before the two panes are semantically two heads
+
+The worker still builds `engineDomain.btc/blake` from the RPC proxy
+(`pkg/worker/engine.go:983`). The in-browser tinywallet/light-chain path proved
+in T1.5 is not wired into the worker yet. Until it is, the panes are two
+browser origins over the same node wallets, not two independent heads. That
+wiring is the next piece of T2.1 and the gate for T2.4's relay/market/restore
+run.

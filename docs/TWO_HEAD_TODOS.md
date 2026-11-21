@@ -315,3 +315,22 @@ transactions that belong to neither the swap nor the check. Run
 `scripts/verify-all.sh` on its own, then `go test ./...`. The CLI parity walks
 also take a few minutes each and one of them can time out a node RPC call when
 the node is busy; a retry on an idle rig passed.
+
+## Last full run
+
+`scripts/verify-all.sh` on 2026-11-21, with both relays up:
+
+    PASS  heads
+    PASS  swap
+    PASS  persist
+    PASS  durable
+    PASS  refund
+    PASS  market
+    PASS  recovery
+    PASS  provenance
+    PASS  relay-failure
+
+The provenance step failed once inside the runner because the host `GOROOT`
+pointed at a directory that does not exist; the runner now prefers the project
+toolchain. The browser checks and the Go suite share the regtest nodes, so they
+must not run at the same time (see "Running the suites").

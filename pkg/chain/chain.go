@@ -862,6 +862,10 @@ type ImportWhen struct {
 	Now bool
 	// Unix is the rescan start when Now is false. Zero means the beginning of the chain.
 	Unix int64
+	// Height is the rescan start as a chain height, when the caller knows it. A
+	// local wallet records match markers by height, so a wall-clock time cannot
+	// tell it where to resume; zero means no height is known.
+	Height int64
 }
 
 // ImportNow is the history start for a descriptor that describes only new outputs.

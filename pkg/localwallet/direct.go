@@ -111,6 +111,12 @@ func (d *Direct) Watch(_ context.Context, chain string, script []byte) error {
 	return d.Domain.Watch(chain, script)
 }
 
+// Rewind drops the scan markers at and above a height so a newly watched script
+// is found in a block the wallet had already read.
+func (d *Direct) Rewind(_ context.Context, chain string, height uint32) error {
+	return d.Domain.Rewind(chain, height)
+}
+
 // SignPSBT signs the wallet's inputs, including its own contracts.
 func (d *Direct) SignPSBT(_ context.Context, chain string, raw []byte, policy Policy) ([]byte, int, error) {
 	return d.Domain.SignPSBT(chain, raw, psbt.Policy{MaxSpend: policy.MaxSpend, MaxFee: policy.MaxFee})

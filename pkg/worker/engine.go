@@ -1434,6 +1434,10 @@ func describeRecovery(plan *swap.RecoveryPlan) string {
 				line += " (solvable)"
 			} else {
 				line += " (not solvable)"
+
+				if leg.Reason != "" {
+					line += ": " + leg.Reason
+				}
 			}
 		}
 

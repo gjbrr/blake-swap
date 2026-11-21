@@ -201,17 +201,31 @@ func importWhenForFunding(ctx context.Context, node Node) chain.ImportWhen {
 // it follows, rescans from the beginning: correct and possibly slow, and the status carries
 // the choice so an operator can see it.
 func ImportWhenForRecovery(
-	ctx context.Context, node Node, swap *model.Swap,
+	ctx context.Context, node Node, swap *model.Swap, ch chain.Chain,
 ) chain.ImportWhen {
+	when := chain.ImportEverything()
+
 	if regtest, err := isRegtest(ctx, node); err == nil && regtest {
-		return chain.ImportEverything()
+		when = chain.ImportEverything()
+	} else if swap != nil && swap.CreatedAt > 0 {
+		when = chain.ImportFrom(swap.CreatedAt - recoveryRescanMarginSeconds)
 	}
 
-	if swap != nil && swap.CreatedAt > 0 {
-		return chain.ImportFrom(swap.CreatedAt - recoveryRescanMarginSeconds)
+	// The local wallet needs a height, not a time: the swap's scan start is the
+	// first block that can contain its funding.
+	if swap != nil {
+		start := swap.BlakeScanStartHeight
+
+		if ch == chain.BTC {
+			start = swap.BTCScanStartHeight
+		}
+
+		if start != nil && *start > 0 {
+			when.Height = *start
+		}
 	}
 
-	return chain.ImportEverything()
+	return when
 }
 
 // isRegtest asks the node whether it follows a regtest chain.

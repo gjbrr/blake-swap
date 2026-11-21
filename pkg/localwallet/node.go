@@ -303,7 +303,7 @@ func (w *boundWallet) AddressInfo(ctx context.Context, address string) (*chain.A
 // wallet's own watch set. The local wallet has no node descriptor wallet; the watch is how it
 // later sees the funding output.
 func (w *boundWallet) ImportDescriptor(
-	ctx context.Context, descriptor string, _ chain.ImportWhen,
+	ctx context.Context, descriptor string, when chain.ImportWhen,
 ) (*chain.ImportResult, error) {
 	terms, err := ParseDescriptor(descriptor)
 
@@ -319,6 +319,15 @@ func (w *boundWallet) ImportDescriptor(
 
 	if err := w.node.Wallet.Watch(ctx, w.node.Chain.Name(), script.P2WSH(witness)); err != nil {
 		return nil, fmt.Errorf("localwallet: importdescriptors: %w", err)
+	}
+
+	// The funding block may already have been scanned for the wallet's own
+	// coins. The height the import carries is where the next scan must start
+	// again, or the HTLC output in that block is never read.
+	if when.Height > 0 {
+		if err := w.node.Wallet.Rewind(ctx, w.node.Chain.Name(), uint32(when.Height)); err != nil {
+			return nil, fmt.Errorf("localwallet: importdescriptors: %w", err)
+		}
 	}
 
 	return &chain.ImportResult{Success: true}, nil

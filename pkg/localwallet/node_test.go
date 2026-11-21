@@ -33,6 +33,8 @@ type fakeWallet struct {
 	raw          string
 	deriveErr    error
 	watched      []byte
+	rewoundTo    uint32
+	rewoundChain string
 }
 
 func (f *fakeWallet) Height(context.Context, string) (int64, error) { return f.height, nil }
@@ -56,6 +58,12 @@ func (f *fakeWallet) Derive(context.Context, string, HTLCTerms) (Contract, error
 
 func (f *fakeWallet) Watch(_ context.Context, _ string, script []byte) error {
 	f.watched = append([]byte(nil), script...)
+
+	return nil
+}
+
+func (f *fakeWallet) Rewind(_ context.Context, chainName string, height uint32) error {
+	f.rewoundChain, f.rewoundTo = chainName, height
 
 	return nil
 }
@@ -198,7 +206,7 @@ func TestImportDescriptorWatchesTheContract(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := bound.ImportDescriptor(context.Background(), descriptor, chain.ImportEverything())
+	result, err := bound.ImportDescriptor(context.Background(), descriptor, chain.ImportWhen{Height: 321})
 
 	if err != nil || !result.Success {
 		t.Fatalf("ImportDescriptor = %+v, %v", result, err)
@@ -206,6 +214,12 @@ func TestImportDescriptorWatchesTheContract(t *testing.T) {
 
 	if len(wallet.watched) != 34 || wallet.watched[0] != 0 || wallet.watched[1] != 0x20 {
 		t.Fatalf("watched script = %x", wallet.watched)
+	}
+
+	// A watch added after the funding block was scanned must rewind the scan,
+	// or the HTLC output in that block is never read.
+	if wallet.rewoundTo != 321 || wallet.rewoundChain != "btc" {
+		t.Fatalf("rewind = %q at %d, want btc at 321", wallet.rewoundChain, wallet.rewoundTo)
 	}
 }
 

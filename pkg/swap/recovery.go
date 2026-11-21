@@ -8,7 +8,9 @@ import (
 	"github.com/gjbrr/blake-swap/pkg/chain"
 	"github.com/gjbrr/blake-swap/pkg/contract"
 	"github.com/gjbrr/blake-swap/pkg/fund"
+	"github.com/gjbrr/blake-swap/pkg/model"
 	"github.com/gjbrr/blake-swap/pkg/reconcile"
+	"github.com/gjbrr/blake-swap/pkg/settle"
 	"github.com/gjbrr/blake-swap/pkg/state"
 	"github.com/gjbrr/blake-swap/pkg/store"
 )
@@ -122,10 +124,88 @@ func (e *Engine) RecoveryPlan(ctx context.Context, swapID string) (*RecoveryPlan
 			leg.Reason = solvability.Reason
 		}
 
+		// A node wallet answers solvability by name; a local wallet has no names,
+		// so the honest answer is a signing proof.
+		if leg.Solvable == nil {
+			e.proveRefundBranch(ctx, swap, ch, &leg, role)
+		}
+
 		plan.Legs = append(plan.Legs, leg)
 	}
 
 	return plan, nil
+}
+
+// proveRefundBranch answers solvability for a wallet that has no node wallet names.
+//
+// A node wallet answers "solvable" by checking its descriptors. The head's wallet
+// is the domain itself, so the only honest answer is whether it can build and sign
+// the refund spend for the branch this participant owns. The plan is dropped after
+// signing: nothing is broadcast and no record changes. The one side effect is a
+// fresh destination address, which is an address a refund would use anyway.
+func (e *Engine) proveRefundBranch(
+	ctx context.Context,
+	swap *model.Swap,
+	ch chain.Chain,
+	leg *RecoveryLeg,
+	role string,
+) {
+	// Only the refund branch can be proved without the secret, and only the
+	// participant who funded that leg owns it: Alice refunds BLAKE, Bob refunds BTC.
+	if ch == chain.Blake && role != string(reconcile.Alice) {
+		return
+	}
+
+	if ch == chain.BTC && role != string(reconcile.Bob) {
+		return
+	}
+
+	if leg.FundingTxID == "" || leg.FundingVout == nil || leg.Descriptor == "" {
+		return
+	}
+
+	inputSats := swap.BlakeAmountBaseUnits
+	locktime := swap.BlakeTimeout
+
+	if ch == chain.BTC {
+		inputSats = swap.BTCSats
+		locktime = swap.BTCTimeout
+	}
+
+	wallet := e.walletForSettlement(ch)
+
+	destination, err := e.nodeFor(ch).Bind(wallet).NewAddress(ctx)
+
+	if err != nil {
+		unsolvable := false
+		leg.Solvable = &unsolvable
+		leg.Reason = "the wallet cannot produce a refund address: " + err.Error()
+
+		return
+	}
+
+	_, err = settle.Refund(ctx, e.nodeFor(ch), settle.Request{
+		Chain:       ch,
+		Funding:     chain.Outpoint{TxID: leg.FundingTxID, Vout: int64(*leg.FundingVout)},
+		Destination: destination,
+		Descriptor:  leg.Descriptor,
+		InputSats:   inputSats,
+		Wallet:      wallet,
+		LockTime:    locktime,
+	}, e.settlementOptions())
+
+	if err != nil {
+		unsolvable := false
+		leg.Solvable = &unsolvable
+		leg.Reason = "the wallet has the HTLC but cannot sign its refund: " + err.Error()
+
+		return
+	}
+
+	solvable := true
+	leg.Solvable = &solvable
+	leg.SolvableWallet = wallet
+	leg.Reason = ""
 }
 
 // watchWallet is the watch-only wallet for one chain.

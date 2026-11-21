@@ -76,6 +76,9 @@ type Wallet interface {
 	Derive(ctx context.Context, chain string, terms HTLCTerms) (Contract, error)
 	// Watch adds a contract's scriptPubKey to the chain's scan set.
 	Watch(ctx context.Context, chain string, script []byte) error
+	// Rewind makes the next scan rescan from a height, for a watch added after
+	// its funding block was already scanned.
+	Rewind(ctx context.Context, chain string, height uint32) error
 	// RawTx is the raw hex of a transaction this wallet sent, for recovery and for the
 	// flows that expect a wallet transaction's bytes.
 	RawTx(ctx context.Context, chain, txid string) (string, error)

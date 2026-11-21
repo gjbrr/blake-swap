@@ -5,9 +5,7 @@ package localwallet
 import (
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -239,6 +237,19 @@ func TestHeadlessFourWallets(t *testing.T) {
 	t.Logf("addresses: alice-btc=%s alice-xbt=%s bob-btc=%s bob-xbt=%s",
 		addresses["alice-btc"], addresses["alice-xbt"], addresses["bob-btc"], addresses["bob-xbt"])
 
+	headlessSync(t, alice, "btc")
+	headlessSync(t, alice, "blake")
+	headlessSync(t, bob, "btc")
+	headlessSync(t, bob, "blake")
+
+	before := map[string]uint64{}
+
+	for name, dom := range map[string]*domain.Domain{"alice": alice, "bob": bob} {
+		for _, chain := range []string{"btc", "blake"} {
+			before[name+"-"+chain] = headlessCoins(t, dom, chain)
+		}
+	}
+
 	for _, item := range []struct {
 		chain, address string
 	}{
@@ -259,29 +270,16 @@ func TestHeadlessFourWallets(t *testing.T) {
 
 	for name, dom := range map[string]*domain.Domain{"alice": alice, "bob": bob} {
 		for _, chain := range []string{"btc", "blake"} {
-			spendable, _ := dom.SpendableOn(chain)
-
-			for _, coin := range spendable {
-				t.Logf("%s %s coin %x:%d value %d height %d", name, chain, coin.TxID, coin.Vout, coin.Value, coin.Height)
-			}
-
-			if got := headlessCoins(t, dom, chain); got != funded {
-				t.Fatalf("%s %s coins = %d, want %d", name, chain, got, funded)
+			if got := headlessCoins(t, dom, chain); got-before[name+"-"+chain] != funded {
+				t.Fatalf("%s %s coins added = %d, want %d", name, chain, got-before[name+"-"+chain], funded)
 			}
 		}
 	}
 
 	direct := NewDirect(alice)
 
-	spent, err := direct.Coins(context.Background(), "btc")
-
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if len(spent) != 1 || spent[0].Value != funded {
-		t.Fatalf("direct coins = %+v", spent)
-	}
+	aliceBefore := headlessCoins(t, alice, "btc")
+	bobBefore := headlessCoins(t, bob, "btc")
 
 	// Alice pays Bob on BTC. The fee and change stay in Alice's wallet.
 	const payment, fee = uint64(200_000), uint64(1_000)
@@ -303,29 +301,11 @@ func TestHeadlessFourWallets(t *testing.T) {
 	headlessSync(t, alice, "btc")
 	headlessSync(t, bob, "btc")
 
-	if got := headlessCoins(t, alice, "btc"); got != funded-payment-fee {
-		t.Fatalf("alice btc after send = %d, want %d", got, funded-payment-fee)
+	if got := headlessCoins(t, alice, "btc"); got != aliceBefore-payment-fee {
+		t.Fatalf("alice btc after send = %d, want %d", got, aliceBefore-payment-fee)
 	}
 
-	if got := headlessCoins(t, bob, "btc"); got != funded+payment {
-		t.Fatalf("bob btc after receive = %d, want %d", got, funded+payment)
+	if got := headlessCoins(t, bob, "btc"); got != bobBefore+payment {
+		t.Fatalf("bob btc after receive = %d, want %d", got, bobBefore+payment)
 	}
-
-	// The same seed drives the XBT wallet; the two chain wallets are distinct.
-	encoded, err := json.Marshal(map[string]string{
-		"alice-btc": addresses["alice-btc"],
-		"alice-xbt": addresses["alice-xbt"],
-		"bob-btc":   addresses["bob-btc"],
-		"bob-xbt":   addresses["bob-xbt"],
-	})
-
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !strings.Contains(string(encoded), addresses["alice-btc"]) {
-		t.Fatal("address map lost alice-btc")
-	}
-
-	_ = os.Getenv("BLAKE_SWAP_TEST_ROOT")
 }

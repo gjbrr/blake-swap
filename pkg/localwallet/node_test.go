@@ -9,6 +9,7 @@ import (
 
 	"github.com/gjbrr/blake-swap/pkg/amount"
 	"github.com/gjbrr/blake-swap/pkg/chain"
+	"github.com/gjbrr/blake-swap/pkg/htlc"
 	"github.com/gjbrr/blake-swap/pkg/walletdep"
 
 	"git.smesh.lol/tinywallet/pkg/psbt"
@@ -31,6 +32,7 @@ type fakeWallet struct {
 	signedPolicy Policy
 	raw          string
 	deriveErr    error
+	watched      []byte
 }
 
 func (f *fakeWallet) Height(context.Context, string) (int64, error) { return f.height, nil }
@@ -52,7 +54,11 @@ func (f *fakeWallet) Derive(context.Context, string, HTLCTerms) (Contract, error
 	return Contract{}, f.deriveErr
 }
 
-func (f *fakeWallet) Watch(context.Context, string, []byte) error { return nil }
+func (f *fakeWallet) Watch(_ context.Context, _ string, script []byte) error {
+	f.watched = append([]byte(nil), script...)
+
+	return nil
+}
 
 func (f *fakeWallet) SignPSBT(_ context.Context, _ string, _ []byte, policy Policy) ([]byte, int, error) {
 	f.signedPolicy = policy
@@ -162,13 +168,46 @@ func TestLocalWalletAnswersFromTheWallet(t *testing.T) {
 	}
 }
 
+// TestImportDescriptorWatchesTheContract: the local wallet has no descriptor wallet; the
+// import becomes a watch on the contract's P2WSH output.
+func TestImportDescriptorWatchesTheContract(t *testing.T) {
+	node, wallet := adapter(t)
+	bound := node.Bind("btc")
+
+	const (
+		hash  = "0000000000000000000000000000000000000000000000000000000000000001"
+		alice = "03a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd"
+		bob   = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+	)
+
+	bond := htlc.Bond{
+		SecretHash: hash, BlakeBobPub: bob, BlakeAlicePub: alice,
+		BTCAlicePub: alice, BTCBobPub: bob, BlakeTimeout: 600, BTCTimeout: 500,
+	}
+
+	descriptor, err := bond.Descriptor(htlc.BTC)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := bound.ImportDescriptor(context.Background(), descriptor, chain.ImportEverything())
+
+	if err != nil || !result.Success {
+		t.Fatalf("ImportDescriptor = %+v, %v", result, err)
+	}
+
+	if len(wallet.watched) != 34 || wallet.watched[0] != 0 || wallet.watched[1] != 0x20 {
+		t.Fatalf("watched script = %x", wallet.watched)
+	}
+}
+
 // TestWhatHasNoLocalEquivalentRefusesByName: every node-wallet operation this build cannot do
 // says so, with the operation's name and the walletdep sentinel — not a connection error that
 // reads as a broken node.
 func TestWhatHasNoLocalEquivalentRefusesByName(t *testing.T) {
 	ctx := context.Background()
 	node, _ := adapter(t)
-	bound := node.Bind("btc")
 
 	refusals := []struct {
 		operation string
@@ -180,7 +219,6 @@ func TestWhatHasNoLocalEquivalentRefusesByName(t *testing.T) {
 		{"getblockchaininfo-for-import", func() error { _, err := node.ChainInfo(ctx); return err }},
 		{"getdescriptorinfo", func() error { _, err := node.DescriptorInfo(ctx, "wsh(x)"); return err }},
 		{"deriveaddresses", func() error { _, err := node.DeriveAddresses(ctx, "wsh(x)"); return err }},
-		{"importdescriptors", func() error { _, err := bound.ImportDescriptor(ctx, "wsh(x)", chain.ImportEverything()); return err }},
 		{"gettransaction", func() error { _, err := node.WalletTxIn(ctx, "btc", "aa11"); return err }},
 	}
 

@@ -122,12 +122,14 @@ The application's wallet is **tinywallet**. The tinywallet transaction package
 implements the unified digest and signing for P2WPKH and P2WSH, validated
 against the node's `unified_sighash.json` vectors (ALL and
 ALL|ANYONECANPAY, segwit v0). The wallet profile's `UnifiedSighash` selects it
-for the XBT profile, always; tinywallet's domain `Send` and `SignPSBT` pass
+for the XBT profile on a scheduled fork; tinywallet's domain `Send` and `SignPSBT` pass
 that choice through; its PSBT signer has
 `SignUnified`/`SignWithContractsUnified`; and `pkg/localwallet` uses the domain
 for both funding (`Send`) and HTLC spend PSBTs.
 
-The XBT profile always signs unified; there is no legacy mode to select. Its
+The XBT profile signs unified whenever the fork is scheduled; there is no
+legacy mode to select on mainnet. The regtest profile has no scheduled fork and
+signs legacy for the rig. Its
 `Native` filter does not exclude pre-fork coins: the spend itself is XBT-only.
 The BTC profile stays legacy. Use a **new tinywallet seed** for swap funds;
 reusing a seed from an existing chain wallet is not recommended.
@@ -180,7 +182,7 @@ node RPC directly, and its proxy allowlist already includes
   OP_RETURN cap (83 bytes) is consensus-valid on BTC only if it is not relayed
   by Core's default 83-byte datacarrier policy; it is not a reliable default.
 - **XBT signing option.** `walletoldsigs=1` is not allowed on the XBT wallet.
-  The XBT wallet always signs unified; the Start9 engine refuses the option,
+  On a scheduled fork the XBT wallet signs unified; the Start9 engine refuses the option,
   the Go CLI checks a local BLAKE datadir's `bitcoin.conf`, and the taker
   rejects a legacy BLAKE funding. There is no user-facing legacy mode. A remote
   node's config is not readable from the CLI, so the taker check is the backstop

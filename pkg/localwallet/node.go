@@ -11,6 +11,7 @@ import (
 	"github.com/gjbrr/blake-swap/pkg/walletdep"
 
 	"git.smesh.lol/tinywallet/pkg/psbt"
+	"git.smesh.lol/tinywallet/pkg/script"
 )
 
 // Node is the swap's node surface with its wallet half backed by tinywallet.
@@ -296,17 +297,37 @@ func (w *boundWallet) AddressInfo(ctx context.Context, address string) (*chain.A
 	return &chain.AddressInfo{Address: text, Pubkey: fmt.Sprintf("%x", pubkey), IsMine: true}, nil
 }
 
-// ImportDescriptor has no local equivalent: the wallet watches a contract's script through its
-// own watch set, not through a node wallet's descriptor import.
-func (w *boundWallet) ImportDescriptor(context.Context, string, chain.ImportWhen) (*chain.ImportResult, error) {
-	return nil, walletdep.Refuse("importdescriptors")
+// ImportDescriptor turns the descriptor into the contract's output script and adds it to the
+// wallet's own watch set. The local wallet has no node descriptor wallet; the watch is how it
+// later sees the funding output.
+func (w *boundWallet) ImportDescriptor(
+	ctx context.Context, descriptor string, _ chain.ImportWhen,
+) (*chain.ImportResult, error) {
+	terms, err := ParseDescriptor(descriptor)
+
+	if err != nil {
+		return nil, fmt.Errorf("localwallet: importdescriptors: %w", err)
+	}
+
+	witness, err := script.HTLC(terms.Claimer, terms.Refunder, terms.SecretHash, terms.Locktime)
+
+	if err != nil {
+		return nil, fmt.Errorf("localwallet: importdescriptors: %w", err)
+	}
+
+	if err := w.node.Wallet.Watch(ctx, string(w.node.Chain.Chain), script.P2WSH(witness)); err != nil {
+		return nil, fmt.Errorf("localwallet: importdescriptors: %w", err)
+	}
+
+	return &chain.ImportResult{Success: true}, nil
 }
 
 // SendToAddress pays from the wallet's own coins.
 func (w *boundWallet) SendToAddress(ctx context.Context, address string, sats amount.Sats, feeRate *decimal.Dec) (string, error) {
 	// The local wallet takes an explicit fee: a one-input, two-output P2WPKH spend is about
-	// 140 vbytes, so a rate in sat/vB times 140 is the fee. Without a rate the fee is a flat
-	// 1000 sat; the policy carries the ceiling either way.
+	// 167 vbytes once the witness is counted, so a rate in sat/vB times 200 is the fee with a
+	// small margin. Without a rate the fee is a flat 1000 sat; the policy carries the ceiling
+	// either way.
 	fee := uint64(1_000)
 
 	if feeRate != nil {
@@ -319,7 +340,7 @@ func (w *boundWallet) SendToAddress(ctx context.Context, address string, sats am
 		var rate uint64
 
 		if _, err := fmt.Sscanf(perKB, "%d", &rate); err == nil && rate > 0 {
-			fee = rate * 140
+			fee = rate * 200
 		}
 	}
 

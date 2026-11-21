@@ -146,7 +146,16 @@ func Derive(ctx context.Context, node Node, swap *model.Swap, ch chain.Chain) (*
 			return nil, fmt.Errorf("%s contract: %w", Name(ch), err)
 		}
 
-		return &Contract{Chain: ch, Address: derived.Address, Amount: expected}, nil
+		// The settlement path still needs the canonical descriptor: a local
+		// wallet parses it back into the terms rather than asking a node to
+		// compile it, so the same string is carried either way.
+		body, err := bond.Descriptor(htlc.Chain(ch))
+
+		if err != nil {
+			return nil, fmt.Errorf("%s contract: %w", Name(ch), err)
+		}
+
+		return &Contract{Chain: ch, Address: derived.Address, Amount: expected, Descriptor: body}, nil
 	}
 
 	body, err := bond.Descriptor(htlc.Chain(ch))

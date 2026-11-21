@@ -16,7 +16,7 @@ import (
 	"git.smesh.lol/nostrino/pkg/neutrino"
 	"git.smesh.lol/nostrino/pkg/relay"
 	"git.smesh.lol/nostrino/pkg/tunnel"
-	"git.smesh.lol/tinywallet/pkg/domain"
+	twdomain "git.smesh.lol/tinywallet/pkg/domain"
 	"git.smesh.lol/tinywallet/pkg/wallet"
 
 	"github.com/gjbrr/blake-swap/pkg/amount"
@@ -126,7 +126,7 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 
 	d.headCloser = cache
 
-	dom, err := domain.New(cache)
+	dom, err := twdomain.New(cache)
 
 	if err != nil {
 		return nil, fmt.Errorf("head domain: %w", err)
@@ -197,7 +197,7 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 			return nil, fmt.Errorf("head %s adapter: %w", name, err)
 		}
 
-		if err := dom.Add(name, domain.Link{Profile: profile, Client: adapter}); err != nil {
+		if err := dom.Add(name, twdomain.Link{Profile: profile, Client: adapter}); err != nil {
 			return nil, fmt.Errorf("head %s add: %w", name, err)
 		}
 
@@ -207,7 +207,7 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 		born := false
 
 		if _, err := dom.Restore(name, phrase, headPassphrase); err != nil {
-			if !errors.Is(err, domain.ErrHasWallet) {
+			if !errors.Is(err, twdomain.ErrHasWallet) {
 				return nil, fmt.Errorf("head %s restore: %w", name, err)
 			}
 
@@ -372,7 +372,7 @@ func (d *engineDomain) syncHeadServiceOnce() {
 		report, err := dom.Sync(name, 0)
 
 		if err != nil {
-			if errors.Is(err, domain.ErrSyncInProgress) {
+			if errors.Is(err, twdomain.ErrSyncInProgress) {
 				continue
 			}
 
@@ -398,7 +398,7 @@ func (d *engineDomain) headSync(ctx context.Context, request proto.Request) prot
 	}
 
 	for _, name := range []string{"btc", "blake"} {
-		var report domain.Report
+		var report twdomain.Report
 
 		// The background service may already hold the one sync slot for this
 		// chain. An explicit refresh waits for it instead of reporting a failure
@@ -417,7 +417,7 @@ func (d *engineDomain) headSync(ctx context.Context, request proto.Request) prot
 				break
 			}
 
-			if errors.Is(err, domain.ErrSyncInProgress) {
+			if errors.Is(err, twdomain.ErrSyncInProgress) {
 				waited++
 
 				if waited > 120 {
@@ -447,7 +447,7 @@ func (d *engineDomain) headSync(ctx context.Context, request proto.Request) prot
 }
 
 // logHeadSync writes one sync line to the browser console.
-func logHeadSync(name string, report domain.Report) {
+func logHeadSync(name string, report twdomain.Report) {
 	println(fmt.Sprintf("head %s sync: from=%d tip=%d filters=%d matched=%v new=%v",
 		name, report.From, report.Position.Tip, report.Position.Filters,
 		report.Matched, report.New))

@@ -93,8 +93,11 @@ Same flow, now through the swap page on two origins:
   contract's P2WSH output, `contract.Derive` carries the canonical descriptor on
   the local path, `SendToAddress` uses a 200-vbyte fee margin, and the regtest
   XBT profile signs legacy because the rig has no scheduled fork.
-- T1.4: next. The wallet/engine operations the head worker needs, with unit
-  tests, then the worker itself.
+- T1.4: started. `localwallet.Chain` is the node surface the adapter reads
+  through; `*chain.Node` implements it for the CLI and regtest, and the head
+  worker will supply one backed by the tinywallet domain's chain client and
+  block store. The domain-backed light reader and the remaining head-worker
+  API methods are next.
 
 ## Risks
 

@@ -21,14 +21,16 @@ import (
 // is a wallet operation is answered by Wallet. What has no local equivalent refuses with
 // walletdep.Refuse, naming the operation, instead of looking like a broken node.
 type Node struct {
-	// Chain is the node the chain reads go to.
-	Chain *chain.Node
+	// Chain is the node the chain reads go to. A *chain.Node is the CLI and
+	// regtest implementation; the head worker supplies one backed by the
+	// tinywallet domain.
+	Chain Chain
 	// Wallet is the local wallet.
 	Wallet Wallet
 }
 
 // New builds the adapter.
-func New(node *chain.Node, wallet Wallet) *Node { return &Node{Chain: node, Wallet: wallet} }
+func New(node Chain, wallet Wallet) *Node { return &Node{Chain: node, Wallet: wallet} }
 
 // Compile-time proof that the adapter is the engine's node surface.
 var _ interface {
@@ -45,7 +47,7 @@ func (n *Node) Bind(wallet string) chain.Wallet {
 
 // Height is the wallet chain's verified tip.
 func (n *Node) Height(ctx context.Context) (int64, error) {
-	return n.Wallet.Height(ctx, string(n.Chain.Chain))
+	return n.Wallet.Height(ctx, n.Chain.Name())
 }
 
 // ListWallets has no local meaning: there is one wallet and it is not a node wallet.
@@ -140,7 +142,7 @@ func (n *Node) BlockTxs(ctx context.Context, hash string) (*chain.VerboseBlock, 
 // WalletTx reconstructs what a wallet transaction must say from the chain and the wallet's own
 // coins: the raw hex comes from the node, the block hash from the transaction's confirmation.
 func (n *Node) WalletTx(ctx context.Context, txid string) (*chain.WalletTx, error) {
-	hexTx, err := n.Wallet.RawTx(ctx, string(n.Chain.Chain), txid)
+	hexTx, err := n.Wallet.RawTx(ctx, n.Chain.Name(), txid)
 
 	if err != nil {
 		return nil, err
@@ -236,7 +238,7 @@ func (w *boundWallet) Name() string { return w.name }
 
 // Balances is the sum of the chain's own coins, as an exact decimal.
 func (w *boundWallet) Balances(ctx context.Context) (*chain.Balances, error) {
-	coins, err := w.node.Wallet.Coins(ctx, string(w.node.Chain.Chain))
+	coins, err := w.node.Wallet.Coins(ctx, w.node.Chain.Name())
 
 	if err != nil {
 		return nil, err
@@ -260,7 +262,7 @@ func (w *boundWallet) Tx(ctx context.Context, txid string) (*chain.WalletTx, err
 // so recovery of a send needs the transaction id from the swap record or the intent, which is
 // where the engine already keeps it; there is no node wallet history to search.
 func (w *boundWallet) ListTransactions(ctx context.Context, count, skip int64) ([]chain.WalletEntry, error) {
-	coins, err := w.node.Wallet.Coins(ctx, string(w.node.Chain.Chain))
+	coins, err := w.node.Wallet.Coins(ctx, w.node.Chain.Name())
 
 	if err != nil {
 		return nil, err
@@ -288,7 +290,7 @@ func (w *boundWallet) ListTransactions(ctx context.Context, count, skip int64) (
 
 // AddressInfo reports one of the wallet's own addresses.
 func (w *boundWallet) AddressInfo(ctx context.Context, address string) (*chain.AddressInfo, error) {
-	text, pubkey, err := w.node.Wallet.Address(ctx, string(w.node.Chain.Chain))
+	text, pubkey, err := w.node.Wallet.Address(ctx, w.node.Chain.Name())
 
 	if err != nil {
 		return nil, err
@@ -315,7 +317,7 @@ func (w *boundWallet) ImportDescriptor(
 		return nil, fmt.Errorf("localwallet: importdescriptors: %w", err)
 	}
 
-	if err := w.node.Wallet.Watch(ctx, string(w.node.Chain.Chain), script.P2WSH(witness)); err != nil {
+	if err := w.node.Wallet.Watch(ctx, w.node.Chain.Name(), script.P2WSH(witness)); err != nil {
 		return nil, fmt.Errorf("localwallet: importdescriptors: %w", err)
 	}
 
@@ -344,7 +346,7 @@ func (w *boundWallet) SendToAddress(ctx context.Context, address string, sats am
 		}
 	}
 
-	coins, err := w.node.Wallet.Coins(ctx, string(w.node.Chain.Chain))
+	coins, err := w.node.Wallet.Coins(ctx, w.node.Chain.Name())
 
 	if err != nil {
 		return "", err
@@ -356,7 +358,7 @@ func (w *boundWallet) SendToAddress(ctx context.Context, address string, sats am
 		balance += coin.Value
 	}
 
-	return w.node.Wallet.Send(ctx, string(w.node.Chain.Chain), address, uint64(sats), fee, Policy{
+	return w.node.Wallet.Send(ctx, w.node.Chain.Name(), address, uint64(sats), fee, Policy{
 		MaxSpend: balance,
 		MaxFee:   fee,
 	})
@@ -364,7 +366,7 @@ func (w *boundWallet) SendToAddress(ctx context.Context, address string, sats am
 
 // NewAddress returns the wallet's next address.
 func (w *boundWallet) NewAddress(ctx context.Context) (string, error) {
-	text, _, err := w.node.Wallet.Address(ctx, string(w.node.Chain.Chain))
+	text, _, err := w.node.Wallet.Address(ctx, w.node.Chain.Name())
 
 	return text, err
 }
@@ -386,7 +388,7 @@ func (w *boundWallet) ProcessPSBT(ctx context.Context, raw, sighash string) (*ch
 		return nil, err
 	}
 
-	signed, count, err := w.node.Wallet.SignPSBT(ctx, string(w.node.Chain.Chain), []byte(raw), policy)
+	signed, count, err := w.node.Wallet.SignPSBT(ctx, w.node.Chain.Name(), []byte(raw), policy)
 
 	if err != nil {
 		return nil, err

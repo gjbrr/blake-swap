@@ -109,6 +109,9 @@ type Node struct {
 	config Config
 }
 
+// Name is the chain the node follows.
+func (n *Node) Name() string { return string(n.Chain) }
+
 // New builds a node from a config.
 func New(name Chain, cfg Config) (*Node, error) {
 	if cfg.URL == "" {

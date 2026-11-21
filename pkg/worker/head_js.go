@@ -4,9 +4,11 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
+	"time"
 
 	"git.smesh.lol/nostrino/pkg/chain"
 	"git.smesh.lol/nostrino/pkg/idbstore"
@@ -194,7 +196,53 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 	d.headEngine = engine
 	d.headDomain = dom
 
+	// The gateway is a chain-data service, not a one-shot read: keep following
+	// both chains after the build so a funding or a settlement the other head
+	// broadcasts becomes visible without the operator pressing anything.
+	if !d.headLoop {
+		d.headLoop = true
+
+		go d.headService()
+	}
+
 	return engine, nil
+}
+
+// headService follows both chains for the life of the worker.
+//
+// It is the "nostrino keeps operating" half of the head: the tunnel stays
+// alive, the filter and header stores advance, and the next wallets.status or
+// reconcile sees the other head's blocks. It skips a chain another command is
+// syncing rather than failing; the domain allows one sync per chain.
+func (d *engineDomain) headService() {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+
+	for range ticker.C {
+		dom := d.headDomain
+
+		if dom == nil {
+			continue
+		}
+
+		for _, name := range []string{"btc", "blake"} {
+			report, err := dom.Sync(name, 0)
+
+			if err != nil {
+				if errors.Is(err, domain.ErrSyncInProgress) {
+					continue
+				}
+
+				println("head service " + name + ": " + err.Error())
+
+				continue
+			}
+
+			if len(report.New) > 0 {
+				logHeadSync(name, report)
+			}
+		}
+	}
 }
 
 // headSync advances both chains and reports the wallets.
@@ -208,9 +256,26 @@ func (d *engineDomain) headSync(ctx context.Context, request proto.Request) prot
 	}
 
 	for _, name := range []string{"btc", "blake"} {
-		report, err := d.headDomain.Sync(name, 0)
+		var report domain.Report
 
-		if err != nil {
+		// The background service may already hold the one sync slot for this
+		// chain. An explicit refresh waits for it instead of reporting a
+		// failure the operator cannot act on.
+		for attempt := 0; ; attempt++ {
+			var err error
+
+			report, err = d.headDomain.Sync(name, 0)
+
+			if err == nil {
+				break
+			}
+
+			if errors.Is(err, domain.ErrSyncInProgress) && attempt < 60 {
+				time.Sleep(time.Second)
+
+				continue
+			}
+
 			return failed(request.Command, fmt.Errorf("head %s sync: %w", name, err))
 		}
 

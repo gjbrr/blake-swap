@@ -68,6 +68,8 @@ const (
 
 	UICmdHeadConfigure UICmd = "head-configure"
 	UICmdHeadSync      UICmd = "head-sync"
+	UICmdHeadNewSeed   UICmd = "head-new-seed"
+	UICmdHeadSaved     UICmd = "head-saved"
 
 	UICmdEngineStatus    UICmd = "engine-status"
 	UICmdEngineList      UICmd = "engine-list"
@@ -771,6 +773,12 @@ func uiRequest(state *app, cmd UICmd) (proto.Request, bool) {
 	case UICmdWalletsStatus:
 		return proto.Request{Command: "wallets.status"}, true
 
+	case UICmdHeadNewSeed:
+		return proto.Request{Command: "head.new-seed"}, true
+
+	case UICmdHeadSaved:
+		return proto.Request{Command: "head.saved"}, true
+
 	case UICmdHeadSync:
 		return proto.Request{Command: "head.sync"}, true
 
@@ -1250,7 +1258,25 @@ func applyResult(state *app, result proto.Result) {
 		renderWallets(state, result)
 		renderSettings(state)
 
+	case "head.new-seed":
+		// The phrase is a secret: it goes into the masked fields, never into a
+		// visible panel. The operator presses Connect head when ready.
+		phrase := strings.TrimSpace(result.Text)
+
+		if phrase != "" {
+			setInputValue(InputHeadBTCPhrase, phrase)
+			setInputValue(InputHeadBlakePhrase, phrase)
+			routeText(ElementHeadOut, "new seed generated; press Connect head", "ok")
+		}
+
+	case "head.saved":
+		jsSetBodyAttr("data-head-saved",
+			strconv.FormatBool(strings.Contains(result.Text, "available")))
+
 	case "head.configure":
+		// The seeds are sealed in the vault now; the page does not keep them.
+		setInputValue(InputHeadBTCPhrase, "")
+		setInputValue(InputHeadBlakePhrase, "")
 		routeText(ElementHeadOut, result.Text, "ok")
 		mark("data-head-configured")
 

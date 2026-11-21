@@ -51,6 +51,53 @@
   }
 
   /*
+   * ------------------------------------------------------------ storage ---
+   *
+   * The vault and the head's IndexedDB stores are origin storage, and the
+   * browser may evict origin storage under pressure. persist() asks it not to.
+   * Chrome may answer without a prompt; Firefox may prompt; either answer is
+   * shown rather than assumed, because "the keys survived last time" is not a
+   * guarantee.
+   */
+  const storageChip = () => document.getElementById("storage-chip");
+
+  const showStorage = (state) => {
+    const chip = storageChip();
+
+    if (!chip) return;
+
+    chip.className = "pill " + (state === "persistent" ? "state-ok" :
+      state === "unsupported" ? "state-bad" : "state-wait");
+    chip.textContent = state;
+  };
+
+  const askPersistentStorage = async () => {
+    if (!navigator.storage || typeof navigator.storage.persist !== "function") {
+      document.body.dataset.storagePersisted = "unsupported";
+      showStorage("unsupported");
+
+      return "unsupported";
+    }
+
+    let granted = false;
+
+    try {
+      granted = await navigator.storage.persisted();
+      granted = granted || await navigator.storage.persist();
+    } catch (error) {
+      console.warn("page: storage persist failed", error);
+    }
+
+    document.body.dataset.storagePersisted = granted ? "true" : "false";
+    showStorage(granted ? "persistent" : "evictable");
+
+    return granted ? "persistent" : "evictable";
+  };
+
+  // The answer is read once at load; the vault click asks again from a gesture.
+  askPersistentStorage();
+
+  /*
    * ---------------------------------------------------------------- boot ---
    */
   const boot = (() => {
@@ -224,6 +271,13 @@
   document.addEventListener("click", (event) => {
     const target = event.target.closest("[data-uicmd]");
     if (!target || !globalThis.__tinylink_ui) return;
+
+    // A vault create/unlock is a user gesture, which is the best moment to
+    // ask for persistent origin storage: the keys are about to be written.
+    if (target.dataset.uicmd === "vault-create" || target.dataset.uicmd === "vault-unlock") {
+      askPersistentStorage();
+    }
+
     globalThis.__tinylink_ui(target.dataset.uicmd);
   });
 
@@ -262,12 +316,17 @@
     fill("head-hrp", headConfig.hrp);
   }
 
-  if (headauto && headConfig && headConfig.btc_peer && headConfig.blake_peer &&
-      headConfig.btc_phrase && headConfig.blake_phrase) {
+  if (headauto) {
     // The head needs the vault's identity and relay list, so the automatic
     // connect waits for the one-time setup instead of racing it. The click is
     // repeated until the page marks the head configured: a click that lands
     // while another command is in flight is ignored by design.
+    //
+    // Two sources of seeds: the fields (a fixture or something the operator
+    // typed) and the sealed copy in the vault. With the fields empty the page
+    // asks head.saved once; if the vault has them, Connect head runs with
+    // empty fields and the worker reads them back.
+    let savedAsked = false;
     const timer = setInterval(() => {
       const dataset = document.body.dataset;
 
@@ -283,10 +342,22 @@
       const relays = document.getElementById("relays");
 
       if (!relays || !relays.value.trim()) return;
+      if (!globalThis.__tinylink_ui) return;
 
-      const button = document.querySelector("[data-uicmd='head-configure']");
-      if (button) button.click();
-    }, 250);
+      const phrase = document.getElementById("head-btc-phrase");
+      const filled = !!(phrase && phrase.value.trim());
+
+      if (!filled && !savedAsked) {
+        savedAsked = true;
+        globalThis.__tinylink_ui("head-saved");
+
+        return;
+      }
+
+      if (!filled && dataset.headSaved !== "true") return;
+
+      globalThis.__tinylink_ui("head-configure");
+    }, 500);
   }
 
   if (new URLSearchParams(location.search).get("vaulttest") === "1") {
@@ -341,6 +412,8 @@
       boot.set("page", "done");
       boot.set("worker", "done");
       boot.complete();
+
+      startAutoRefresh();
     }
   }, 50);
 
@@ -352,6 +425,36 @@
     if (document.body.dataset.bootComplete === "true") return;
     boot.fail("the worker did not answer within 20 seconds");
   }, 20000);
+
+  /*
+   * The chain service runs in the worker (a sync loop in the head); the page's
+   * side is to re-read what it changed. Without this, a swap that completed on
+   * the other head still says "next: sync settlement" until Refresh is pressed,
+   * and the wallet cards keep the balance from before the last funding.
+   *
+   * It is one command at a time and skips while busy, so it can never race an
+   * action the operator started. ?autorefresh=0 turns it off.
+   */
+  let autoRefreshTimer = null;
+
+  const startAutoRefresh = () => {
+    if (autoRefreshTimer !== null) return;
+    if (new URLSearchParams(location.search).get("autorefresh") === "0") return;
+
+    autoRefreshTimer = setInterval(() => {
+      const dataset = document.body.dataset;
+
+      if (dataset.busy === "true" || dataset.vaultOpen !== "true") return;
+
+      if (dataset.headConfigured === "true" && globalThis.__tinylink_ui) {
+        globalThis.__tinylink_ui("wallets-status");
+      }
+
+      if (dataset.selectedSwap && dataset.view === "swap" && globalThis.__tinylink_ui) {
+        globalThis.__tinylink_ui("swap-refresh");
+      }
+    }, 20000);
+  };
 
   /*
    * --------------------------------------------------------------- page ---

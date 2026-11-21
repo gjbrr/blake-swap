@@ -216,3 +216,27 @@ workflow polish, not protocol:
 
 Those are the operator's to simplify; the engine and the two heads do not need
 to change for them.
+
+## Persistence and the running service
+
+- The page asks for persistent origin storage (`navigator.storage.persist()`), on
+  load and again from the vault create/unlock click, and the header shows what
+  the browser answered: `storage persistent` or `storage evictable`. Chromium
+  decides heuristically and may say evictable; Firefox may prompt. The vault
+  export is still the only guaranteed backup, and the chip does not pretend
+  otherwise.
+- The two head seeds are sealed in the vault (`head.btc_phrase`,
+  `head.blake_phrase`, the peers, network and hrp). `scripts/verify-persist.py`
+  reloads the page, unlocks the vault, clears every head field and connects
+  again: the same BTC address comes back, read from the sealed copy.
+- `head.configure` also accepts empty seed/peer fields and falls back to those
+  sealed values; `head.saved` says only whether they exist, never what they are.
+- The worker runs a chain service: after the head is built it syncs both chains
+  every 30 seconds for the life of the worker, so the tunnel stays alive and the
+  next read sees the other head's blocks. The page re-reads the wallet cards and
+  the selected swap every 20 seconds (`?autorefresh=0` turns it off).
+- Still in memory, deliberately not solved here: the head's wallet coin table
+  (`headPersistence`) and the swap engine's records (`enginestore.NewMemory()`).
+  A reload restores the seed and the head, but the coin table starts at the new
+  tip and the swap list is empty. Chain stores (headers and filters) are already
+  IndexedDB and survive.

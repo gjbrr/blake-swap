@@ -67,6 +67,7 @@
         <div class="chip"><dt>page</dt><dd><span id="page-status" class="pill state-wait">starting</span></dd></div>
         <div class="chip"><dt>worker</dt><dd><span id="worker-status" class="pill state-wait">starting</span></dd></div>
         <div class="chip"><dt>vault</dt><dd><span id="vault-chip" class="pill state-wait">locked</span></dd></div>
+        <div class="chip"><dt>storage</dt><dd><span id="storage-chip" class="pill state-wait">checking</span></dd></div>
       </dl>
     </header>
 
@@ -339,6 +340,7 @@
         <div class="row">
           <input id="head-btc-phrase" class="field" type="password" placeholder="BTC seed phrase" autocomplete="off" spellcheck="false">
           <input id="head-blake-phrase" class="field" type="password" placeholder="BLAKE seed phrase" autocomplete="off" spellcheck="false">
+          <button type="button" data-uicmd="head-new-seed">New seed</button>
         </div>
         <div class="row">
           <input id="head-btc-peer" class="field" type="text" placeholder="BTC gateway: nostr+chaindata://..." autocomplete="off" spellcheck="false">

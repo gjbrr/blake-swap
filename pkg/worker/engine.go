@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	twdomain "git.smesh.lol/tinywallet/pkg/domain"
+	"git.smesh.lol/tinywallet/pkg/mnemonic"
 
 	"github.com/gjbrr/blake-swap/pkg/amount"
 	"github.com/gjbrr/blake-swap/pkg/chain"
@@ -74,7 +75,9 @@ type engineDomain struct {
 	// coins it just found. configureHead clears both on a new plan.
 	headEngine *swap.Engine
 	headDomain *twdomain.Domain
-	vault      *vaultDomain
+	// headLoop is whether the background chain service has been started.
+	headLoop bool
+	vault    *vaultDomain
 	// dialer is the relay seam the engine's coordination transport is built over. It
 	// is the browser's own WebSocket, injectable so the domain can be tested.
 	dialer nostr.Dialer
@@ -108,13 +111,34 @@ func (d *engineDomain) Handle(ctx context.Context, request proto.Request) proto.
 	// relay list first would refuse a first-run step for a reason nobody can act on.
 	//
 	if request.Command == "wallets.create" {
+		if d.head != nil {
+			// The head's wallets are derived from its two seeds; there is no
+			// node wallet to create and no name to load.
+			return failed(request.Command,
+				fmt.Errorf("the head's wallets are derived from its seed; there is no node wallet to create"))
+		}
+
 		return d.createWallet(ctx, request)
 	}
 
 	// head.configure comes before any engine build: the first build is what
 	// opens the two chains, and it cannot be the thing that needs the plan.
 	if request.Command == "head.configure" {
-		return d.configureHead(request)
+		return d.configureHead(ctx, request)
+	}
+
+	if request.Command == "head.saved" {
+		return d.headSaved(ctx, request)
+	}
+
+	if request.Command == "head.new-seed" {
+		phrase, err := mnemonic.New(12)
+
+		if err != nil {
+			return failed(request.Command, err)
+		}
+
+		return proto.Result{Command: request.Command, OK: true, Text: phrase}
 	}
 
 	if request.Command == "head.sync" {
@@ -1493,23 +1517,64 @@ func describeReport(report *reconcile.Report) string {
 // working without inventing a second durable format.
 func (d *vaultDomain) intents() fund.Store { return fund.NewMemStore() }
 
+// The sealed head configuration. The seed phrases are sealed with the vault key,
+// the same as the identity; a reload that unlocks the vault can rebuild the head
+// without the operator re-entering them.
+const (
+	headSecretBTCPhrase   = "head.btc_phrase"
+	headSecretBlakePhrase = "head.blake_phrase"
+	headSecretBTCPeer     = "head.btc_peer"
+	headSecretBlakePeer   = "head.blake_peer"
+	headSecretNetwork     = "head.network"
+	headSecretHRP         = "head.hrp"
+)
+
 // configureHead selects the in-browser head. The engine is rebuilt from the
 // domain on the next command, so no explicit invalidation is needed.
 //
 // The seed phrases and the two nostrino peers are the whole head
 // configuration: everything else (network, address prefix) has a demo default.
-func (d *engineDomain) configureHead(request proto.Request) proto.Result {
+func (d *engineDomain) configureHead(ctx context.Context, request proto.Request) proto.Result {
 	plan := &headPlan{
 		Network: request.Args["network"],
 		HRP:     request.Args["hrp"],
 		Phrases: map[string]string{
-			"btc":   request.Args["btc_phrase"],
-			"blake": request.Args["blake_phrase"],
+			"btc":   strings.TrimSpace(request.Args["btc_phrase"]),
+			"blake": strings.TrimSpace(request.Args["blake_phrase"]),
 		},
 		Peers: map[string]string{
-			"btc":   request.Args["btc_peer"],
-			"blake": request.Args["blake_peer"],
+			"btc":   strings.TrimSpace(request.Args["btc_peer"]),
+			"blake": strings.TrimSpace(request.Args["blake_peer"]),
 		},
+	}
+
+	// A field the operator left empty falls back to the sealed value. That is
+	// what makes a reload cheap: unlock the vault, press Connect head, and the
+	// seeds and gateways come back without being in the page.
+	if d.vault != nil {
+		if plan.Phrases["btc"] == "" {
+			plan.Phrases["btc"], _ = d.vault.readSecret(ctx, headSecretBTCPhrase)
+		}
+
+		if plan.Phrases["blake"] == "" {
+			plan.Phrases["blake"], _ = d.vault.readSecret(ctx, headSecretBlakePhrase)
+		}
+
+		if plan.Peers["btc"] == "" {
+			plan.Peers["btc"], _ = d.vault.readSecret(ctx, headSecretBTCPeer)
+		}
+
+		if plan.Peers["blake"] == "" {
+			plan.Peers["blake"], _ = d.vault.readSecret(ctx, headSecretBlakePeer)
+		}
+
+		if plan.Network == "" {
+			plan.Network, _ = d.vault.readSecret(ctx, headSecretNetwork)
+		}
+
+		if plan.HRP == "" {
+			plan.HRP, _ = d.vault.readSecret(ctx, headSecretHRP)
+		}
 	}
 
 	if plan.Network == "" {
@@ -1527,6 +1592,18 @@ func (d *engineDomain) configureHead(request proto.Request) proto.Result {
 		}
 	}
 
+	// Persist what was supplied, so the next load needs only the vault unlock.
+	// A failure here is not a reason to refuse a working head: the operator can
+	// still connect now and fix the vault later.
+	if d.vault != nil {
+		_ = d.vault.writeSecret(ctx, headSecretBTCPhrase, plan.Phrases["btc"])
+		_ = d.vault.writeSecret(ctx, headSecretBlakePhrase, plan.Phrases["blake"])
+		_ = d.vault.writeSecret(ctx, headSecretBTCPeer, plan.Peers["btc"])
+		_ = d.vault.writeSecret(ctx, headSecretBlakePeer, plan.Peers["blake"])
+		_ = d.vault.writeSecret(ctx, headSecretNetwork, plan.Network)
+		_ = d.vault.writeSecret(ctx, headSecretHRP, plan.HRP)
+	}
+
 	d.head = plan
 	d.headEngine = nil
 	d.headDomain = nil
@@ -1536,4 +1613,24 @@ func (d *engineDomain) configureHead(request proto.Request) proto.Result {
 		Text: "head configured: " + plan.Network + ", hrp " + plan.HRP +
 			", peers " + plan.Peers["btc"] + " / " + plan.Peers["blake"],
 	}
+}
+
+// headSaved reports whether the vault holds the head's seeds and gateways.
+//
+// It says only whether the values exist, never what they are: the page uses it
+// to decide whether Connect head can run with empty fields after an unlock.
+func (d *engineDomain) headSaved(ctx context.Context, request proto.Request) proto.Result {
+	if d.vault == nil {
+		return proto.Result{Command: request.Command, OK: true, Text: "no saved head"}
+	}
+
+	btc, _ := d.vault.readSecret(ctx, headSecretBTCPhrase)
+	blake, _ := d.vault.readSecret(ctx, headSecretBlakePhrase)
+	btcPeer, _ := d.vault.readSecret(ctx, headSecretBTCPeer)
+
+	if btc == "" || blake == "" || btcPeer == "" {
+		return proto.Result{Command: request.Command, OK: true, Text: "no saved head"}
+	}
+
+	return proto.Result{Command: request.Command, OK: true, Text: "saved head available"}
 }

@@ -22,6 +22,26 @@
  */
 (() => {
   /*
+   * ---------------------------------------------------------------- head ---
+   *
+   * Two origins on one machine are two participants. The server injects the
+   * label; this only displays it, so the operator can tell the panes apart and
+   * a screenshot of one pane says which side it is.
+   */
+  const head = (window.__BLAKE_SWAP_HEAD__ || "").trim();
+
+  if (head) {
+    const chip = document.getElementById("head-chip");
+
+    if (chip) {
+      chip.textContent = head;
+      chip.className = "pill state-ok";
+    }
+
+    document.title = "blake-swap · " + head;
+  }
+
+  /*
    * ---------------------------------------------------------------- boot ---
    */
   const boot = (() => {

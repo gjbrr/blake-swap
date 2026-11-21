@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/gjbrr/blake-swap/pkg/proxy"
@@ -25,6 +26,7 @@ import (
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8787", "listen address")
 	dir := flag.String("dir", "web", "directory holding index.html and the wasm modules")
+	head := flag.String("head", "", "participant label for this origin, such as alice or bob")
 	open := flag.Bool("open", false, "open the application in the default browser")
 	btcRPC := flag.String("btc-rpc", "", "Bitcoin node JSON-RPC URL, such as http://127.0.0.1:18443")
 	blakeRPC := flag.String("blake-rpc", "", "BLAKE node JSON-RPC URL")
@@ -62,7 +64,7 @@ func main() {
 		}
 	}
 
-	appHandler := handler(root)
+	appHandler := handler(root, *head)
 
 	rpcProxy, err := buildProxy(proxyConfig{
 		btcRPC: *btcRPC, blakeRPC: *blakeRPC,
@@ -194,8 +196,10 @@ const contentSecurityPolicy = "default-src 'self'; " +
 	"form-action 'none'; " +
 	"frame-ancestors 'none'"
 
-// handler serves the app directory with the headers wasm needs.
-func handler(root string) http.Handler {
+// handler serves the app directory with the headers wasm needs. A head label
+// is injected into the served index so two origins on one machine can say which
+// participant they are.
+func handler(root, head string) http.Handler {
 	files := http.FileServer(http.Dir(root))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -216,6 +220,26 @@ func handler(root string) http.Handler {
 			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		case ".html", "":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		}
+
+		if head != "" && (r.URL.Path == "/" || r.URL.Path == "/index.html") {
+			raw, err := os.ReadFile(filepath.Join(root, "index.html"))
+
+			if err != nil {
+				http.Error(w, "index.html: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+
+			injected := strings.Replace(
+				string(raw),
+				"</head>",
+				"<script>window.__BLAKE_SWAP_HEAD__ = "+strconv.Quote(head)+";</script></head>",
+				1,
+			)
+
+			_, _ = w.Write([]byte(injected))
+
+			return
 		}
 
 		files.ServeHTTP(w, r)

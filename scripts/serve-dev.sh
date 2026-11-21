@@ -21,12 +21,14 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 ADDR="127.0.0.1:8787"
+HEAD=""
 OPEN=""
 BUILD=1
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --addr) ADDR="$2"; shift 2 ;;
+    --head) HEAD="$2"; shift 2 ;;
     --open) OPEN="-open"; shift ;;
     --no-build) BUILD=0; shift ;;
     -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -39,6 +41,11 @@ if [ "$BUILD" = 1 ]; then
 fi
 
 ARGS=(-addr "$ADDR" -dir web)
+
+if [ -n "$HEAD" ]; then
+  ARGS+=(-head "$HEAD")
+  echo "serve-dev: head is $HEAD"
+fi
 
 RIG_FILE="${RIG_ENV:-$HOME/.blake-swap-test/rig-env.json}"
 RIG_ARGS_STRING=""

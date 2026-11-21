@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+#
+# Start the two-head development rig: Alice on :8787 and Bob on :8788.
+#
+# Each origin is a separate browser origin, so each page has its own IndexedDB
+# and its own vault. That is the whole point of two origins rather than two tabs:
+# the two heads must not share wallet state by accident.
+#
+# The nodes are discovered from scripts/test-nodes; start that first. With no rig
+# the two pages still start and report the chain as unreachable.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+ALICE="127.0.0.1:8787"
+BOB="127.0.0.1:8788"
+
+PIDS=()
+
+cleanup() {
+  for pid in "${PIDS[@]:-}"; do
+    kill "$pid" 2>/dev/null || true
+  done
+}
+
+trap cleanup EXIT INT TERM
+
+./scripts/serve-dev.sh --addr "$ALICE" --head alice --no-build &
+PIDS+=("$!")
+
+./scripts/serve-dev.sh --addr "$BOB" --head bob --no-build &
+PIDS+=("$!")
+
+cat <<TXT
+
+two heads running:
+  Alice  http://$ALICE/
+  Bob    http://$BOB/
+
+Open the two URLs side by side. Each origin has its own vault and wallet
+state. Ctrl-C stops both.
+TXT
+
+wait

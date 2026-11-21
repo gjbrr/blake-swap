@@ -490,6 +490,11 @@ async def drive(ports: dict[str, int], budget: float, work: Path) -> int:
         if not await action(bob_ui, "publish-blake-claimed"):
             return 1
 
+        # Alice's BLAKE chain has to include Bob's claim before her record can
+        # read the transaction out of a verified block.
+        if not await head_sync(alice_ui, "alice"):
+            return 1
+
         # Alice completes.
         if not await action(alice_ui, "receive-blake-claimed"):
             return 1

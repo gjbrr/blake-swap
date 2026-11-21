@@ -28,10 +28,10 @@ origins, then hand the operator two panes to assess and simplify.
 | T1.4 | done | T1.1 | wallet API methods needed by the head worker, if missing (height, coins, address, send, derive, watch, raw tx, sign PSBT) | no method was missing: `LightChain` + `Direct` already cover them; the head adds only the chain view |
 | T1.5 | done | T1.3, T1.4 | head worker: tinywallet domain + swap engine in one wasm worker; page channel contract | worker smoke test; engine runs against the domain |
 | T2.1 | done | T1.5 | two origins, head config, demo-seed prefill, wallet cards (BTC/XBT per page) | `scripts/verify-heads.py` passes: both origins show the two derived addresses and the funding delta after a refresh |
-| T2.2 | pending | T2.1 | market view: live offer list, composer, take confirmation, my offers | A publishes; B lists and takes |
-| T2.3 | pending | T2.2 | swap detail: timeline, next action, funding, claim/refund, recovery, errors | the full exchange is clickable/verifiable |
-| T2.4 | pending | T2.3 | browser automation of two pages running the T1 scenario | automated test passes; screenshots saved |
-| T2.5 | pending | T2.4 | two-pane readiness: one-command harness, two URLs, demo instructions | operator can pane both pages; agent stops here |
+| T2.2 | done | T2.1 | market view: live offer list, composer, take confirmation, my offers | a CLI taker and a browser maker complete the handshake; the accept form is exercised by the two-browser swap |
+| T2.3 | done | T2.2 | swap detail: timeline, next action, funding, claim/refund, recovery, errors | the full exchange is clicked through on both pages; timeline reaches COMPLETE / BLAKE_CLAIMED |
+| T2.4 | done | T2.3 | browser automation of two pages running the T1 scenario | `scripts/verify-swap.py` passes: create, publish, accept, both fundings, both claims, complete; screenshots saved |
+| T2.5 | in progress | T2.4 | two-pane readiness: one-command harness, two URLs, demo instructions | both origins are up and the flow runs; the agent stops for the operator's UI/UX pass |
 | T3 | operator | T2.5 | UI layout/workflow assessment and simplification | operator-driven |
 
 ## T1 headless scenario
@@ -171,3 +171,48 @@ Still open before T2.4/T2.5 are "done": the browser swap itself (offer, take,
 fund, claim) is driven headlessly in Go, not through the page's buttons; the
 two origins show the wallets and the chain, and the swap buttons still need
 the click-through pass.
+
+## T2 closed on 2026-11-21
+
+`scripts/verify-swap.py` passed with both sides in the browser:
+
+    Alice: OFFERED -> BLAKE_FUNDED -> BTC_FUNDED -> BTC_CLAIMED -> COMPLETE
+    Bob:   OFFERED -> BLAKE_FUNDED -> BTC_FUNDED -> BTC_CLAIMED -> BLAKE_CLAIMED
+
+Every step was a page action (`create`, `publish-offer`, `engine-accept-offer`,
+`fund-blake`, `sync-funding`, `publish-blake-funded`, `receive-blake-funded`,
+`watch-htlc`, `fund-btc`, `receive-btc-funded`, `claim-btc`,
+`sync-settlement`, `publish-btc-claimed`, `receive-btc-claimed`,
+`extract-secret`, `claim-blake`, `complete`). The only outside acts are mining
+and clicking `Refresh wallets` after each mine; the two pages share only the
+relay and the swap messages.
+
+Screenshots: `rig/swap-alice.png`, `rig/swap-bob.png`.
+
+Two more local-wallet fixes came out of it:
+
+- `LightChain.TxOut` trusted the domain's coin table, which never prunes a
+  spent coin, so a claimed HTLC still read as funded and Bob's `claim-blake`
+  was never offered. It now asks the verified blocks whether a later
+  transaction spends the outpoint.
+- `fund.ImportWatchOnly` always created a node watch-only wallet; the local
+  node refused, so `watch-htlc` did nothing. `fund.WatchImporter` lets a node
+  whose own wallet holds the watch set import the descriptor directly.
+
+## The point the operator takes over
+
+The functional flow is complete in two panes. What is left is cosmetic and
+workflow polish, not protocol:
+
+- the head card (two seed fields, two 200-character gateway URIs) dominates the
+  swap view and is not needed once the head is connected;
+- the Actions card shows every action as a button, most disabled; the
+  reconciliation already knows the one next action;
+- balances have no unit, and the head status line duplicates the wallet cards;
+- the ~75 s head build shows a generic busy line instead of header progress;
+- after every mine the operator must press `Refresh wallets` before the next
+  `sync-*` action;
+- with no swap selected, six empty panels still take vertical space.
+
+Those are the operator's to simplify; the engine and the two heads do not need
+to change for them.

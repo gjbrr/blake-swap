@@ -23,7 +23,7 @@ prove the protocol again.
  │  swap engine + market/coord  │         │  swap engine + market/coord  │
  │  vault / swap store          │         │  vault / swap store          │
  ├──────────────────────────────┤         ├──────────────────────────────┤
- │ nostrino supervisor          │         │ nostrino supervisor          │
+ │ nostrino workers             │         │ nostrino workers             │
  │  BTC channel   XBT channel   │         │  BTC channel   XBT channel   │
  └──────────────┬───────────────┘         └──────────────┬───────────────┘
                 │                                        │
@@ -40,24 +40,36 @@ prove the protocol again.
 |---|---:|---|
 | web origins | 2 | separate origins give separate IndexedDB, so the two heads cannot share a vault by accident |
 | head workers | 2 | one per origin; wallet + swap engine + market/coord |
+| tinywallet workers | 2 | one per page; two chain profiles each |
 | logical tinywallets | 4 | 2 seeds × {BTC, XBT}; one head worker holds both chain wallets per seed |
-| nostrino supervisors | 2 | one per head; each owns the two chain channels |
-| nostrino chain workers | 4 | BTC and XBT per head; the gateway serves both |
+| nostrino chain workers | 4 | BTC and XBT per page; the gateway serves both |
 | relays | 1 | market and coordination, plus the gateway's chain-data relay |
 | gateways | 1 | `nostrino-bridge`, both nodes, both chains |
 | regtest full nodes | 2 | the existing `scripts/test-nodes` rig |
 
-The “two nostrino nodes” are the two per-head supervisors; the four chain
-workers are its two chain channels multiplied by the two heads. If the
-supervisor is allowed to multiplex both chains into one worker, the process
-count can be two, but the current tinywallet page opens one chain-data channel
-per chain, so four workers is the natural build.
+There is **no multiplexing supervisor**. Each page follows the existing
+nostrino/tinywallet stack: one tinywallet worker with a chain channel to each
+chain's nostrino worker. Across the two pages that is two tinywallet workers and
+four nostrino chain workers. The gateway serves both chains to all of them.
 
-The four “tinywallets” are the four logical chain wallets. The recommended
-implementation is two tinywallet domains (one per head) with two chain profiles
-each; if you want four separate worker instances, the head page can spawn one
-wallet worker per chain and the head worker routes each chain to its own
-wallet. That is a mechanical difference; the UI sees four wallets either way.
+The four “tinywallets” are the four logical chain wallets: two seeds × {BTC,
+XBT}. One tinywallet worker per page holds both chain profiles; the UI shows two
+wallet cards per page. The pages are separate origins so the operator can pane
+the two browser windows side by side without sharing a vault.
+
+## Confirmed decisions
+
+1. **UI base:** the existing swap page. The wallet cards are added to it; the
+   market and swap views are the part that matters and they stay.
+2. **Wallets per page:** two (BTC and XBT). Two separate origins, paned by the
+   operator; four logical wallets in total.
+3. **Nostrino:** no supervisor layer. One tinywallet worker per page with a
+   chain channel to each chain's nostrino worker; four chain workers total.
+4. **Seeds:** demo seeds for the simulation, fixed per head and clearly labelled.
+   The production create/restore flow remains in the wallet cards; the demo path
+   just prefills the phrase.
+5. **Test first:** the automated two-head flow is proven before any UI polish.
+   The human-facing shape is the operator's work after the test passes.
 
 ## What already exists
 
@@ -320,14 +332,27 @@ wallets sign legacy and the taker checks are off. The UI must label the network
 and must not imply the mainnet `0x21` protection is active in the demo. A mainnet
 profile switch is a later phase.
 
-## Decisions needed before P1
+## Next step: T1
 
-1. **UI base:** existing swap page (`pkg/page`) + wallet cards, or the tinywallet
-   page + market/swap views? Recommended: the swap page shell.
-2. **Wallet workers:** two head workers / four logical wallets (recommended) or
-   four separate wallet workers.
-3. **Nostrino:** two supervisors / four chain workers (recommended) or two
-   multiplexed workers.
-4. **Seeds:** operator-created new seeds (recommended, with a demo-seed flag) or
-   deterministic seeds only.
-5. **Acceptance:** browser automation (Playwright) or the page/worker API only.
+T1 is a headless two-head test, not a browser test:
+
+1. Two `tinywallet` domains, one per head, each with `btc` and `blake` profiles;
+   the demo phrases are fixed and labelled.
+2. The four chain wallets are funded from the regtest faucet; the domain scans
+   the regtest blocks; the four balances are visible through the wallet API.
+3. Two swap engines use `localwallet.Node` over those domains; the chain reads
+   go through the `chain.Reader`/`lightReader` adapter; the relay is the local
+   one.
+4. Head A publishes `0.100 BLAKE for 25,000 sats`; head B lists it, takes it;
+   both fund, claim and complete.
+5. Assertions: the offer fields, the take, the funding outpoints, both states
+   reaching `Complete`, the final balances, no secret in the coordination
+   payloads, and a second run from restored state.
+
+T1 drives the same page/worker command names the UI will use, so passing it
+proves the backend of the two-head UI. T2 then puts the same scenario behind the
+two swap pages and a browser test. T3 is the polish, after T1 and T2 pass.
+
+The chain reads in T1 may still use the regtest node RPC where the light reader
+does not yet expose a method; the goal of T1 is the wallet/engine/market flow,
+not a claim that the node RPC is gone.

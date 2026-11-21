@@ -15,6 +15,8 @@ import (
 type Chain interface {
 	// Name is the chain the node follows ("btc" or "blake").
 	Name() string
+	// Height is the chain tip, which is not the wallet's last synced tip.
+	Height(ctx context.Context) (int64, error)
 
 	BlockHash(ctx context.Context, height int64) (string, error)
 	BlockTxs(ctx context.Context, hash string) (*chain.VerboseBlock, error)

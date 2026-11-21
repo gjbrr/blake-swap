@@ -98,10 +98,19 @@ func (c regtestChain) Match([][]byte) ([]uint32, error) {
 }
 
 func (c regtestChain) Block(height uint32) ([]byte, error) {
-	hash := strings.TrimSpace(c.rig.Node(c.t, c.chain, "getblockhash", fmt.Sprint(height)))
-	raw := strings.TrimSpace(c.rig.Node(c.t, c.chain, "getblock", hash, "0"))
+	hash, err := c.rig.NodeTry(c.t, c.chain, "getblockhash", fmt.Sprint(height))
 
-	return hex.DecodeString(raw)
+	if err != nil {
+		return nil, err
+	}
+
+	raw, err := c.rig.NodeTry(c.t, c.chain, "getblock", strings.TrimSpace(hash), "0")
+
+	if err != nil {
+		return nil, err
+	}
+
+	return hex.DecodeString(strings.TrimSpace(raw))
 }
 
 func (c regtestChain) Broadcast(raw []byte) error {

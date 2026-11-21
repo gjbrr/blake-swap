@@ -68,7 +68,14 @@ func (f *fakeWallet) SignPSBT(_ context.Context, _ string, _ []byte, policy Poli
 
 func (f *fakeWallet) RawTx(context.Context, string, string) (string, error) { return f.raw, nil }
 
-// adapter builds the node surface over a fake wallet and a node with no client: only the
+// fakeChain answers the tip locally; the rest is the embedded node.
+type fakeChain struct {
+	*chain.Node
+}
+
+func (f *fakeChain) Height(context.Context) (int64, error) { return 24115, nil }
+
+// adapter builds the node surface over a fake wallet and a chain stub: only the
 // wallet-backed calls are exercised, and every chain-backed call is the node's own.
 func adapter(t *testing.T) (*Node, *fakeWallet) {
 	t.Helper()
@@ -87,7 +94,7 @@ func adapter(t *testing.T) (*Node, *fakeWallet) {
 		raw:     "0200000001deadbeef",
 	}
 
-	return New(&chain.Node{Chain: chain.BTC}, wallet), wallet
+	return New(&fakeChain{Node: &chain.Node{Chain: chain.BTC}}, wallet), wallet
 }
 
 // TestLocalWalletAnswersFromTheWallet: the wallet-backed half of the surface is answered

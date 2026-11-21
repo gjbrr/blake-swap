@@ -85,10 +85,16 @@ func FindSpend(
 		return nil, err
 	}
 
-	for height := start; height <= tip; height++ {
+	// One block of slack: a tip read just as a block lands must not miss that
+	// block's transactions.
+	for height := start; height <= tip+1; height++ {
 		blockHash, err := node.BlockHash(ctx, height)
 
 		if err != nil {
+			if height > tip {
+				break
+			}
+
 			return nil, err
 		}
 
@@ -99,6 +105,7 @@ func FindSpend(
 		}
 
 		for _, tx := range block.Tx {
+
 			if !spendsHTLC(&tx, txid, vout) {
 				continue
 			}
@@ -202,7 +209,11 @@ func verifyRecordedSpend(
 		err error
 	)
 
-	if !known.confirmed() {
+	if known.confirmed() {
+		tx, err = node.RawTx(ctx, settlementTxID, *known.blockHash)
+	}
+
+	if tx == nil {
 		//
 		// A known txid without a block hash is the normal pending condition:
 		// the engine persists the broadcast txid immediately and only records

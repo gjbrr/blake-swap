@@ -47,7 +47,7 @@ func (n *Node) Bind(wallet string) chain.Wallet {
 
 // Height is the wallet chain's verified tip.
 func (n *Node) Height(ctx context.Context) (int64, error) {
-	return n.Wallet.Height(ctx, n.Chain.Name())
+	return n.Chain.Height(ctx)
 }
 
 // ListWallets has no local meaning: there is one wallet and it is not a node wallet.

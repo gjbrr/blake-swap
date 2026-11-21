@@ -43,12 +43,22 @@ type LightChain struct {
 	mu     sync.Mutex
 	blocks map[uint32]*btcblock.Block
 	byHash map[string]*btcblock.Block
-	tips   uint32
 }
 
 var _ Chain = (*LightChain)(nil)
 
 func (l *LightChain) Name() string { return l.ChainName }
+
+// Height is the chain client's tip, not the wallet's last synced position.
+func (l *LightChain) Height(context.Context) (int64, error) {
+	position, err := l.Client.Position()
+
+	if err != nil {
+		return 0, err
+	}
+
+	return int64(position.Tip), nil
+}
 
 func (l *LightChain) block(height uint32) (*btcblock.Block, error) {
 	l.mu.Lock()
@@ -88,23 +98,11 @@ func (l *LightChain) block(height uint32) (*btcblock.Block, error) {
 }
 
 func (l *LightChain) tip() uint32 {
-	l.mu.Lock()
-	tip := l.tips
-	l.mu.Unlock()
-
-	if tip != 0 {
-		return tip
-	}
-
 	position, err := l.Client.Position()
 
 	if err != nil {
 		return 0
 	}
-
-	l.mu.Lock()
-	l.tips = position.Tip
-	l.mu.Unlock()
 
 	return position.Tip
 }
@@ -127,6 +125,17 @@ func (l *LightChain) BlockTxs(_ context.Context, hash string) (*chain.VerboseBlo
 	l.mu.Lock()
 	parsed := l.byHash[hash]
 	l.mu.Unlock()
+
+	if parsed == nil {
+		// The caller names a block by hash; fetch the tip and retry, which is
+		// where a just-announced funding or settlement block lives.
+		if tipHash, err := l.BlockHash(context.Background(), int64(l.tip())); err == nil &&
+			strings.EqualFold(tipHash, hash) {
+			l.mu.Lock()
+			parsed = l.byHash[hash]
+			l.mu.Unlock()
+		}
+	}
 
 	if parsed == nil {
 		return nil, fmt.Errorf("%s: block %s is not cached", l.ChainName, hash)
@@ -201,6 +210,7 @@ func (l *LightChain) DecodeRaw(_ context.Context, hexTx string) (*chain.Tx, erro
 
 func (l *LightChain) RawTx(_ context.Context, txid, blockHash string) (*chain.Tx, error) {
 	if sent, err := l.Wallet.SentTx(l.WalletName, txid); err == nil {
+
 		decoded, err := l.DecodeRaw(context.Background(), sent.Hex)
 
 		if err != nil {
@@ -212,6 +222,33 @@ func (l *LightChain) RawTx(_ context.Context, txid, blockHash string) (*chain.Tx
 				decoded.BlockHash = hash
 				decoded.Confirmations = int64(l.tip()) - int64(sent.Height) + 1
 			}
+		} else if blockHash != "" {
+			decoded.BlockHash = blockHash
+		} else {
+			// The wallet sent it, but the domain has not recorded the height
+			// yet. The caller needs the verified block, which is at the tip.
+			tip := l.tip()
+
+			for height := tip; height > 0 && height+10 > tip && decoded.BlockHash == ""; height-- {
+				parsed, err := l.block(height)
+
+				if err != nil {
+					continue
+				}
+
+				for _, raw := range parsed.Transactions {
+					found, err := l.decode(raw)
+
+					if err != nil || !strings.EqualFold(found.TxID, txid) {
+						continue
+					}
+
+					decoded.BlockHash = printHash(parsed.Hash)
+					decoded.Confirmations = int64(tip) - int64(height) + 1
+
+					break
+				}
+			}
 		}
 
 		return decoded, nil
@@ -220,6 +257,25 @@ func (l *LightChain) RawTx(_ context.Context, txid, blockHash string) (*chain.Tx
 	l.mu.Lock()
 	parsed := l.byHash[blockHash]
 	l.mu.Unlock()
+
+	if parsed == nil && blockHash != "" {
+		// The caller names the block; the cache may not have fetched it yet.
+		// Fetch the tip, where a just-announced settlement lives, and retry.
+		if tipHash, err := l.BlockHash(context.Background(), int64(l.tip())); err == nil &&
+			strings.EqualFold(tipHash, blockHash) {
+			l.mu.Lock()
+			parsed = l.byHash[printHash(parsedHash(blockHash))]
+			l.mu.Unlock()
+		}
+	}
+
+	if parsed == nil {
+		// A counterparty's transaction is in the verified blocks, not in this
+		// wallet's send journal. Scan the recent blocks for it.
+		if found, err := l.findTx(txid); err == nil && found != nil {
+			return found, nil
+		}
+	}
 
 	if parsed == nil {
 		return nil, fmt.Errorf("%s: transaction %s is neither sent nor in a known block", l.ChainName, txid)
@@ -241,6 +297,32 @@ func (l *LightChain) RawTx(_ context.Context, txid, blockHash string) (*chain.Tx
 	}
 
 	return nil, fmt.Errorf("%s: transaction %s is not in block %s", l.ChainName, txid, blockHash)
+}
+
+// findTx finds a transaction in the recent verified blocks.
+func (l *LightChain) findTx(txid string) (*chain.Tx, error) {
+	tip := l.tip()
+
+	for height := tip; height > 0 && height+20 > tip; height-- {
+		parsed, err := l.block(height)
+		if err != nil {
+			continue
+		}
+
+		for _, raw := range parsed.Transactions {
+			decoded, err := l.decode(raw)
+			if err != nil || !strings.EqualFold(decoded.TxID, txid) {
+				continue
+			}
+
+			decoded.BlockHash = printHash(parsed.Hash)
+			decoded.Confirmations = int64(tip) - int64(height) + 1
+
+			return decoded, nil
+		}
+	}
+
+	return nil, nil
 }
 
 func (l *LightChain) blockHeight(parsed *btcblock.Block) uint32 {
@@ -280,6 +362,69 @@ func (l *LightChain) TxOut(_ context.Context, txid string, vout int64) (*chain.T
 		out.ScriptPubKey.Hex = hex.EncodeToString(coin.Script)
 
 		return out, nil
+	}
+
+	// A counterparty's funding output is not in this wallet's coin table until
+	// the contract is watched. Read it from the verified blocks instead.
+	tip := l.tip()
+
+	for height := tip; height > 0 && height+20 > tip; height-- {
+		parsed, err := l.block(height)
+
+		if err != nil {
+			continue
+		}
+
+		for _, raw := range parsed.Transactions {
+			decoded, err := l.decode(raw)
+
+			if err != nil {
+				continue
+			}
+
+			if !strings.EqualFold(decoded.TxID, txid) {
+				continue
+			}
+
+			for _, output := range decoded.Vout {
+				if output.N != vout {
+					continue
+				}
+
+				// gettxout hides an output that a later transaction spends;
+				// the block scan must do the same or the observer sees a
+				// funded HTLC that is already claimed.
+				for scan := height; scan <= tip; scan++ {
+					later, err := l.block(scan)
+
+					if err != nil {
+						continue
+					}
+
+					for _, laterRaw := range later.Transactions {
+						decodedLater, err := l.decode(laterRaw)
+
+						if err != nil || strings.EqualFold(decodedLater.TxID, txid) {
+							continue
+						}
+
+						for _, in := range decodedLater.Vin {
+							if strings.EqualFold(in.TxID, txid) && in.Vout == vout {
+								return nil, nil
+							}
+						}
+					}
+				}
+
+				out := &chain.TxOut{
+					Value:         output.Value,
+					Confirmations: int64(tip) - int64(height) + 1,
+				}
+				out.ScriptPubKey = output.ScriptPubKey
+
+				return out, nil
+			}
+		}
 	}
 
 	return nil, nil
@@ -391,6 +536,18 @@ func (l *LightChain) scriptAddress(script []byte) string {
 	}
 
 	return address
+}
+
+func parsedHash(hash string) [32]byte {
+	var out [32]byte
+	raw, err := hex.DecodeString(hash)
+	if err != nil || len(raw) != len(out) {
+		return out
+	}
+	for i, b := range raw {
+		out[len(out)-1-i] = b
+	}
+	return out
 }
 
 func printHash(id [32]byte) string {

@@ -165,6 +165,37 @@ func twoHeadWatch(
 	}
 }
 
+// twoHeadLightEngine is the T1.5 arrangement: the same engine over the
+// domain-backed LightChain instead of a *chain.Node.
+func twoHeadLightEngine(
+	t *testing.T, rig *rigtest.Rig, dom *domain.Domain,
+	identity twoHeadIdentity, transport *coord.FileTransport, role string,
+) *swap.Engine {
+	t.Helper()
+
+	light := func(name string) *LightChain {
+		return &LightChain{
+			ChainName:  name,
+			HRP:        "bcrt",
+			Client:     regtestChain{t: t, rig: rig, chain: name},
+			Wallet:     dom,
+			WalletName: name,
+		}
+	}
+
+	engine := swap.NewEngine(
+		store.NewMemory(),
+		fund.NewMemStore(),
+		New(light("blake"), NewDirect(dom)),
+		New(light("btc"), NewDirect(dom)),
+	)
+	engine.Identity = identity
+	engine.Transport = transport
+	engine.Role = role
+
+	return engine
+}
+
 // TestTwoHeadLocalWalletExchange is T1.3: two tinywallet-backed heads, one
 // offer, one take, both fundings, both claims and Complete, over the regtest
 // rig and the file transport.

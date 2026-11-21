@@ -305,3 +305,13 @@ recovery needs; the "(solvable)" badge is a node-wallet question that needs a
 local answer in tinywallet before the head can print it. `verify-recovery.py`
 asserts the plan's contents, not the badge, and the swap is then finished from
 the restored browser, which is the stronger proof.
+
+## Running the suites
+
+The browser proofs and the Go suite drive the same two regtest nodes, so they
+must not run at the same time: `go test ./...` includes walks that mine and fund
+the demo seeds, and a browser head that syncs while they run will see
+transactions that belong to neither the swap nor the check. Run
+`scripts/verify-all.sh` on its own, then `go test ./...`. The CLI parity walks
+also take a few minutes each and one of them can time out a node RPC call when
+the node is busy; a retry on an idle rig passed.

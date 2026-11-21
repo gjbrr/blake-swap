@@ -17,6 +17,21 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# The Go on PATH can be paired with a GOROOT that does not exist (a host that
+# installed a toolchain elsewhere). The project's own toolchain wins when it is
+# there, and the environment is corrected for it.
+GO="${GO:-}"
+
+if [ -z "$GO" ]; then
+  if [ -x "$HOME/.local/goroot/bin/go" ]; then
+    GO="$HOME/.local/goroot/bin/go"
+    export GOROOT="$HOME/.local/goroot"
+    export PATH="$GOROOT/bin:$PATH"
+  else
+    GO=go
+  fi
+fi
+
 CHECKS=(heads swap persist durable refund market recovery provenance relay-failure)
 
 usage() {
@@ -63,7 +78,7 @@ for name in "${WANTED[@]}"; do
   if [ "$name" = provenance ]; then
     # The native provenance check: two concurrent chain heads, two real
     # isolated UTXOs, and each chain refusing the other's spend.
-    if NOSTRINO_RIG=1 "${GOROOT:-$HOME/.local/goroot}/bin/go" test ./pkg/localwallet \
+    if NOSTRINO_RIG=1 "$GO" test ./pkg/localwallet \
         -run TestConcurrentHeadsKeepTheUTXOSpacesApart -v -count=1 -timeout 5m; then
       passed+=("$name")
     else

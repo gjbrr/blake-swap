@@ -334,6 +334,14 @@ market, reverse, recovery, provenance, relay-failure.
   flow that calls `watch-htlc`, so the affected checks were run again on the
   final build: swap, market, reverse, refund, recovery and relay-failure all
   passed. heads, persist, durable and provenance do not call `watch-htlc`.
+- The native gate (`make test`, `-p 1`, 45-minute package timeout) passed with
+  the rig up: 25m29s total, `internal/rigsuites` at 23m52s. Bounding the
+  descriptor imports by the swap is what brought it back under the budget.
+- `internal/docsalign` and `internal/packaging` pass: the Makefile defines every
+  target the README names, and every package is named in a document.
+- `make wasmtest` passed in 8m55s over the 28 wasm-testable packages, after
+  aliasing the worker's tinywallet domain import (a test file's package-level
+  `domain` variable collided with it under TinyGo).
 
 The provenance step failed once inside the runner because the host `GOROOT`
 pointed at a directory that does not exist; the runner now prefers the project

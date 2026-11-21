@@ -1,0 +1,90 @@
+# Two-head UI flow: todo spec
+
+Status: in progress. The agent works autonomously through T1–T2 and stops at the
+**two-pane UI assessment point**. T3 is the operator's UI work after seeing the
+two panes.
+
+## Goal
+
+Prove the two-head flow programmatically, with the swap page and two separated
+origins, then hand the operator two panes to assess and simplify.
+
+- UI base: the existing swap page (`pkg/page`), with wallet cards added.
+- Two wallets per page: BTC and XBT.
+- Two separate origins, paned by the operator; four logical wallets.
+- One tinywallet worker per page; one nostrino worker per chain per page; no
+  supervisor layer.
+- Demo seeds: fixed, labelled phrases per head for the simulation.
+- Test first: T1 headless, then T2 browser, then T3 operator polish.
+
+## Todo spec
+
+| ID | status | depends | deliverable | acceptance |
+|---|---|---|---|---|
+| T0 | done | — | topology and decisions in `TWO_HEAD_SIM.md` | decisions locked |
+| T1.1 | in progress | T0 | `localwallet.Node` satisfies the engine's `swap.Node`; missing chain-read delegations added | `var _ swap.Node = (*Node)(nil)` compiles; localwallet tests pass |
+| T1.2 | pending | T1.1 | headless wallet chain adapter: tinywallet `domain` synced from the regtest node, 4 demo-seeded chain wallets | two domains, four wallets, balances visible without a browser |
+| T1.3 | pending | T1.2 | T1 headless two-head test: offer, list, take, fund both legs, claim, complete, restore | test passes with the assertions below |
+| T1.4 | pending | T1.1 | wallet API methods needed by the head worker, if missing (height, coins, address, send, derive, watch, raw tx, sign PSBT) | unit tests; no browser |
+| T1.5 | pending | T1.3, T1.4 | head worker: tinywallet domain + swap engine in one wasm worker; page channel contract | worker smoke test; engine runs against the domain |
+| T2.1 | pending | T1.5 | two origins, head config, demo-seed prefill, wallet cards (BTC/XBT per page) | two pages show two funded wallets each |
+| T2.2 | pending | T2.1 | market view: live offer list, composer, take confirmation, my offers | A publishes; B lists and takes |
+| T2.3 | pending | T2.2 | swap detail: timeline, next action, funding, claim/refund, recovery, errors | the full exchange is clickable/verifiable |
+| T2.4 | pending | T2.3 | browser automation of two pages running the T1 scenario | automated test passes; screenshots saved |
+| T2.5 | pending | T2.4 | two-pane readiness: one-command harness, two URLs, demo instructions | operator can pane both pages; agent stops here |
+| T3 | operator | T2.5 | UI layout/workflow assessment and simplification | operator-driven |
+
+## T1 headless scenario
+
+Two heads, each with 4 logical wallets total across the heads:
+
+- Head A seed: demo phrase A → BTC wallet A, XBT wallet A.
+- Head B seed: demo phrase B → BTC wallet B, XBT wallet B.
+- Both domains sync the regtest nodes; the four wallets are funded from the
+  regtest faucet.
+- Both engines run over `localwallet.Node` (chain reads from the regtest node
+  for T1; the wallet from the tinywallet domain).
+- A publishes: `0.100 BLAKE for 25,000 sats`.
+- B lists it, takes it; both fund, claim and complete.
+- Assertions: offer fields; take; both funding outpoints; both states reach
+  `Complete`; final balances; no secret in the coordination payloads; a second
+  run from restored state.
+
+T1 drives the same worker/page command names the UI uses; it is the backend
+proof for T2. If a light-reader method is missing, T1 may use the regtest node
+RPC for that chain read; T1's goal is the wallet/engine/market flow.
+
+## T2 browser scenario
+
+Same flow, now through the swap page on two origins:
+
+- `:8787` head A, `:8788` head B (separate IndexedDB).
+- Demo seeds prefilled and labelled.
+- Two wallet cards per page; four wallets funded.
+- Market list, take confirmation, swap timeline and next action.
+- A publishes; B sees and takes; both fund; both complete; reload/resume.
+- Functional only: no visual polish before T3.
+
+## Definition of done for the agent
+
+1. T1.1–T1.5 complete; `go test ./...` relevant packages green.
+2. T1.3 headless two-head test passes with the four demo wallets.
+3. T2.1–T2.4 two-page functional flow passes in the browser automation.
+4. T2.5 one command starts the nodes/relay/gateway/two pages and prints the two
+   URLs and the demo steps.
+5. The operator can pane the two pages and see an offer/take/exchange flow.
+6. Then the agent stops; T3 is the operator's.
+
+## Status log
+
+- 2026-11-21: plan and decisions locked; todo spec created.
+- T1.1: starting with the `localwallet.Node`/`swap.Node` assertion and the
+  missing chain-read delegations.
+
+## Risks
+
+- The tinywallet domain's regtest chain adapter for the headless test.
+- The light chain reader for the swap engine once the node RPC is removed.
+- The two-origin worker/page wiring and the demo seed prefill.
+- The browser automation selectors if the page has no stable hooks; test IDs
+  will be added without changing the workflow.

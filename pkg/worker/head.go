@@ -1,9 +1,5 @@
 package worker
 
-import (
-	"git.smesh.lol/tinywallet/pkg/store"
-)
-
 // headPlan is the in-browser head: two tinywallet seeds over two nostrino
 // clients. It is set by `head.configure`; until then the engine uses the RPC
 // proxy, which is the old single-node arrangement.
@@ -19,38 +15,22 @@ type headPlan struct {
 	Peers map[string]string
 }
 
-// headPersistence is the tinywallet store's durable half.
+// resetHead forgets a built head.
 //
-// The two-head demo does not need to survive a reload: the seed is restored
-// from the plan on every start. A browser that wants durability can move this
-// onto the vault's KV later; the store interface is the same either way.
-type headPersistence struct {
-	items map[string][]byte
-}
+// An imported vault is a different vault: its records, seeds and identity replace
+// the ones the head was built from, so the next configure has to build the head
+// again from the new store. Closing the wallet cache first flushes what the old
+// one held.
+func (d *engineDomain) resetHead() {
+	d.headMu.Lock()
+	defer d.headMu.Unlock()
 
-func newHeadPersistence() *headPersistence {
-	return &headPersistence{items: map[string][]byte{}}
-}
-
-func (p *headPersistence) Load() (map[string][]byte, error) {
-	out := make(map[string][]byte, len(p.items))
-
-	for key, value := range p.items {
-		out[key] = value
+	if d.headCloser != nil {
+		_ = d.headCloser.Close()
+		d.headCloser = nil
 	}
 
-	return out, nil
-}
-
-func (p *headPersistence) Write(batch []store.Op) error {
-	for _, op := range batch {
-		if op.Delete {
-			delete(p.items, op.Key)
-			continue
-		}
-
-		p.items[op.Key] = append([]byte(nil), op.Value...)
-	}
-
-	return nil
+	d.head = nil
+	d.headEngine = nil
+	d.headDomain = nil
 }

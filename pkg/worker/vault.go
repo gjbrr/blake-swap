@@ -705,7 +705,15 @@ func dispatchToDomain(
 		strings.HasPrefix(request.Command, "proxy."),
 		strings.HasPrefix(request.Command, "wallets."),
 		strings.HasPrefix(request.Command, "ui."):
-		return vault.handle(ctx, request)
+		result := vault.handle(ctx, request)
+
+		// An imported vault replaces the store the head was built from; the next
+		// configure must build against the imported one, not the old engine.
+		if request.Command == "vault.import" && result.OK && engine != nil {
+			engine.resetHead()
+		}
+
+		return result
 	case strings.HasPrefix(request.Command, "engine."), strings.HasPrefix(request.Command, "head."):
 		return engine.Handle(ctx, request)
 	case strings.HasPrefix(request.Command, "market."):

@@ -17,18 +17,78 @@ import (
 	"git.smesh.lol/nostrino/pkg/relay"
 	"git.smesh.lol/nostrino/pkg/tunnel"
 	"git.smesh.lol/tinywallet/pkg/domain"
-	"git.smesh.lol/tinywallet/pkg/store"
 	"git.smesh.lol/tinywallet/pkg/wallet"
 
 	"github.com/gjbrr/blake-swap/pkg/amount"
 	"github.com/gjbrr/blake-swap/pkg/coord"
 	"github.com/gjbrr/blake-swap/pkg/fund"
 	"github.com/gjbrr/blake-swap/pkg/localwallet"
+	"github.com/gjbrr/blake-swap/pkg/model"
 	"github.com/gjbrr/blake-swap/pkg/nostr"
 	"github.com/gjbrr/blake-swap/pkg/proto"
 	enginestore "github.com/gjbrr/blake-swap/pkg/store"
 	"github.com/gjbrr/blake-swap/pkg/swap"
 )
+
+// headRescanFloors is where a wallet with no state of its own must begin.
+//
+// A restored vault arrives with swap records and no wallet history: the seed was
+// in the backup, the coins it derived were not. The record's scan start is the
+// height the swap was created at, which is at or below its funding, so a scan
+// from there finds the HTLC the record names. Nothing to restore means the
+// wallet is new and the tip is the honest birthday.
+func headRescanFloors(ctx context.Context, records interface {
+	List(context.Context) ([]string, error)
+	Load(context.Context, string) (*model.Swap, error)
+}) (map[string]uint32, error) {
+	ids, err := records.List(ctx)
+
+	if err != nil {
+		return nil, fmt.Errorf("head rescan floor: %w", err)
+	}
+
+	floors := map[string]uint32{}
+
+	for _, id := range ids {
+		swap, err := records.Load(ctx, id)
+
+		if err != nil {
+			// A record that cannot be read is not a reason to refuse a head: the
+			// rest of the history is still where it is, and the operator sees the
+			// failure when they open that swap.
+			continue
+		}
+
+		for name, start := range map[string]*int64{
+			"btc": swap.BTCScanStartHeight, "blake": swap.BlakeScanStartHeight,
+		} {
+			if start == nil || *start <= 0 {
+				continue
+			}
+
+			height := uint32(*start)
+
+			// The filter for the start height itself can contain the funding
+			// transaction, so start one block below it.
+			if height > 0 {
+				height--
+			}
+
+			if current, ok := floors[name]; !ok || height < current {
+				floors[name] = height
+			}
+		}
+	}
+
+	return floors, nil
+}
+
+// headPassphrase seals the head's two wallets in its own store.
+//
+// It is not the vault's passphrase and not a secret the person is asked for: the
+// seed that matters is already sealed in the vault, and this only keeps the
+// derived wallet documents from being readable as plaintext in a profile dump.
+const headPassphrase = "demo"
 
 // buildHead assembles the browser head: two tinywallet seeds over two
 // nostrino clients, each behind the domain.Chain adapter, and the same swap
@@ -38,22 +98,46 @@ import (
 // wallet names. Each origin has its own seed and its own nostrino store, so the
 // two heads are independent.
 func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
+	d.headMu.Lock()
+	defer d.headMu.Unlock()
+
 	plan := d.head
 
 	if plan == nil {
 		return nil, fmt.Errorf("no head configured")
 	}
 
-	cache, err := store.OpenManual(newHeadPersistence())
+	if d.vault == nil || d.vault.store == nil {
+		return nil, fmt.Errorf("the vault is locked")
+	}
+
+	// A rebuilt head must not leave the previous wallet cache flushing to the
+	// same database behind it.
+	if d.headCloser != nil {
+		_ = d.headCloser.Close()
+		d.headCloser = nil
+	}
+
+	cache, err := openHeadWalletStore(plan)
 
 	if err != nil {
-		return nil, fmt.Errorf("head store: %w", err)
+		return nil, err
 	}
+
+	d.headCloser = cache
 
 	dom, err := domain.New(cache)
 
 	if err != nil {
 		return nil, fmt.Errorf("head domain: %w", err)
+	}
+
+	// A restored vault has swap records but this browser has no wallet state yet.
+	// Its first scan must start where the swaps started, not at today's tip.
+	floors, err := headRescanFloors(ctx, d.vault.store)
+
+	if err != nil {
+		return nil, err
 	}
 
 	nodes := map[string]swap.Node{}
@@ -117,13 +201,25 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 			return nil, fmt.Errorf("head %s add: %w", name, err)
 		}
 
-		if _, err := dom.Restore(name, phrase, "demo"); err != nil {
-			return nil, fmt.Errorf("head %s restore: %w", name, err)
+		// The wallet's own state is durable, so a reload finds the wallet it
+		// made before: same seed, same coins, same scan position. Only a first
+		// build derives it and gives it a birthday at the tip.
+		born := false
+
+		if _, err := dom.Restore(name, phrase, headPassphrase); err != nil {
+			if !errors.Is(err, domain.ErrHasWallet) {
+				return nil, fmt.Errorf("head %s restore: %w", name, err)
+			}
+
+			if err := dom.Unlock(name, headPassphrase); err != nil {
+				return nil, fmt.Errorf("head %s unlock: %w", name, err)
+			}
+
+			println("head " + name + ": wallet found in the durable store")
+		} else {
+			born = true
 		}
 
-		// The head's wallet store starts empty on every build, so the wallet is
-		// born at the tip: verify the headers and filter headers first, then
-		// start the filter scan there rather than at the chain's genesis.
 		println("head " + name + ": preparing headers")
 
 		position, err := adapter.Prepare()
@@ -134,8 +230,23 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 
 		println(fmt.Sprintf("head %s: prepared at %d", name, position.Tip))
 
-		if err := dom.SetFilterFrom(name, position.Tip); err != nil {
-			return nil, fmt.Errorf("head %s birthday: %w", name, err)
+		if born {
+			// A first build has no history of its own, so it starts the filter
+			// scan at the tip rather than at the chain's genesis. The exception is
+			// a restored vault: its records name where their swaps began, and a
+			// scan from today's tip would never see the funding those records
+			// describe.
+			birthday := position.Tip
+
+			if floor, ok := floors[name]; ok && floor < birthday {
+				birthday = floor
+
+				println(fmt.Sprintf("head %s: rescanning from %d for the restored records", name, floor))
+			}
+
+			if err := dom.SetFilterFrom(name, birthday); err != nil {
+				return nil, fmt.Errorf("head %s birthday: %w", name, err)
+			}
 		}
 
 		println("head " + name + ": syncing filters")
@@ -172,9 +283,29 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 		return nil, err
 	}
 
+	// The swap records are the vault's encrypted store, not a side database:
+	// they carry the secret, so they must be sealed with the vault passphrase and
+	// they must be inside the thing a backup exports. Losing them on a reload
+	// would lose the swap, which is exactly what the vault exists to prevent.
+	//
+	// The funding intents are the crash marker written before a broadcast. They
+	// are separate because they are not protocol records and a lost one costs a
+	// re-observation, not a swap.
+	intents, err := openIndexedKV("blake-swap-funding")
+
+	if err != nil {
+		return nil, err
+	}
+
+	funding, err := fund.OpenDurableStore(intents)
+
+	if err != nil {
+		return nil, err
+	}
+
 	engine := swap.NewEngine(
-		enginestore.NewMemory(),
-		fund.NewMemStore(),
+		d.vault.store,
+		funding,
 		nodes["blake"],
 		nodes["btc"],
 	)
@@ -219,28 +350,39 @@ func (d *engineDomain) headService() {
 	defer ticker.Stop()
 
 	for range ticker.C {
-		dom := d.headDomain
+		d.syncHeadServiceOnce()
+	}
+}
 
-		if dom == nil {
-			continue
-		}
+// syncHeadServiceOnce is one background pass over both chains.
+//
+// It holds headMu for the whole pass, so a vault import or a new plan waits for
+// it instead of closing the wallet store it is writing to.
+func (d *engineDomain) syncHeadServiceOnce() {
+	d.headMu.Lock()
+	defer d.headMu.Unlock()
 
-		for _, name := range []string{"btc", "blake"} {
-			report, err := dom.Sync(name, 0)
+	dom := d.headDomain
 
-			if err != nil {
-				if errors.Is(err, domain.ErrSyncInProgress) {
-					continue
-				}
+	if dom == nil {
+		return
+	}
 
-				println("head service " + name + ": " + err.Error())
+	for _, name := range []string{"btc", "blake"} {
+		report, err := dom.Sync(name, 0)
 
+		if err != nil {
+			if errors.Is(err, domain.ErrSyncInProgress) {
 				continue
 			}
 
-			if len(report.New) > 0 {
-				logHeadSync(name, report)
-			}
+			println("head service " + name + ": " + err.Error())
+
+			continue
+		}
+
+		if len(report.New) > 0 {
+			logHeadSync(name, report)
 		}
 	}
 }

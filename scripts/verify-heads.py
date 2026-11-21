@@ -39,7 +39,9 @@ spec = importlib.util.spec_from_file_location(
 vb = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(vb)
 
-RELAY = "ws://127.0.0.1:7777"
+# Both rendezvous relays. The chain-data URIs already name both; the market and
+# coordination traffic must too, or losing one relay loses every message.
+RELAY = "ws://127.0.0.1:7777 ws://127.0.0.1:7778"
 
 # The demo seeds are fixed, so their first receive addresses are too. A head
 # that shows a different address is a head that derived a different seed.

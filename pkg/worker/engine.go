@@ -3,8 +3,10 @@ package worker
 import (
 	"context"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
+	"sync"
 
 	twdomain "git.smesh.lol/tinywallet/pkg/domain"
 	"git.smesh.lol/tinywallet/pkg/mnemonic"
@@ -70,11 +72,18 @@ const (
 // engine would have decided differently.
 type engineDomain struct {
 	head *headPlan
-	// headEngine is the built head. Unlike the RPC path, the head owns an
-	// in-memory wallet store, so rebuilding it per command would forget the
-	// coins it just found. configureHead clears both on a new plan.
+	// headEngine is the built head. Its wallet store is durable now, but
+	// rebuilding it per command would still reopen the chain clients and the
+	// gateway tunnel, so configureHead clears both only on a new plan.
 	headEngine *swap.Engine
 	headDomain *twdomain.Domain
+	// headCloser flushes and stops the head wallet's background flusher when a
+	// new plan replaces it.
+	headCloser io.Closer
+	// headMu guards the built head against the service goroutine: a rebuild or
+	// a vault import must not close a wallet cache while a background sync is
+	// still writing to it.
+	headMu sync.Mutex
 	// headLoop is whether the background chain service has been started.
 	headLoop bool
 	vault    *vaultDomain

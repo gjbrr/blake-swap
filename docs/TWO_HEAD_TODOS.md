@@ -235,8 +235,73 @@ to change for them.
   every 30 seconds for the life of the worker, so the tunnel stays alive and the
   next read sees the other head's blocks. The page re-reads the wallet cards and
   the selected swap every 20 seconds (`?autorefresh=0` turns it off).
-- Still in memory, deliberately not solved here: the head's wallet coin table
-  (`headPersistence`) and the swap engine's records (`enginestore.NewMemory()`).
-  A reload restores the seed and the head, but the coin table starts at the new
-  tip and the swap list is empty. Chain stores (headers and filters) are already
-  IndexedDB and survive.
+- The head's wallet state — the derived addresses, the scan position and the
+  coin table — lives in its own IndexedDB database, named after the seed pair.
+  A reload finds it instead of deriving a wallet whose birthday is the new tip.
+  `scripts/verify-durable.py` funds both wallets, reloads the page, and checks
+  that the same balances come back: a lost wallet store would make the funding
+  invisible, because the birthday would move to the current tip.
+- The head's swap records are the *vault's* encrypted store, not a side
+  database. They carry the secret, so they are sealed with the vault passphrase
+  and they are inside the document `Export vault` writes. `ui.selected` and the
+  market documents were already there; the records were not.
+- A restored vault arrives with swap records and no wallet history. When the
+  wallet store is empty but records exist, the head starts its filter scan at
+  the earliest `blake_scan_start_height` / `btc_scan_start_height` in those
+  records instead of at the tip, so the funding the records name is found.
+- The funding intents (`fund.OpenDurableStore`) are in a separate IndexedDB
+  database. They are the crash marker written before a broadcast; they are not
+  protocol records, and losing one costs a re-observation rather than a swap.
+- Importing a backup resets the built head (`engineDomain.resetHead`): the
+  engine, the domain and the plan belonged to the vault that was replaced, so
+  the next `Connect head` builds against the imported store. Without that, an
+  import would keep answering from the old vault's records through the old
+  engine.
+- Still not in the vault backup: the wallet's coin table and the chain stores.
+  They are large, they are derived from the seed and the chain, and the rescan
+  above is what rebuilds them. A backup is the seeds, the identity, the market
+  documents and the swap records.
+
+## Browser proofs added after T2
+
+Each of these is a page-driven check on the same two origins; the only outside
+acts are mining, funding the demo addresses, and (in the relay check) killing a
+process on purpose.
+
+| Script | What it proves |
+|---|---|
+| `scripts/verify-heads.py` | two origins, two derived wallets each, funding seen through the gateway |
+| `scripts/verify-swap.py` | the whole direct-handshake swap, every step a page button |
+| `scripts/verify-persist.py` | the seeds come back from the sealed vault after a reload |
+| `scripts/verify-durable.py` | the wallet's coin table and scan position survive a reload (a lost store would make the funded balance vanish) |
+| `scripts/verify-refund.py` | both timelock branches: Bob refunds BTC, publishes it, Alice reads it and only then refunds BLAKE |
+| `scripts/verify-market.py` | make/take through the market: publish, take, accept the take, import the match, then the same swap to COMPLETE |
+| `scripts/verify-recovery.py` | a funded swap restored from a vault backup in a fresh browser, the recovery plan naming both HTLCs, swap finished against the unchanged counterparty |
+| `scripts/verify-relay-failure.py` | one rendezvous relay killed mid-swap, the swap finished over the other, relay restarted |
+
+`scripts/verify-all.sh` runs them in order (plus the native provenance check),
+checks that both relays are listening, and prints a pass/fail summary. Both
+rendezvous relays are configured for the market and coordination traffic as
+well as the chain URIs, which is what makes the relay-failure check meaningful.
+
+The native provenance check is `TestConcurrentHeadsKeepTheUTXOSpacesApart`
+(`NOSTRINO_RIG=1`, `pkg/localwallet/provenance_test.go`): two concurrent tips,
+one real UTXO on each chain, the same witness script on both, and each chain
+refuses the other's spend as missing inputs.
+
+Nostrino gained the reconnect the relay check needs: a read or write failure on
+the peer stream clears the peer, and the next request redials through the
+tunnel's relay list instead of reporting "already connected" to a dead socket
+(`pkg/neutrino/client.go`, `pkg/neutrino/reconnect_test.go`).
+
+### What the head's recovery plan cannot say
+
+`recovery-plan` marks each leg `(solvable)` when a loaded node wallet can spend
+the HTLC address. In the head there are no node wallet names: the wallet is the
+domain, so `fund.CheckSolvability` gets a refusal from `listwallets` and leaves
+solvability unstated. The plan still names the swap, the state, the role, both
+addresses, the funding outpoints and the timeout heights, which is what a
+recovery needs; the "(solvable)" badge is a node-wallet question that needs a
+local answer in tinywallet before the head can print it. `verify-recovery.py`
+asserts the plan's contents, not the badge, and the swap is then finished from
+the restored browser, which is the stronger proof.

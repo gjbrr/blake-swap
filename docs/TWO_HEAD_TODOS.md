@@ -321,19 +321,18 @@ transactions that belong to neither the swap nor the check. Run
 also take a few minutes each and one of them can time out a node RPC call when
 the node is busy; a retry on an idle rig passed.
 
-## Last full run
+## Last verification runs
 
-`scripts/verify-all.sh` on 2026-11-21, with both relays up:
+`scripts/verify-all.sh` covers ten checks: heads, swap, persist, durable, refund,
+market, reverse, recovery, provenance, relay-failure.
 
-    PASS  heads
-    PASS  swap
-    PASS  persist
-    PASS  durable
-    PASS  refund
-    PASS  market
-    PASS  recovery
-    PASS  provenance
-    PASS  relay-failure
+- 2026-11-21, the nine checks the suite had then: **all passed** (heads, swap,
+  persist, durable, refund, market, recovery, provenance, relay-failure).
+- `reverse` was added afterwards and passed on its own (twice).
+- The scan-rewind change (`Domain.Rewind`, `ImportWhen.Height`) touches every
+  flow that calls `watch-htlc`, so the affected checks were run again on the
+  final build: swap, market, reverse, refund, recovery and relay-failure all
+  passed. heads, persist, durable and provenance do not call `watch-htlc`.
 
 The provenance step failed once inside the runner because the host `GOROOT`
 pointed at a directory that does not exist; the runner now prefers the project

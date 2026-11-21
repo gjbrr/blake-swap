@@ -401,9 +401,14 @@ func (d *engineDomain) headSync(ctx context.Context, request proto.Request) prot
 		var report domain.Report
 
 		// The background service may already hold the one sync slot for this
-		// chain. An explicit refresh waits for it instead of reporting a
-		// failure the operator cannot act on.
-		for attempt := 0; ; attempt++ {
+		// chain. An explicit refresh waits for it instead of reporting a failure
+		// the operator cannot act on. One transport failure is retried: a relay
+		// tunnel can time out a single request and answer the next one, and a
+		// sync is read-only, so repeating it is safe.
+		waited := 0
+		retried := false
+
+		for {
 			var err error
 
 			report, err = d.headDomain.Sync(name, 0)
@@ -412,8 +417,22 @@ func (d *engineDomain) headSync(ctx context.Context, request proto.Request) prot
 				break
 			}
 
-			if errors.Is(err, domain.ErrSyncInProgress) && attempt < 60 {
+			if errors.Is(err, domain.ErrSyncInProgress) {
+				waited++
+
+				if waited > 120 {
+					return failed(request.Command, fmt.Errorf("head %s sync: %w", name, err))
+				}
+
 				time.Sleep(time.Second)
+
+				continue
+			}
+
+			if !retried {
+				retried = true
+
+				time.Sleep(2 * time.Second)
 
 				continue
 			}

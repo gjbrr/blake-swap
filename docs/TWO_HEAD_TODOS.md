@@ -22,9 +22,9 @@ origins, then hand the operator two panes to assess and simplify.
 | ID | status | depends | deliverable | acceptance |
 |---|---|---|---|---|
 | T0 | done | — | topology and decisions in `TWO_HEAD_SIM.md` | decisions locked |
-| T1.1 | in progress | T0 | `localwallet.Node` satisfies the engine's `swap.Node`; missing chain-read delegations added | `var _ swap.Node = (*Node)(nil)` compiles; localwallet tests pass |
-| T1.2 | pending | T1.1 | headless wallet chain adapter: tinywallet `domain` synced from the regtest node, 4 demo-seeded chain wallets | two domains, four wallets, balances visible without a browser |
-| T1.3 | pending | T1.2 | T1 headless two-head test: offer, list, take, fund both legs, claim, complete, restore | test passes with the assertions below |
+| T1.1 | done | T0 | `localwallet.Node` satisfies the engine's `swap.Node`; assertion compiles | `var _ swap.Node = (*Node)(nil)` compiles |
+| T1.2 | done | T1.1 | headless wallet chain adapter: tinywallet `domain` synced from the regtest node, 4 demo-seeded chain wallets | `TestHeadlessFourWallets` passes: two domains, four 1,000,000-sat wallets, one 200,000-sat send with change |
+| T1.3 | in progress | T1.2 | T1 headless two-head test: offer, list, take, fund both legs, claim, complete, restore | test passes with the assertions below |
 | T1.4 | pending | T1.1 | wallet API methods needed by the head worker, if missing (height, coins, address, send, derive, watch, raw tx, sign PSBT) | unit tests; no browser |
 | T1.5 | pending | T1.3, T1.4 | head worker: tinywallet domain + swap engine in one wasm worker; page channel contract | worker smoke test; engine runs against the domain |
 | T2.1 | pending | T1.5 | two origins, head config, demo-seed prefill, wallet cards (BTC/XBT per page) | two pages show two funded wallets each |
@@ -78,8 +78,13 @@ Same flow, now through the swap page on two origins:
 ## Status log
 
 - 2026-11-21: plan and decisions locked; todo spec created.
-- T1.1: starting with the `localwallet.Node`/`swap.Node` assertion and the
-  missing chain-read delegations.
+- T1.1: done. `localwallet.Node` already satisfies the engine's `swap.Node`;
+  the assertion and the test are in place.
+- T1.2: done. `TestHeadlessFourWallets` passes against the regtest rig: two
+  tinywallet domains (BTC and XBT each), demo seeds distinct from the node
+  wallets, four 1,000,000-sat wallets, and a 200,000-sat send with change.
+- T1.3: next. The two swap engines over `localwallet.Node`, the offer/take, the
+  two-leg funding and the claim/complete flow.
 
 ## Risks
 

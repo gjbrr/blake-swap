@@ -93,3 +93,14 @@ clean:
 # relays and gateways keep running for the next start.
 two-head:
 	./scripts/two-head-sim
+
+# The CLI demos and the live gateway probe. They are shell scripts that own
+# their own arguments; these targets are the entry points the README documents.
+demo:
+	./scripts/demo-swap
+
+flow:
+	./scripts/cli-flow
+
+nostrino-live:
+	./scripts/nostrino-live-check

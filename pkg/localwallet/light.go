@@ -350,10 +350,31 @@ func (l *LightChain) TxOut(_ context.Context, txid string, vout int64) (*chain.T
 			continue
 		}
 
+		tip := l.tip()
+
+		// The domain does not prune a coin when a later block spends it, so a
+		// coin in the table is not proof that the outpoint is unspent. Ask the
+		// verified blocks the same question gettxout would.
+		from := coin.Height
+
+		if tip > from+20 {
+			from = tip - 20
+		}
+
+		spent, err := l.spentIn(printTxID(coin.TxID), int64(coin.Vout), from, tip)
+
+		if err != nil {
+			return nil, err
+		}
+
+		if spent {
+			return nil, nil
+		}
+
 		confirmations := int64(0)
 
-		if coin.Height > 0 && l.tip() >= coin.Height {
-			confirmations = int64(l.tip()) - int64(coin.Height) + 1
+		if coin.Height > 0 && tip >= coin.Height {
+			confirmations = int64(tip) - int64(coin.Height) + 1
 		}
 
 		amountText, _ := amount.Sats(coin.Value).Coin().String(), error(nil)
@@ -394,26 +415,14 @@ func (l *LightChain) TxOut(_ context.Context, txid string, vout int64) (*chain.T
 				// gettxout hides an output that a later transaction spends;
 				// the block scan must do the same or the observer sees a
 				// funded HTLC that is already claimed.
-				for scan := height; scan <= tip; scan++ {
-					later, err := l.block(scan)
+				spent, err := l.spentIn(txid, vout, height, tip)
 
-					if err != nil {
-						continue
-					}
+				if err != nil {
+					return nil, err
+				}
 
-					for _, laterRaw := range later.Transactions {
-						decodedLater, err := l.decode(laterRaw)
-
-						if err != nil || strings.EqualFold(decodedLater.TxID, txid) {
-							continue
-						}
-
-						for _, in := range decodedLater.Vin {
-							if strings.EqualFold(in.TxID, txid) && in.Vout == vout {
-								return nil, nil
-							}
-						}
-					}
+				if spent {
+					return nil, nil
 				}
 
 				out := &chain.TxOut{
@@ -428,6 +437,39 @@ func (l *LightChain) TxOut(_ context.Context, txid string, vout int64) (*chain.T
 	}
 
 	return nil, nil
+}
+
+// spentIn reports whether a later block spends one outpoint. The funding
+// output's own transaction is skipped: it cannot spend itself, and a txid match
+// on its outputs is not a spend.
+func (l *LightChain) spentIn(txid string, vout int64, from, tip uint32) (bool, error) {
+	if from < 1 {
+		from = 1
+	}
+
+	for scan := from; scan <= tip; scan++ {
+		later, err := l.block(scan)
+
+		if err != nil {
+			continue
+		}
+
+		for _, laterRaw := range later.Transactions {
+			decodedLater, err := l.decode(laterRaw)
+
+			if err != nil || strings.EqualFold(decodedLater.TxID, txid) {
+				continue
+			}
+
+			for _, in := range decodedLater.Vin {
+				if strings.EqualFold(in.TxID, txid) && in.Vout == vout {
+					return true, nil
+				}
+			}
+		}
+	}
+
+	return false, nil
 }
 
 func (l *LightChain) EstimateSmartFee(context.Context, int64) (*chain.FeeEstimate, error) {

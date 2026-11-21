@@ -182,8 +182,10 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 	engine.Role = enginestore.Alice
 	engine.BlakeWallet = "blake"
 	engine.BTCWallet = "btc"
-	engine.BlakeWatchWallet = ""
-	engine.BTCWatchWallet = ""
+	// The head has no separate watch-only wallet: the domain's own wallet holds
+	// the watch set, and WatchHTLC imports the counterparty contract into it.
+	engine.BlakeWatchWallet = "blake"
+	engine.BTCWatchWallet = "btc"
 	engine.Transport = &coord.NostrTransport{
 		Client:   &nostr.Client{Dialer: d.dialer, Relays: relays, Cache: nostr.NewMemoryCache()},
 		Identity: identity,

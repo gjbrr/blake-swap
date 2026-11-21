@@ -37,6 +37,15 @@ func watchWallet(opts Options, ch chain.Chain) string {
 }
 
 // WatchStatus is the outcome of a watch-only import.
+// WatchImporter is a node that can hold an imported descriptor in its own
+// wallet, without a node-side watch-only wallet. The browser's local wallet is
+// one: it signs its own spends and keeps the watch set itself.
+type WatchImporter interface {
+	ImportDescriptor(
+		ctx context.Context, wallet, descriptor string, when chain.ImportWhen,
+	) (*chain.ImportResult, error)
+}
+
 type WatchStatus struct {
 	Chain      chain.Chain
 	Wallet     string
@@ -77,6 +86,28 @@ func ImportWatchOnly(
 		Address:    derived.Address,
 		Descriptor: derived.Descriptor,
 		When:       when,
+	}
+
+	// A local wallet holds the watch set itself; there is no node-side watch-only
+	// wallet to create or type-check.
+	if importer, ok := node.(WatchImporter); ok {
+		result, err := importer.ImportDescriptor(ctx, wallet, derived.Descriptor, when)
+
+		if err != nil {
+			status.Reason = err.Error()
+
+			return status
+		}
+
+		if !result.Success {
+			status.Reason = result.Reason()
+
+			return status
+		}
+
+		status.Imported = true
+
+		return status
 	}
 
 	if err := ensureWatchOnly(ctx, node, wallet); err != nil {

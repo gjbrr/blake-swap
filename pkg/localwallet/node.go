@@ -324,6 +324,15 @@ func (w *boundWallet) ImportDescriptor(
 	return &chain.ImportResult{Success: true}, nil
 }
 
+// ImportDescriptor imports a descriptor into one of this wallet's chains. It is the
+// fund package's WatchImporter capability: the local wallet is its own watch-only
+// wallet, so there is no node wallet to create or check first.
+func (n *Node) ImportDescriptor(
+	ctx context.Context, wallet, descriptor string, when chain.ImportWhen,
+) (*chain.ImportResult, error) {
+	return n.Bind(wallet).ImportDescriptor(ctx, descriptor, when)
+}
+
 // SendToAddress pays from the wallet's own coins.
 func (w *boundWallet) SendToAddress(ctx context.Context, address string, sats amount.Sats, feeRate *decimal.Dec) (string, error) {
 	// The local wallet takes an explicit fee: a one-input, two-output P2WPKH spend is about

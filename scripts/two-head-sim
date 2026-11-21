@@ -18,6 +18,21 @@ cd "$ROOT"
 ALICE="127.0.0.1:8787"
 BOB="127.0.0.1:8788"
 RIG="$ROOT/rig"
+BUILD=1
+
+for arg in "$@"; do
+  case "$arg" in
+    --no-build) BUILD=0 ;;
+    -h|--help) sed -n '3,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "two-head-sim: unknown argument $arg" >&2; exit 2 ;;
+  esac
+done
+
+# A host can export a GOROOT that does not exist; the project toolchain wins.
+if [ -x "$HOME/.local/goroot/bin/go" ] && { [ -z "${GOROOT:-}" ] || [ ! -d "${GOROOT:-}" ]; }; then
+  export GOROOT="$HOME/.local/goroot"
+  export PATH="$GOROOT/bin:$PATH"
+fi
 
 ALICE_PHRASE="zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong"
 BOB_PHRASE="letter advice cage absurd amount doctor acoustic avoid letter advice cage above"
@@ -32,10 +47,29 @@ cleanup() {
 
 trap cleanup EXIT INT TERM
 
-# The gateways are idempotent: a second run reuses the two already listening and
-# prints the same two URIs.
-if [ ! -f "$RIG/nostrino.env" ]; then
-  ./scripts/nostrino-two-head
+# The regtest nodes are the one thing this cannot start implicitly: the gateway
+# needs both nodes' P2P ports, and a gateway without them is a chain that never
+# answers.
+if ! ./scripts/test-nodes status >/dev/null 2>&1; then
+  echo "two-head-sim: starting the regtest nodes"
+  ./scripts/test-nodes start
+fi
+
+# The relays and gateways are idempotent: a second run reuses what is listening
+# and starts only what is missing, so a relay killed by the failure test comes
+# back here.
+mkdir -p "$RIG"
+
+if ! ./scripts/nostrino-two-head > "$RIG/nostrino-start.log" 2>&1; then
+  cat "$RIG/nostrino-start.log" >&2
+  echo "two-head-sim: the chain-data rig did not start" >&2
+  exit 1
+fi
+
+# One build for both origins: they serve the same artifacts, and two builds in
+# parallel would race on them.
+if [ "$BUILD" = 1 ]; then
+  make wasm server
 fi
 
 # The head configuration is the two seeds and the two gateway URIs. It is a

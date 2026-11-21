@@ -28,10 +28,10 @@ origins, then hand the operator two panes to assess and simplify.
 | T1.4 | done | T1.1 | wallet API methods needed by the head worker, if missing (height, coins, address, send, derive, watch, raw tx, sign PSBT) | no method was missing: `LightChain` + `Direct` already cover them; the head adds only the chain view |
 | T1.5 | done | T1.3, T1.4 | head worker: tinywallet domain + swap engine in one wasm worker; page channel contract | worker smoke test; engine runs against the domain |
 | T2.1 | done | T1.5 | two origins, head config, demo-seed prefill, wallet cards (BTC/XBT per page) | `scripts/verify-heads.py` passes: both origins show the two derived addresses and the funding delta after a refresh |
-| T2.2 | done | T2.1 | market view: live offer list, composer, take confirmation, my offers | a CLI taker and a browser maker complete the handshake; the accept form is exercised by the two-browser swap |
-| T2.3 | done | T2.2 | swap detail: timeline, next action, funding, claim/refund, recovery, errors | the full exchange is clicked through on both pages; timeline reaches COMPLETE / BLAKE_CLAIMED |
+| T2.2 | done | T2.1 | market view: live offer list, composer, take confirmation, my offers | `scripts/verify-market.py` completes the forward make/take/accept/import handshake between the two browsers, and `scripts/verify-reverse.py` the `btc-for-blake` direction |
+| T2.3 | done | T2.2 | swap detail: timeline, next action, funding, claim/refund, recovery, errors | `scripts/verify-swap.py`, `verify-refund.py` and `verify-recovery.py` click the exchange through on both pages: COMPLETE / BLAKE_CLAIMED, both refund states, and a swap finished from a restored vault |
 | T2.4 | done | T2.3 | browser automation of two pages running the T1 scenario | `scripts/verify-swap.py` passes: create, publish, accept, both fundings, both claims, complete; screenshots saved |
-| T2.5 | in progress | T2.4 | two-pane readiness: one-command harness, two URLs, demo instructions | both origins are up and the flow runs; the agent stops for the operator's UI/UX pass |
+| T2.5 | done | T2.4 | two-pane readiness: one-command harness, two URLs, demo instructions | `make two-head` starts the nodes, relays, gateways and both origins; `docs/TWO_HEAD_DEMO.md` has the URLs and the walk-through; `scripts/verify-all.sh` proves the flow; the operator's UI/UX pass is T3 |
 | T3 | operator | T2.5 | UI layout/workflow assessment and simplification | operator-driven |
 
 ## T1 headless scenario
@@ -118,8 +118,8 @@ Verified on the rig:
 
 - `make wasm` rebuilt `web/page.wasm` and `web/worker.wasm`.
 - `scripts/two-head-sim` started Alice on `:8787` and Bob on `:8788`.
-- Each origin served its own injected label: `__BLAKE_SWAP_HEAD__ = "alice"`
-  and `"bob"`.
+- Each origin served its own `/head-config.js` (a same-origin script, because
+  the CSP forbids an inline one), with that origin's name and seeds.
 - Both served the head chip, the market view and the new wallet-cards section.
 - `page.js`, `page.wasm` and `worker.wasm` returned 200.
 - The node proxy answered: `getblockcount` on `/rpc/btc` returned 26701.
@@ -276,6 +276,7 @@ process on purpose.
 | `scripts/verify-durable.py` | the wallet's coin table and scan position survive a reload (a lost store would make the funded balance vanish) |
 | `scripts/verify-refund.py` | both timelock branches: Bob refunds BTC, publishes it, Alice reads it and only then refunds BLAKE |
 | `scripts/verify-market.py` | make/take through the market: publish, take, accept the take, import the match, then the same swap to COMPLETE |
+| `scripts/verify-reverse.py` | the btc-for-blake direction between two browsers: the maker reserves, the taker creates the secret, both import their side, and the swap completes |
 | `scripts/verify-recovery.py` | a funded swap restored from a vault backup in a fresh browser, the recovery plan naming both HTLCs, swap finished against the unchanged counterparty |
 | `scripts/verify-relay-failure.py` | one rendezvous relay killed mid-swap, the swap finished over the other, relay restarted |
 
@@ -294,17 +295,21 @@ the peer stream clears the peer, and the next request redials through the
 tunnel's relay list instead of reporting "already connected" to a dead socket
 (`pkg/neutrino/client.go`, `pkg/neutrino/reconnect_test.go`).
 
-### What the head's recovery plan cannot say
+### How the head's recovery plan answers solvability
 
-`recovery-plan` marks each leg `(solvable)` when a loaded node wallet can spend
-the HTLC address. In the head there are no node wallet names: the wallet is the
-domain, so `fund.CheckSolvability` gets a refusal from `listwallets` and leaves
-solvability unstated. The plan still names the swap, the state, the role, both
-addresses, the funding outpoints and the timeout heights, which is what a
-recovery needs; the "(solvable)" badge is a node-wallet question that needs a
-local answer in tinywallet before the head can print it. `verify-recovery.py`
-asserts the plan's contents, not the badge, and the swap is then finished from
-the restored browser, which is the stronger proof.
+`recovery-plan` marks each leg `(solvable)` when a loaded wallet can spend the HTLC. A
+node wallet answers that by name; the head's wallet is the domain, so the plan proves it
+instead: it builds and signs the refund spend for the branch this participant owns (Alice
+on BLAKE, Bob on BTC), drops the plan without broadcasting, and reports what the signature
+proved. If the wallet cannot produce the spend, the reason is printed after
+`(not solvable)`.
+
+That proof needs the HTLC to be visible to the wallet, and an import can arrive after the
+block that pays it was already scanned. `Domain.Rewind` (tinywallet) drops the scan markers
+at and above the swap's scan start when a descriptor is imported, so the next sync reads
+that block again and finds the output. `scripts/verify-recovery.py` exercises the whole
+chain: a funded swap from a vault backup in a fresh browser shows `(solvable)` and then
+completes.
 
 ## Running the suites
 

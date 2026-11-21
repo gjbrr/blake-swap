@@ -471,7 +471,19 @@ async def drive(ports: dict[str, int], budget: float, work: Path, alice2_port: i
 
                 return 1
 
-            print("PASS: the recovery plan describes both HTLCs\n" + plan)
+            # Alice's own refund branch on BLAKE. A head wallet has no node wallet
+            # names, so the plan proves this by building and signing the refund and
+            # dropping it; "(solvable)" is that proof, not a descriptor guess.
+            if "(solvable)" not in plan:
+                print(
+                    "FAIL: the recovery plan did not prove the refund branch\n"
+                    f"{plan}",
+                    file=sys.stderr,
+                )
+
+                return 1
+
+            print("PASS: the recovery plan describes both HTLCs and proves the refund\n" + plan)
 
             # Finish the same swap from the replacement browser.
             if not await vs.action(alice2_ui, "claim-btc"):

@@ -158,41 +158,38 @@ The browser check drives the page the way a person does and asserts document mar
 than scraping text. Its market step and its coordination steps use the browser's own
 `WebSocket`: no CLI-side socket, no proxy, no node.
 
-### The browser can settle a whole swap, in either role
+### The single-origin check, and where the settlement proofs live
 
-`scripts/verify-browser.py` now drives the product rather than the cockpit. It starts a
-loopback relay and the app server in front of the live rig, then:
+`scripts/verify-browser.py` starts a loopback relay and the app server in front of the live
+rig. It no longer funds or settles from the browser: the wasm build's node-wallet RPC is
+refused by design (`pkg/chain/nodewallet_js.go`), because the wallet is tinywallet and holds
+the seed. What it checks is everything that does not need a node wallet service:
 
 | Scenario | What it proves |
 |---|---|
-| browser Alice, CLI Bob | create, publish, accept, receive, fund BLAKE, receive Bitcoin funding, claim Bitcoin, receive the BLAKE claim, complete — with the checkpoint asserted after every step and both sides' transaction ids recorded |
-| browser Bob, CLI Alice | the same swap with the roles reversed, in the **same vault and the same wallets**: the wallet is not the role |
-| reload in the middle | the vault locks, unlocking restores the dashboard **and the selected swap** from the sealed store, and the next action is still the right one |
+| hello, boot gate, encrypted self-test | the page and the worker answer, and the sealed round trip works in the browser |
+| vault, identity, relays, proxy, wallet names | the settings the client needs are written and read back |
+| market read and publish | an offer goes out through the relay and the page offers to take it |
+| coordination a–f | signed message out, CLI read, reply, browser validation, wrong-key refusal, `nip44_v2` round trip and downgrade refusal |
+| engine heights | both chains are read through the proxy |
+| ignore-match | the browser takes a CLI offer, ignores the match, and the tombstone survives a reload |
+| vault export and restore | the whole sealed store is exported, a wrong passphrase changes nothing, the real file is restored through a file input, and the records, identity and tombstone come back |
+| activity log | a page command appears with its verdict, travels in the backup as one sealed value, survives a reload, and Clear empties it |
 | refusals | an action the engine refuses is shown in its own words; an unknown swap is refused; a dead relay is an error rather than an empty market; a triple click sends one command |
-| market handshake | the browser publishes an offer, a CLI taker takes it, the browser lists the take and accepts it (creating the swap and publishing the match), and the CLI taker imports that match into its own record |
-| reverse market handshake | the browser advertises a `btc-for-blake` offer, a CLI taker takes it, the browser **reserves the swap id and publishes the match** (the take row shows the direction and its button says so), the CLI taker imports the reverse match — creating the secret — and publishes her protocol offer, the browser imports that offer, and then the swap funds, claims and completes with the browser on the BTC side |
-| reverse market taker | the other side of the same direction, end to end: a CLI maker advertises `btc-for-blake`, the browser takes it, the CLI accepts the take (reserving the swap id and publishing the match), the browser imports that match — the page chooses the reverse import from the direction the match names, and the taker's secret is created on this side — then the taker's offer goes the other way, the CLI maker imports it, and the swap funds, claims and completes with the browser on the BLAKE side |
-| activity log | a page command that changes something (a wallet name) appears in the Activity view with its command and verdict, the export proves the log is one sealed value and not a plaintext command list, the reload keeps it, and **Clear** empties it behind the confirmation and shows the empty state |
-| wallet creation | the four slots are pointed at fresh names, then each wallet is created from its own Settings row with its own confirmation; the rig's own `bitcoin-cli listwallets` and `getwalletinfo` prove the node has all four with the right kind (`private_keys_enabled` false for the watch-only pair), the rows report `loaded` and offer no action, both survive a reload, a signing wallet put in a watch-only slot is reported as the wrong type and refused in the worker's words once it is unloaded |
-| vault export and restore | the browser exports the whole sealed store, the check captures the real download with `Browser.setDownloadBehavior`, parses the file (kind, version, entry count, no plaintext identity or passphrase, a `vault/header` and the ignored-match tombstone among the keys), refuses a restore with the wrong passphrase and proves the records are untouched, then restores with the file's own passphrase through a real `<input type="file">` set by `DOM.setFileInputFiles`, and proves the vault locks, the identity and records come back, and the tombstone still suppresses the match |
-| ignore-match | the browser takes a CLI offer, the CLI maker publishes the match, the browser ignores it: the match disappears from the list, a second client holding the **same identity** still sees it (so nothing was deleted), and the tombstone survives a reload because it is sealed in the vault |
-| reverse match import | `market.accept-reverse-match` in the worker and `accept-reverse-market-match` in the CLI call the same `marketops.ImportReverseMatch`; the CLI's output is unchanged, and the shared state machine refuses a wrong direction, a wrong taker, and a redefinition of an existing swap |
+| no rig | returns **77**, a skip, never a green pass |
 
-The worker's write surface is the engine's, not a second protocol: create, publish, accept,
-receive, fund, verify, claim, refund, extract, complete, sync, resume, recovery plan, watch,
-refresh, dashboard, list, show, reconcile, next, and the ten announce/receive commands, each
-returning the engine's answer plus a structured view. The page renders the view; it never
-parses the CLI's text, and it never formats an amount.
+The settlement scenarios moved to the two-head harness, where the browser owns the wallet:
 
-Two rules are asserted rather than described:
+| Proof | What it covers |
+|---|---|
+| `scripts/verify-swap.py` | browser/browser full swap, both roles, every step a page control |
+| `scripts/verify-market.py` | forward market: publish, take, accept the take, import the match, settle |
+| `scripts/verify-reverse.py` | `btc-for-blake`: the maker reserves the id, the taker creates the secret, both import their side, settle |
+| `scripts/verify-recovery.py` | a funded swap restored from a vault backup in a fresh browser and finished |
+| `scripts/verify-durable.py`, `verify-persist.py` | the wallet's coins and scan position, and the sealed seeds, across a reload |
 
-- **one command at a time.** The document carries `data-busy` and `data-commands-sent`, and
-  the check triple-clicks a control and proves one command left the page. That check also
-  found a real bug: a refused command used to queue a refresh, so a failed read of a swap that
-  does not exist queued another read of it, forever.
-- **a refusal is shown, not swallowed.** The action helpers fail a scenario when the inline
-  error is non-empty, so a confirmed dialog that the engine refused cannot be mistaken for
-  success.
+The mixed browser/CLI settlement topology is no longer exercised by a browser check. The CLI
+parity walks still cover CLI↔CLI; the browser settles against another browser.
 
 ### The browser can carry a settlement message
 
@@ -284,13 +281,15 @@ port work:
   unconfirmed transactions, so "the node forgot the mempool" is not reproducible for a
   wallet transaction (§5). A refund submitted exactly at its CLTV height can be final for
   the next block rather than this one, which the suites handle by adopting the recorded
-  transaction rather than by mining differently. And the key-recovery drill proves that a
-  wallet created after the fact **owns and can solve** an HTLC whose key it holds, but not
-  that it can *spend* it: the node will not complete a PSBT signature for an
-  announced-descriptor wallet unless the descriptor is active, and activating it would
-  change the script the drill is about. The refund spend itself is proven end to end by the
-  settlement and pre-Bitcoin refund suites, on wallets that existed when the HTLC was
-  funded.
+  transaction rather than by mining differently. The key-recovery drill on the **node-wallet**
+  path proves that a wallet created after the fact owns and can solve an HTLC whose key it
+  holds, but not that the node will sign for it: the node will not complete a PSBT signature
+  for an announced-descriptor wallet unless the descriptor is active. That is the node
+  wallet's limit, not the protocol's. The browser path now proves the signature as well:
+  `scripts/verify-recovery.py` restores a funded swap in a fresh browser, the recovery plan
+  builds and signs the participant's refund and prints `(solvable)`, and the swap then
+  completes from that wallet. tinywallet's `Domain.Rewind` is what lets an imported
+  descriptor see a funding block that was scanned before the watch existed.
 - **Rig-driven packages must not run concurrently.** The suites in
   `internal/rigsuites` and the CLI's parity walk both drive the one regtest rig: mining
   blocks and funding HTLCs from two packages at once makes each of them describe a
@@ -315,7 +314,8 @@ port work:
 | `make wasm` | pass, both modules |
 | `go test ./internal/fuzz/` (seeds) | pass: model, wire, proto, market, keys, NIP-44 and the vault-backup envelope, including the empty-key and one-byte-key cases |
 | `go test -fuzz=FuzzVaultBackupParse -fuzztime 20s` | 1.26M executions, no panic |
-| `python3 scripts/verify-browser.py` | exit 0, 95 PASS: hello, boot gate, encrypted self-test, vault, identity, relays/proxy/wallets, market read and publish, coordination a–f, settlement transport round trip, engine heights, **browser-Alice full swap, browser-Bob full swap, reload mid-swap, the reverse market handshake with the browser as the maker, the reverse match import as the taker and its full settlement, ignore-match and its reload, the vault export and restore, the four wallets created from Settings, the activity log, four refusal paths, market handshake** |
+| `python3 scripts/verify-browser.py` | exit 0, 39 PASS: hello, boot gate, encrypted self-test, vault, identity, relays/proxy/wallet names, market read and publish, coordination a–f, settlement transport round trip, engine heights, ignore-match and its reload, the vault export and restore, the activity log, four refusal paths. The browser settlement and reverse-market scenarios moved to `scripts/verify-all.sh`, where the head owns the wallet. |
+| `./scripts/verify-all.sh` | exit 0: heads, swap persist, durable, refund, market, reverse, recovery, provenance, relay-failure — the two-head browser proofs plus the native provenance check |
 | `python3 scripts/go_parity.py --check` | `parity manifest: current` |
 | `.venv/bin/python tests/docs_alignment_tests.py` | 11 checks, 0 failures |
 | `.venv/bin/python tests/cli_wiring_tests.py` | 58 subcommands, 0 failures |

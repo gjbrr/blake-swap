@@ -33,6 +33,33 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
+
+def toolchain_env() -> dict[str, str]:
+    """The environment `make` should build with.
+
+    A host can export a GOROOT that does not exist while a working go is on
+    PATH (or the reverse). The project's own toolchain wins when it is
+    installed, because that is the one the wasm builds use.
+    """
+    env = os.environ.copy()
+    project = Path.home() / ".local" / "goroot"
+
+    if (project / "bin" / "go").is_file():
+        env["GOROOT"] = str(project)
+        env["PATH"] = str(project / "bin") + os.pathsep + env.get("PATH", "")
+
+    return env
+
+
+def go_binary() -> str:
+    """The go command to build the peer binaries with."""
+    project = Path.home() / ".local" / "goroot" / "bin" / "go"
+
+    if project.is_file():
+        return str(project)
+
+    return "go"
+
 import asyncio
 
 try:
@@ -210,9 +237,10 @@ def start_relay(work: Path):
 
     if not binary.is_file():
         subprocess.run(
-            ["go", "build", "-o", str(binary), "./cmd/blake-swap-relay"],
+            [go_binary(), "build", "-o", str(binary), "./cmd/blake-swap-relay"],
             cwd=ROOT,
             check=True,
+            env=toolchain_env(),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -240,9 +268,10 @@ def cli_binary() -> Path:
     binary = ROOT / "bin" / "blake-swap-cli"
 
     subprocess.run(
-        ["go", "build", "-o", str(binary), "./cmd/blake-swap-cli"],
+        [go_binary(), "build", "-o", str(binary), "./cmd/blake-swap-cli"],
         cwd=ROOT,
         check=True,
+        env=toolchain_env(),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -328,6 +357,17 @@ WALLET_SLOT_LABELS = {
 }
 
 
+def mine(chain: str, blocks: int = 1) -> None:
+    """Mine blocks, which is how a broadcast transaction becomes a confirmed one.
+
+    The browser does not mine: a client that mined its own chain would be a test rig, not a
+    participant. On regtest somebody has to, and here that is the check.
+    """
+    address = node_cli(chain, "getnewaddress", wallet="alice")
+
+    node_cli(chain, "generatetoaddress", str(blocks), address)
+
+
 def node_cli(chain: str, *args: str, wallet: str = "") -> str:
     """Run one node command against the rig and return its output."""
     rig = rig_config()
@@ -354,6 +394,17 @@ def node_cli(chain: str, *args: str, wallet: str = "") -> str:
     return (completed.stdout or "").strip()
 
 
+def ensure_cli_wallets() -> None:
+    """The signing wallets the CLI maker in the ignore flow publishes with.
+
+    The browser side of that flow is wallet-agnostic: it takes an offer and ignores
+    the match. The native CLI maker needs its node wallets to exist, because it
+    publishes the protocol offer that names its keys.
+    """
+    ensure_wallet("blake", "bob", False)
+    ensure_wallet("btc", "bob", False)
+
+
 def ensure_wallet(chain: str, wallet: str, watch: bool) -> None:
     """Create and load a wallet when the node does not have it."""
     loaded = node_cli(chain, "listwallets")
@@ -365,77 +416,10 @@ def ensure_wallet(chain: str, wallet: str, watch: bool) -> None:
              "", "false", "true")
 
 
-def ensure_funds(chain: str, wallet: str, sats: int) -> float:
-    """Make sure a wallet holds at least `sats` of the chain's coin.
-
-    A regtest rig is not a bank: the coins come from a mining wallet that may have been
-    spent by an earlier run, so this tops the wallet up from whatever holds some and mines a
-    block. It returns the balance it left, so a failure says what it had.
-    """
-    ensure_wallet(chain, wallet, False)
-
-    minimum = Decimal(sats) / Decimal(100_000_000)
-    balance = Decimal(node_cli(chain, "getbalance", wallet=wallet))
-    best = (wallet, balance)
-
-    for source in ("alice", "bob", "rig"):
-        loaded = json.dumps(source) in node_cli(chain, "listwallets")
-
-        if not loaded:
-            continue
-
-        held = Decimal(node_cli(chain, "getbalance", wallet=source))
-
-        if held > best[1]:
-            best = (source, held)
-
-    if best[1] < minimum:
-        # Bitcoin can always be minted; BLAKE cannot, so a chain with no coins anywhere is
-        # a rig that needs restarting rather than a test failure to disguise.
-        if chain == "btc":
-            address = node_cli(chain, "getnewaddress", wallet=wallet)
-
-            node_cli(chain, "generatetoaddress", "101", address)
-            balance = Decimal(node_cli(chain, "getbalance", wallet=wallet))
-
-            if balance >= minimum:
-                return float(balance)
-
-        raise RuntimeError(
-            f"no {chain} funds anywhere on the rig: the best wallet holds {best[1]}"
-        )
-
-    if best[0] != wallet and balance < minimum:
-        address = node_cli(chain, "getnewaddress", wallet=wallet)
-        amount = str(minimum - balance + minimum)
-        node_cli(chain, "sendtoaddress", address, amount, wallet=best[0])
-        node_cli(chain, "generatetoaddress", "1", address)
-
-        balance = Decimal(node_cli(chain, "getbalance", wallet=wallet))
-
-    return float(balance)
 
 
-def mine(chain: str, blocks: int = 1) -> None:
-    """Mine blocks, which is how a broadcast transaction becomes a confirmed one.
-
-    The browser does not mine: a client that mined its own chain would be a test rig, not a
-    participant. On regtest somebody has to, and here that is the check.
-    """
-    address = node_cli(chain, "getnewaddress", wallet="alice")
-
-    node_cli(chain, "generatetoaddress", str(blocks), address)
 
 
-def wallet_public_key(chain: str, wallet: str) -> str:
-    """Read the compressed public key a wallet signs with."""
-    info = json.loads(node_cli(chain, "getwalletinfo", wallet=wallet))
-
-    # Not every node reports a public key; the descriptor route is the one the engine uses.
-    address = node_cli(chain, "getnewaddress", wallet=wallet)
-    validated = json.loads(node_cli(chain, "getaddressinfo", address, wallet=wallet))
-
-    return validated.get("pubkey") or info.get("pubkey") or ""
 
 
 # ---------------------------------------------------------------------------------
@@ -785,7 +769,7 @@ async def configure(ui: Ui, relay_url: str) -> bool:
 
         return False
 
-    print(f"PASS: relays, proxy and wallets configured ({WALLET})")
+    print(f"PASS: relays, proxy and wallet names configured ({WALLET})")
 
     return True
 
@@ -871,513 +855,12 @@ async def market_round_trip(ui: Ui, relay_url: str):
     return str(offer_id)
 
 
-async def market_handshake(ui: Ui, work: Path, relay_url: str, offer_id: str) -> bool:
-    """The full market handshake: a CLI taker, a browser maker, and an imported match.
 
-    This is the flow the Take button exists for. The browser is the maker here: it accepts
-    the taker's take, which creates the swap and publishes the match, and the CLI taker then
-    imports that match into its own record.
-    """
-    taker_key = write_key(work, "taker.nostr-key", "22" * 32)
 
-    # The taker is a settlement participant, so it speaks the relay transport the engine's
-    # accept path uses; the plain peer helper reads coordination messages only.
-    code, output = peer_swap(work, taker_key, relay_url, "take-market-offer", offer_id)
 
-    if not require(code == 0, f"the CLI taker could not take the offer:\n{output}"):
-        return False
 
-    print("PASS: market: a CLI taker took the browser's offer")
 
-    # The browser re-reads the market and asks for the takes of its own offer.
-    if not await ui.act("market-list", confirm=False):
-        return False
 
-    if not await ui.wait_idle(ui.budget):
-        return require(False, "the market read never finished")
-
-    if not await ui.click("market-takes:" + offer_id):
-        return require(False, "the takes control was not found on the offer row")
-
-    takes = await poll(
-        ui.ws,
-        "(() => {"
-        "  const row = document.querySelector('#market-takes-rows tr');"
-        "  if (!row) { return ''; }"
-        "  const button = row.querySelector('button');"
-        f"  const command = button ? button.getAttribute('data-uicmd') : '';"
-        "  return command && command.startsWith('market-accept-take:') ? command : '';"
-        "})()",
-        ui.budget,
-    )
-
-    if not takes:
-        print(f"FAIL: the take was not listed for the offer; panel:\n"
-              f"{await ui.panel('market')}", file=sys.stderr)
-
-        return False
-
-    take_id = str(takes).split(":", 1)[1]
-
-    print(f"PASS: market: the browser listed the take ({take_id[:12]}…)")
-
-    if not await ui.act("market-accept-take:" + take_id):
-        return require(False, "accepting the take was not confirmed")
-
-    if not await ui.wait_idle(ui.budget):
-        return require(False, "accepting the take never finished")
-
-    error = await ui.last_error()
-
-    if not require(error == "", f"accepting the take was refused: {error}"):
-        return False
-
-    match_id = await ui.attr("lastEventId")
-
-    if not require(len(match_id) == 64, f"no match id was reported ({match_id!r})"):
-        return False
-
-    swap_id = await ui.selected_swap()
-
-    if not require(len(swap_id) == 12, f"accepting the take selected no swap ({swap_id!r})"):
-        return False
-
-    print(f"PASS: market: the browser accepted the take as swap {swap_id} (match {match_id[:12]}…)")
-
-    code, output = peer_swap(work, taker_key, relay_url, "accept-market-match", match_id)
-
-    if not require(code == 0, f"the CLI taker could not import the match:\n{output}"):
-        return False
-
-    print("PASS: market: the CLI taker imported the match into its own record")
-
-    return True
-
-
-async def ensure_settlement_wallets() -> None:
-    """The wallets a settleable swap needs, on both sides."""
-    ensure_wallet("blake", WALLET, False)
-    ensure_wallet("blake", WALLET + "-watch", True)
-    ensure_wallet("btc", WALLET, False)
-    ensure_wallet("btc", WALLET + "-watch", True)
-    ensure_wallet("blake", "bob", False)
-    ensure_wallet("blake", "bob-watch", True)
-    ensure_wallet("btc", "bob", False)
-    ensure_wallet("btc", "bob-watch", True)
-
-    ensure_funds("blake", WALLET, 1_000_000)
-    ensure_funds("blake", "bob", 1_000_000)
-    ensure_funds("btc", WALLET, BTC_SATS * 2)
-    ensure_funds("btc", "bob", BTC_SATS * 2)
-
-
-async def reverse_market_handshake(ui: Ui, work: Path, relay_url: str):
-    """The reverse direction: the browser is the market maker, which is protocol Bob.
-
-    It advertises a btc-for-blake offer, a CLI taker takes it, the browser accepts that take
-    — reserving the swap id and publishing the match, and creating no secret — the taker
-    imports the match and publishes her protocol offer, and the browser imports that offer
-    and sends its accept. Then the money moves exactly as the protocol says, with the
-    browser funding BTC and claiming BLAKE.
-    """
-    await ensure_settlement_wallets()
-
-    taker_key = write_key(work, "reverse-taker.nostr-key", "33" * 32)
-
-    await ui.view("market")
-
-    if not await ui.act("market-list", confirm=False):
-        return require(False, "the market list was not requested")
-
-    if not await ui.wait_idle(ui.budget):
-        return require(False, "the market read never finished")
-
-    await ui.set("market-blake", BLAKE_AMOUNT)
-    await ui.set("market-sats", str(BTC_SATS))
-    await ui.set("market-minutes", "30")
-    await ui.set("market-direction", "btc-for-blake")
-
-    if not await ui.act("market-publish"):
-        return require(False, "the reverse offer was not confirmed")
-
-    if not await ui.wait_idle(ui.budget):
-        return require(False, "publishing the reverse offer never finished")
-
-    offer_id = await ui.attr("lastEventId")
-
-    if not require(len(str(offer_id)) == 64, f"the reverse offer printed no id ({offer_id!r})"):
-        return False
-
-    print(f"PASS: reverse: browser Bob advertised a btc-for-blake offer {str(offer_id)[:12]}…")
-
-    # The taker is the CLI, and in this direction it is the one that creates the secret.
-    code, output = peer_swap(work, taker_key, relay_url, "take-market-offer", offer_id)
-
-    if not require(code == 0, f"the CLI taker could not take the reverse offer:\n{output}"):
-        return False
-
-    take_id = field(output, "take id:")
-
-    if not require(len(take_id) == 64, f"the take printed no id:\n{output}"):
-        return False
-
-    print("PASS: reverse: a CLI taker took the browser's offer")
-
-    if not await ui.act("market-list", confirm=False):
-        return require(False, "the market list was not requested")
-
-    if not await ui.wait_idle(ui.budget):
-        return require(False, "the market read never finished")
-
-    if not await ui.click("market-takes:" + str(offer_id)):
-        return require(False, "the takes control was not found on the offer row")
-
-    # The take row must say which direction it is and offer the reverse action: a
-    # btc-for-blake take reserves the swap id instead of creating one.
-    reserved = await poll(
-        ui.ws,
-        "(() => {"
-        "  const row = document.querySelector('#market-takes-rows tr');"
-        "  if (!row) { return ''; }"
-        "  const cells = [...row.querySelectorAll('td')].map((cell) => cell.textContent.trim());"
-        "  const button = row.querySelector('button');"
-        "  const command = button ? button.getAttribute('data-uicmd') : '';"
-        "  if (!command.startsWith('market-accept-take:')) { return ''; }"
-        "  return cells.includes('btc-for-blake') ? command : '';"
-        "})()",
-        ui.budget,
-    )
-
-    if not reserved:
-        print(f"FAIL: the reverse take was not listed with its direction;"
-              f" panel:\n{await ui.panel('market')}", file=sys.stderr)
-
-        return False
-
-    print("PASS: reverse: the browser listed the take with its direction")
-
-    # Whatever was open stays open: reserving an id must not select a record that does not
-    # exist yet.
-    open_before = await ui.selected_swap()
-
-    if not await ui.act("market-accept-take:" + take_id):
-        return require(False, "reserving the swap for the reverse take was not confirmed")
-
-    if not await ui.wait_idle(ui.budget):
-        return require(False, "reserving the swap never finished")
-
-    error = await ui.last_error()
-
-    if not require(error == "", f"accepting the reverse take was refused: {error}"):
-        return False
-
-    match_id = await ui.attr("lastEventId")
-
-    if not require(len(str(match_id)) == 64, f"no match id was reported ({match_id!r})"):
-        return False
-
-    # The refresh after the action ends with a dashboard read, so the command log rather
-    # than the last-command marker is what proves the accept itself ran.
-    command_log = str(await ui.attr("commandLog"))
-
-    if not require("market.accept-take" in command_log,
-                   f"the accept never ran; commands: {command_log}"):
-        return False
-
-    # No swap record exists yet: this side reserved the id, the taker creates the record.
-    # That the reserve step creates nothing is proven where it can be observed directly —
-    # the marketops tests fail if the engine is touched at all on this path — and what the
-    # page must not do is open a record that does not exist.
-    if not require(await ui.selected_swap() == open_before,
-                   f"reserving a swap selected {await ui.selected_swap()!r},"
-                   f" want {open_before!r} unchanged"):
-        return False
-
-    print(f"PASS: reverse: the browser reserved the swap and published match "
-          f"{str(match_id)[:12]}…")
-
-    # The taker imports the match — creating the swap and the secret — and publishes the
-    # protocol offer the maker needs.
-    code, output = peer_swap(work, taker_key, relay_url,
-                             "accept-reverse-market-match", match_id)
-
-    if not require(code == 0, f"the CLI taker could not import the reverse match:\n{output}"):
-        return False
-
-    swap_id = field(output, "swap id:")
-
-    if not require(len(swap_id) == 12, f"the taker printed no swap id:\n{output}"):
-        return False
-
-    code, output = peer_swap(work, taker_key, relay_url, "publish-offer", swap_id)
-
-    if not require(code == 0, f"the CLI taker could not publish her offer:\n{output}"):
-        return False
-
-    print(f"PASS: reverse: the CLI taker imported the match as {swap_id} and published her offer")
-
-    # The browser made that match, so its own step is importing the taker's offer.
-    if not await ui.act("market-matches", confirm=False):
-        return require(False, "the matches were not re-read")
-
-    if not await ui.wait_idle(ui.budget):
-        return require(False, "the matches read never finished")
-
-    offer_action = await poll(
-        ui.ws,
-        "(() => {"
-        "  const row = document.querySelector('#market-matches-rows tr');"
-        "  if (!row) { return ''; }"
-        "  const button = row.querySelector('button');"
-        "  const command = button ? button.getAttribute('data-uicmd') : '';"
-        f"  return command.startsWith('market-accept-reverse-offer:') ? command : '';"
-        "})()",
-        ui.budget,
-    )
-
-    if not offer_action:
-        print(f"FAIL: the reverse offer action was not offered; matches:\n"
-              f"{await ui.panel('market')}", file=sys.stderr)
-
-        return False
-
-    if not await ui.act(str(offer_action)):
-        return require(False, "importing the taker's offer was not confirmed")
-
-    if not await ui.wait_idle(ui.budget):
-        return require(False, "importing the offer never finished")
-
-    error = await ui.last_error()
-
-    if not require(error == "", f"importing the taker's offer was refused: {error}"):
-        return False
-
-    selected = await ui.selected_swap()
-
-    if not require(selected == swap_id,
-                   f"importing the offer selected {selected!r}, want {swap_id}"):
-        return False
-
-    if not await browser_swap_state(ui, "OFFERED"):
-        return False
-
-    print(f"PASS: reverse: the browser imported the taker's offer as {swap_id}")
-
-    return await browser_bob_settlement(ui, taker_key, work, relay_url, swap_id, "Bob")
-
-
-async def reverse_taker_handshake(ui: Ui, work: Path, relay_url: str) -> bool:
-    """The reverse direction from the other side: the browser is the taker.
-
-    A CLI maker advertises `btc-for-blake`, the browser takes it, the CLI accepts that take —
-    reserving the swap id and publishing the match, creating no secret — and the browser
-    imports the match. In this direction the taker is protocol Alice, so importing is where
-    *this* side creates the secret and the swap. No funds move here.
-    """
-    maker_key = write_key(work, "reverse-maker.nostr-key", "66" * 32)
-
-    code, output = peer_swap(work, maker_key, relay_url,
-                             "publish-market-offer", "--blake", "3", "--sats", "30000",
-                             "--minutes", "30", "--direction", "btc-for-blake")
-
-    if not require(code == 0, f"the CLI reverse maker could not advertise:\n{output}"):
-        return False
-
-    offer_id = field(output, "offer id:")
-
-    if not require(len(offer_id) == 64, f"the maker printed no offer id:\n{output}"):
-        return False
-
-    print(f"PASS: reverse taker: a CLI maker advertised {offer_id[:12]}…")
-
-    if not await ui.act("market-list", confirm=False):
-        return require(False, "the market list was not requested")
-
-    if not await ui.wait_idle(ui.budget):
-        return require(False, "the market read never finished")
-
-    taken = await poll(
-        ui.ws,
-        "(() => {"
-        "  const rows = [...document.querySelectorAll('#market-open-rows tr')];"
-        f"  const row = rows.find((r) => r.textContent.includes({offer_id[:12]!r}));"
-        "  if (!row) { return ''; }"
-        "  const button = row.querySelector('button');"
-        "  return button && !button.disabled ? button.getAttribute('data-uicmd') : '';"
-        "})()",
-        ui.budget,
-    )
-
-    if not taken:
-        print(f"FAIL: the reverse offer is not in the book; panel:\n"
-              f"{await ui.panel('market')}", file=sys.stderr)
-
-        return False
-
-    if not await ui.act(str(taken)):
-        return require(False, "taking the reverse offer was not confirmed")
-
-    if not await ui.wait_idle(ui.budget):
-        return require(False, "taking the reverse offer never finished")
-
-    take_id = await ui.attr("lastEventId")
-
-    if not require(len(str(take_id)) == 64, f"the browser printed no take id ({take_id!r})"):
-        return False
-
-    code, output = peer_swap(work, maker_key, relay_url, "accept-market-take", str(take_id))
-
-    if not require(code == 0, f"the CLI maker could not accept the reverse take:\n{output}"):
-        return False
-
-    match_id = field(output, "match id:")
-
-    if not require(len(match_id) == 64, f"the maker printed no match id:\n{output}"):
-        return False
-
-    reserved = field(output, "swap id:")
-
-    if not require(len(reserved) == 12, f"the maker reserved no swap id:\n{output}"):
-        return False
-
-    print(f"PASS: reverse taker: the CLI maker reserved {reserved} and published match "
-          f"{match_id[:12]}…")
-
-    if not await ui.act("market-matches", confirm=False):
-        return require(False, "the matches were not re-read")
-
-    if not await ui.wait_idle(ui.budget):
-        return require(False, "the matches read never finished")
-
-    import_command = await poll(
-        ui.ws,
-        "(() => {"
-        "  const rows = [...document.querySelectorAll('#market-matches-rows tr')];"
-        f"  const row = rows.find((r) => r.textContent.includes({match_id[:12]!r}));"
-        "  if (!row) { return ''; }"
-        "  const button = row.querySelector('button');"
-        "  return button ? button.getAttribute('data-uicmd') : '';"
-        "})()",
-        ui.budget,
-    )
-
-    if not import_command:
-        print(f"FAIL: the reverse match was not listed with an action;\n"
-              f"{await ui.panel('market')}", file=sys.stderr)
-
-        return False
-
-    if not await ui.act(str(import_command)):
-        return require(False, "importing the reverse match was not confirmed")
-
-    if not await ui.wait_idle(ui.budget):
-        return require(False, "importing the reverse match never finished")
-
-    error = await ui.last_error()
-
-    if not require(error == "", f"importing the reverse match was refused: {error}"):
-        return False
-
-    # The page chose the reverse import from the direction the match names; the worker
-    # re-validated it and created the secret on this side.
-    command_log = str(await ui.attr("commandLog"))
-
-    if not require("market.accept-reverse-match" in command_log,
-                   f"the reverse import never ran; commands: {command_log}"):
-        return False
-
-    selected = await ui.selected_swap()
-
-    if not require(selected == reserved,
-                   f"the import selected {selected!r}, want the reserved {reserved}"):
-        return False
-
-    if not await browser_swap_state(ui, "OFFERED"):
-        return False
-
-    print(f"PASS: reverse taker: the browser imported the match as {reserved} and holds the "
-          f"secret")
-
-    # The rest is an ordinary swap from Alice's side: the direction decided who made the
-    # market, and the protocol does the same thing with the money either way.
-    if not await ui.swap_action("publish-offer"):
-        return require(False, "publishing the taker's protocol offer was not confirmed")
-
-    code, output = peer_swap(work, maker_key, relay_url, "accept-reverse-swap-offer", match_id)
-
-    if not require(code == 0, f"the CLI maker could not import the taker's offer:\n{output}"):
-        return False
-
-    print("PASS: reverse taker: the CLI maker imported the taker's offer and sent its accept")
-
-    if not await ui.swap_action("receive-accept"):
-        return False
-
-    if not await ui.swap_action("fund-blake"):
-        return False
-
-    mine("blake")
-
-    if not await ui.swap_action("sync-funding"):
-        return False
-
-    if not await browser_swap_state(ui, "BLAKE_FUNDED"):
-        return False
-
-    print("PASS: reverse taker: browser Alice funded BLAKE")
-
-    if not await ui.swap_action("publish-blake-funded"):
-        return False
-
-    for command in ("receive-blake-funded", "fund-btc", "publish-btc-funded"):
-        code, output = peer_swap(work, maker_key, relay_url, command, reserved)
-
-        if not require(code == 0, f"the CLI Bob could not {command}:\n{output}"):
-            return False
-
-    print("PASS: reverse taker: CLI Bob received the BLAKE funding and funded BTC")
-
-    if not await ui.swap_action("receive-btc-funded"):
-        return False
-
-    if not await browser_swap_state(ui, "BTC_FUNDED"):
-        return False
-
-    if not await ui.swap_action("claim-btc"):
-        return False
-
-    mine("btc")
-
-    if not await ui.swap_action("sync-settlement"):
-        return False
-
-    if not await browser_swap_state(ui, "BTC_CLAIMED"):
-        return False
-
-    print("PASS: reverse taker: browser Alice claimed BTC")
-
-    if not await ui.swap_action("publish-btc-claimed"):
-        return False
-
-    for command in ("receive-btc-claimed", "extract-secret", "claim-blake",
-                    "publish-blake-claimed"):
-        code, output = peer_swap(work, maker_key, relay_url, command, reserved)
-
-        if not require(code == 0, f"the CLI Bob could not {command}:\n{output}"):
-            return False
-
-    if not await ui.swap_action("receive-blake-claimed"):
-        return False
-
-    if not await ui.swap_action("complete"):
-        return False
-
-    if not await browser_swap_state(ui, "COMPLETE"):
-        return False
-
-    print("PASS: reverse taker: the browser completed the swap as Alice")
-
-    return True
 
 
 async def ignore_match_round_trip(ui: Ui, work: Path, relay_url: str) -> bool:
@@ -1617,41 +1100,8 @@ async def set_file_input(ui: Ui, selector: str, path: Path) -> bool:
     return True
 
 
-async def wallet_row(ui: Ui, slot: str) -> dict:
-    """Read one wallet slot row out of the Settings table."""
-    return json.loads(await ui.js(
-        "(() => {"
-        "  const rows = [...document.querySelectorAll('#wallet-slots tr')];"
-        "  for (const row of rows) {"
-        "    const cells = [...row.querySelectorAll('td')].map((c) => c.textContent.trim());"
-        "    if (!cells.length) { continue; }"
-        f"    if (cells[0] !== {WALLET_SLOT_LABELS.get(slot, '')!r}) {{ continue; }}"
-        "    const button = row.querySelector('button');"
-        "    return JSON.stringify({"
-        "      state: cells[4] || '',"
-        "      name: cells[3] || '',"
-        "      command: button ? button.getAttribute('data-uicmd') : ''"
-        "    });"
-        "  }"
-        "  return JSON.stringify({state: 'missing', name: '', command: ''});"
-        "})()"
-    ))
 
 
-async def wait_wallet_row(ui: Ui, slot: str, want: str, budget: float = 0) -> dict:
-    """Wait for one slot row to report a state."""
-    deadline = time.time() + (budget or ui.budget)
-    row = {"state": "", "name": "", "command": ""}
-
-    while time.time() < deadline:
-        row = await wallet_row(ui, slot)
-
-        if row.get("state") == want:
-            return row
-
-        await asyncio.sleep(0.2)
-
-    return row
 
 
 async def activity_log_round_trip(ui: Ui, work: Path, budget: float) -> bool:
@@ -1865,232 +1315,6 @@ async def activity_log_round_trip(ui: Ui, work: Path, budget: float) -> bool:
     return True
 
 
-async def wallet_create_round_trip(ui: Ui, work: Path, relay_url: str) -> bool:
-    """Create the four wallets from Settings and prove the node has them.
-
-    The names are fresh ones, so what is proved is creation rather than a status read: the
-    node is asked through the rig's own RPC afterwards, which is a different client than the
-    page. The wrong-type refusal is checked against a signing wallet deliberately put in a
-    watch-only slot, because that mistake is the one a person cannot see by looking.
-    """
-    #
-    # The names carry this run's stamp: the rig outlives one run of this check, and a name
-    # that already existed would turn "created" into "loaded" and quietly stop proving the
-    # thing the scenario is for.
-    #
-    stamp = str(int(time.time()))
-
-    names = {
-        "blake": "page-signing-blake-" + stamp,
-        "btc": "page-signing-btc-" + stamp,
-        "blake_watch": "page-watch-blake-" + stamp,
-        "btc_watch": "page-watch-btc-" + stamp,
-    }
-
-    # 1. Point the four slots at names the node does not have yet.
-    await ui.view("setup")
-
-    await ui.set("wallet-blake", names["blake"])
-    await ui.set("wallet-btc", names["btc"])
-    await ui.set("wallet-blake-watch", names["blake_watch"])
-    await ui.set("wallet-btc-watch", names["btc_watch"])
-
-    if not await ui.act("wallets-set", confirm=False):
-        return require(False, "the wallet names were not saved")
-
-    if not await ui.wait_idle(ui.budget):
-        return require(False, "saving the wallet names never finished")
-
-    print("PASS: wallets: the four slots point at fresh names")
-
-    # 2. Create each one from its own row, with its own confirmation.
-    await ui.view("settings")
-
-    if not await ui.wait_idle(ui.budget):
-        return require(False, "the settings view never settled")
-
-    for slot, label in WALLET_SLOT_LABELS.items():
-        row = await wait_wallet_row(ui, slot, "absent")
-
-        if not require(row.get("command") == "wallet-create:" + slot,
-                       f"the {slot} row offers {row.get('command')!r} while its state is "
-                       f"{row.get('state')!r}, want a create; rows:\n"
-                       f"{await ui.panel('wallet-slots')}"):
-            return False
-
-        if not await ui.act("wallet-create:" + slot):
-            return require(False, f"creating the {slot} wallet was not confirmed")
-
-        if not await ui.wait_command("wallets.create"):
-            return require(False, f"the {slot} create was never sent")
-
-        if not await ui.wait_idle(ui.budget):
-            return require(False, f"the {slot} create never finished")
-
-        error = await ui.last_error()
-
-        if not require(error == "", f"creating the {slot} wallet was refused: {error}"):
-            return False
-
-        panel = await ui.panel("wallets-action-out")
-
-        if not require("was created" in panel,
-                       f"the {slot} create did not report a creation:\n{panel}"):
-            return False
-
-        row = await wait_wallet_row(ui, slot, "loaded")
-
-        if not require(row.get("state") == "loaded",
-                       f"the {slot} row says {row.get('state')!r} after creating it"):
-            return False
-
-        if not require(row.get("command") == "",
-                       f"the {slot} row still offers {row.get('command')!r} when loaded"):
-            return False
-
-        print(f"PASS: wallets: {label} created as {names[slot]}")
-
-    # 3. The node itself has them, asked through the rig's own CLI.
-    for chain, name, watch in (
-        ("blake", names["blake"], False),
-        ("btc", names["btc"], False),
-        ("blake", names["blake_watch"], True),
-        ("btc", names["btc_watch"], True),
-    ):
-        listed = node_cli(chain, "listwallets")
-
-        if not require(json.dumps(name) in listed,
-                       f"the {chain} node does not list {name}:\n{listed}"):
-            return False
-
-        info = json.loads(node_cli(chain, "getwalletinfo", wallet=name))
-        signing = bool(info.get("private_keys_enabled"))
-
-        if not require(signing != watch,
-                       f"{name} on {chain} has private_keys_enabled={signing},"
-                       f" want a {'watch-only' if watch else 'signing'} wallet"):
-            return False
-
-    print("PASS: wallets: the node lists all four, with the right kind each")
-
-    # 4. A reload keeps the names and the states.
-    await ui.js("location.reload(); 'reloading'")
-    await asyncio.sleep(1)
-
-    if not await ui.wait_boot(ui.budget):
-        return require(False, "the page did not come back after a reload")
-
-    await ui.view("setup")
-    await ui.set("passphrase", "browser-check-passphrase")
-
-    if not await ui.act("vault-unlock", confirm=False):
-        return require(False, "the vault did not unlock after a reload")
-
-    if not await wait_bootstrap(ui):
-        return require(False, "the page did not finish starting after a reload")
-
-    await ui.view("settings")
-
-    if not await ui.wait_idle(ui.budget):
-        return require(False, "the settings view never settled after a reload")
-
-    for slot, name in names.items():
-        row = await wait_wallet_row(ui, slot, "loaded")
-
-        if not require(row.get("state") == "loaded",
-                       f"after a reload the {slot} row says {row.get('state')!r}"):
-            return False
-
-        if not require(row.get("name") == name,
-                       f"after a reload the {slot} row names {row.get('name')!r},"
-                       f" want {name!r}"):
-            return False
-
-    print("PASS: wallets: the names and the states survived a reload")
-
-    # 5. A signing wallet in a watch-only slot, in two states.
-    #
-    # Loaded, the node can say what kind it is, so the row reports the wrong type and
-    # offers nothing: the fix is on the node, not here. Not loaded, the node cannot say, so
-    # the row offers the operation and the worker refuses it after loading it — which is
-    # the refusal text a person would read.
-    wrong = "page-wrong-type-" + stamp
-
-    node_cli("blake", "createwallet", wrong, "false", "true", "", "false", "true")
-
-    await ui.view("setup")
-
-    await ui.set("wallet-blake-watch", wrong)
-
-    if not await ui.act("wallets-set", confirm=False):
-        return require(False, "the wrong-type name was not saved")
-
-    if not await ui.wait_idle(ui.budget):
-        return require(False, "saving the wrong-type name never finished")
-
-    await ui.view("settings")
-
-    if not await ui.wait_idle(ui.budget):
-        return require(False, "the settings view never settled")
-
-    row = await wait_wallet_row(ui, "blake_watch", "wrong type")
-
-    if not require(row.get("state") == "wrong type",
-                   f"the wrong-type wallet is reported as {row.get('state')!r}"):
-        return False
-
-    if not require(row.get("command") == "",
-                   f"the wrong-type row offers {row.get('command')!r}, want no action"):
-        return False
-
-    print("PASS: wallets: a loaded signing wallet in a watch-only slot is the wrong type")
-
-    node_cli("blake", "unloadwallet", wrong)
-
-    # Re-enter the view so the status is read again.
-    await ui.view("market")
-    await ui.view("settings")
-
-    if not await ui.wait_idle(ui.budget):
-        return require(False, "the settings view never settled")
-
-    row = await wait_wallet_row(ui, "blake_watch", "absent")
-
-    if not require(row.get("command") == "wallet-create:blake_watch",
-                   f"the unloaded wrong-type row offers {row.get('command')!r}"):
-        return False
-
-    if not await ui.act("wallet-create:blake_watch"):
-        return require(False, "the wrong-type create was not confirmed")
-
-    if not await ui.wait_command("wallets.create"):
-        return require(False, "the wrong-type create was never sent")
-
-    if not await ui.wait_idle(ui.budget):
-        return require(False, "the wrong-type create never finished")
-
-    refusal = await ui.last_error()
-
-    if not require(
-        "exists as a signing wallet, not a watch-only wallet" in refusal,
-        f"the wrong-type refusal is {refusal!r}",
-    ):
-        return False
-
-    print(f"PASS: wallets: the worker refused a signing wallet in a watch-only slot "
-          f"({refusal[:56]}...)")
-
-    # Put the slot back so the client is left consistent.
-    await ui.view("setup")
-    await ui.set("wallet-blake-watch", names["blake_watch"])
-
-    if not await ui.act("wallets-set", confirm=False):
-        return require(False, "the watch-only name could not be restored")
-
-    if not await ui.wait_idle(ui.budget):
-        return require(False, "restoring the watch-only name never finished")
-
-    return True
 
 
 async def vault_export_import_round_trip(
@@ -2726,14 +1950,6 @@ def peer_swap(work: Path, key_file: Path, relay_url: str, *args: str):
     return completed.returncode, (completed.stdout or "") + (completed.stderr or "")
 
 
-def public_key_of(work: Path, key_file: Path, relay_url: str) -> str:
-    """Read the x-only public key a key file signs with, through the CLI."""
-    code, output = peer(work, key_file, relay_url, "coord-key")
-
-    if code != 0:
-        raise RuntimeError(f"could not read a key: {output}")
-
-    return field(output, "public key:")
 
 
 def require(condition: bool, message: str) -> bool:
@@ -2768,412 +1984,10 @@ async def browser_swap_state(ui: Ui, want: str, budget: float = 0) -> bool:
     return True
 
 
-async def browser_bob_settlement(
-    ui: Ui, peer_key: Path, work: Path, relay_url: str, swap_id: str, who: str
-) -> bool:
-    """The settlement half of a swap in which the browser is protocol Bob.
 
-    Bob receives Alice's BLAKE funding, funds BTC, then reads the secret out of Alice's
-    Bitcoin claim and claims BLAKE. Both market directions end here: the direction decides
-    who makes the market, not what the protocol does with the money.
-    """
-    code, output = peer_swap(work, peer_key, relay_url, "receive-accept", swap_id)
 
-    if not require(code == 0, f"CLI Alice could not receive the acceptance:\n{output}"):
-        return False
 
-    code, output = peer_swap(work, peer_key, relay_url, "fund-blake", swap_id)
 
-    if not require(code == 0, f"CLI Alice could not fund BLAKE:\n{output}"):
-        return False
-
-    code, output = peer_swap(work, peer_key, relay_url, "publish-blake-funded", swap_id)
-
-    if not require(code == 0, f"CLI Alice could not announce the BLAKE funding:\n{output}"):
-        return False
-
-    print("PASS: CLI Alice funded BLAKE")
-
-    if not await ui.swap_action("receive-blake-funded"):
-        return False
-
-    if not await ui.swap_action("fund-btc"):
-        return False
-
-    mine("btc")
-
-    if not await ui.swap_action("sync-funding"):
-        return False
-
-    if not await browser_swap_state(ui, "BTC_FUNDED"):
-        return False
-
-    print("PASS: browser Bob received the BLAKE funding and funded BTC")
-
-    if not await ui.swap_action("publish-btc-funded"):
-        return False
-
-    code, output = peer_swap(work, peer_key, relay_url, "receive-btc-funded", swap_id)
-
-    if not require(code == 0, f"CLI Alice could not receive the BTC funding:\n{output}"):
-        return False
-
-    code, output = peer_swap(work, peer_key, relay_url, "claim-btc", swap_id)
-
-    if not require(code == 0, f"CLI Alice could not claim BTC:\n{output}"):
-        return False
-
-    code, output = peer_swap(work, peer_key, relay_url, "publish-btc-claimed", swap_id)
-
-    if not require(code == 0, f"CLI Alice could not announce the BTC claim:\n{output}"):
-        return False
-
-    print("PASS: CLI Alice received the BTC funding and claimed BTC")
-
-    if not await ui.swap_action("receive-btc-claimed"):
-        return False
-
-    if not await browser_swap_state(ui, "BTC_CLAIMED"):
-        return False
-
-    # Bob holds no secret until he reads it out of Alice's Bitcoin claim.
-    if not await ui.swap_action("extract-secret"):
-        return False
-
-    if not await ui.swap_action("claim-blake"):
-        return False
-
-    mine("blake")
-
-    if not await ui.swap_action("sync-settlement"):
-        return False
-
-    if not await browser_swap_state(ui, "BLAKE_CLAIMED"):
-        return False
-
-    print("PASS: browser Bob extracted the secret and claimed BLAKE")
-
-    if not await ui.swap_action("publish-blake-claimed"):
-        return False
-
-    code, output = peer_swap(work, peer_key, relay_url, "receive-blake-claimed", swap_id)
-
-    if not require(code == 0, f"CLI Alice could not receive the BLAKE claim:\n{output}"):
-        return False
-
-    code, output = peer_swap(work, peer_key, relay_url, "complete", swap_id)
-
-    if not require(code == 0, f"CLI Alice could not complete:\n{output}"):
-        return False
-
-    if not await ui.swap_action("complete"):
-        return False
-
-    if not await browser_swap_state(ui, "COMPLETE"):
-        return False
-
-    print(f"PASS: browser {who} completed the swap")
-
-    terms = await ui.panel("swap-txs")
-
-    for label in ("BTC claim", "BLAKE claim"):
-        if label not in terms:
-            return require(False, f"the transaction list has no {label} row:\n{terms}")
-
-    return True
-
-
-async def browser_swap(ui: Ui, peer_key: Path, work: Path, relay_url: str, browser_role: str) -> bool:
-    """Run one whole swap with the browser on one side and the CLI on the other.
-
-    browser_role is "alice" when the browser creates the swap and "bob" when the CLI does.
-    The receipts are the same either way: the browser's own state marker at each step, the
-    CLI's exit code, and the final COMPLETE.
-    """
-    ensure_wallet("blake", WALLET, False)
-    ensure_wallet("blake", WALLET + "-watch", True)
-    ensure_wallet("btc", WALLET, False)
-    ensure_wallet("btc", WALLET + "-watch", True)
-    ensure_wallet("blake", "bob", False)
-    ensure_wallet("blake", "bob-watch", True)
-    ensure_wallet("btc", "bob", False)
-    ensure_wallet("btc", "bob-watch", True)
-
-    ensure_funds("blake", WALLET, 1_000_000)
-    ensure_funds("blake", "bob", 1_000_000)
-    ensure_funds("btc", WALLET, BTC_SATS * 2)
-    ensure_funds("btc", "bob", BTC_SATS * 2)
-
-    browser_pub = public_key_of(work, work / "browser.key", relay_url)
-
-    if browser_role == "alice":
-        await ui.view("swaps")
-        await ui.wait_idle()
-
-        previous = await ui.selected_swap()
-
-        await ui.set("new-blake", BLAKE_AMOUNT)
-        await ui.set("new-sats", str(BTC_SATS))
-        await ui.set("new-peer", "")
-
-        if not await ui.act("engine-new", confirm=False):
-            return require(False, "creating a swap did not open a confirmation")
-
-        # Wait for a *new* selection: the state was already OFFERED from an earlier record,
-        # so the checkpoint alone does not prove this command produced anything.
-        created = await poll(
-            ui.ws,
-            "(() => {"
-            "  const id = document.body.dataset.selectedSwap || '';"
-            "  const state = document.body.dataset.swapState || '';"
-            f"  return id.length === 12 && id !== {previous!r} && state === 'OFFERED' ? id : '';"
-            "})()",
-            ui.budget,
-        )
-
-        if created != created or not created:
-            print(f"FAIL: creating a swap did not select a new record"
-                  f" (selected {await ui.selected_swap()!r},"
-                  f" error {await ui.last_error()!r})", file=sys.stderr)
-
-            return False
-
-        swap_id = str(created)
-
-        if not require(len(swap_id) == 12, f"the created swap id is {swap_id!r}"):
-            return False
-
-        print(f"PASS: browser Alice created swap {swap_id}")
-
-        if os.environ.get("VB_DEBUG"):
-            print(f"DEBUG terms: {await ui.panel('swap-terms')}")
-
-        if not await ui.swap_action("publish-offer"):
-            return require(False, "publishing the offer did not open a confirmation")
-
-        print("PASS: browser Alice published the offer")
-
-        code, output = peer_swap(work, peer_key, relay_url, "accept-offer", swap_id,
-                                 "--expected-alice-pub", browser_pub,
-                                 "--expected-blake-amount", BLAKE_AMOUNT,
-                                 "--expected-btc-sats", str(BTC_SATS))
-
-        if not require(code == 0, f"CLI Bob could not accept the offer:\n{output}"):
-            return False
-
-        print("PASS: CLI Bob accepted the offer")
-
-        if not await ui.swap_action("receive-accept"):
-            return False
-
-        print("PASS: browser Alice received Bob's acceptance")
-
-        if not await ui.swap_action("fund-blake"):
-            return False
-
-        # A funding is durable state only once it is confirmed. The broadcast is in the
-        # mempool, so the chain confirms it and the engine's own sync recovers the outpoint.
-        mine("blake")
-
-        if not await ui.swap_action("sync-funding"):
-            return False
-
-        if not await browser_swap_state(ui, "BLAKE_FUNDED"):
-            return False
-
-        print("PASS: browser Alice funded BLAKE")
-
-        if not await ui.swap_action("publish-blake-funded"):
-            return False
-
-        code, output = peer_swap(work, peer_key, relay_url, "receive-blake-funded", swap_id)
-
-        if not require(code == 0, f"CLI Bob could not receive the BLAKE funding:\n{output}"):
-            return False
-
-        code, output = peer_swap(work, peer_key, relay_url, "fund-btc", swap_id)
-
-        if not require(code == 0, f"CLI Bob could not fund BTC:\n{output}"):
-            return False
-
-        code, output = peer_swap(work, peer_key, relay_url, "publish-btc-funded", swap_id)
-
-        if not require(code == 0, f"CLI Bob could not announce the BTC funding:\n{output}"):
-            return False
-
-        print("PASS: CLI Bob received the BLAKE funding and funded BTC")
-
-        if not await ui.swap_action("receive-btc-funded"):
-            return False
-
-        if not await browser_swap_state(ui, "BTC_FUNDED"):
-            return False
-
-        print("PASS: browser Alice received the BTC funding")
-
-        if not await ui.swap_action("claim-btc"):
-            return False
-
-        mine("btc")
-
-        if not await ui.swap_action("sync-settlement"):
-            return False
-
-        if not await browser_swap_state(ui, "BTC_CLAIMED"):
-            return False
-
-        print("PASS: browser Alice claimed BTC")
-
-        if not await ui.swap_action("publish-btc-claimed"):
-            return False
-
-        for command in ("receive-btc-claimed", "extract-secret", "claim-blake"):
-            code, output = peer_swap(work, peer_key, relay_url, command, swap_id)
-
-            if not require(code == 0, f"CLI Bob could not {command}:\n{output}"):
-                return False
-
-        code, output = peer_swap(work, peer_key, relay_url, "publish-blake-claimed", swap_id)
-
-        if not require(code == 0, f"CLI Bob could not announce the BLAKE claim:\n{output}"):
-            return False
-
-        print("PASS: CLI Bob extracted the secret and claimed BLAKE")
-    else:
-        # The CLI is Alice: it creates the swap, pins the browser as Bob, and publishes the
-        # offer. The browser accepts it, funds BTC and claims BLAKE.
-        code, output = peer_swap(work, peer_key, relay_url, "coord-key")
-
-        if not require(code == 0, f"CLI Alice has no identity:\n{output}"):
-            return False
-
-        cli_pub = field(output, "public key:")
-
-        code, output = peer_swap(work, peer_key, relay_url, "new",
-                                 "--blake", BLAKE_AMOUNT,
-                                 "--sats", str(BTC_SATS))
-
-        if not require(code == 0, f"CLI Alice could not create the swap:\n{output}"):
-            return False
-
-        swap_id = field(output, "swap id:")
-
-        if not require(len(swap_id) == 12, f"CLI Alice printed no swap id:\n{output}"):
-            return False
-
-        code, output = peer_swap(work, peer_key, relay_url, "publish-offer", swap_id)
-
-        if not require(code == 0, f"CLI Alice could not publish the offer:\n{output}"):
-            return False
-
-        print(f"PASS: CLI Alice created and published swap {swap_id}")
-
-        # The browser accepts the offer by id, pinning the maker's key. There is no local
-        # record yet: the acceptance is what creates one.
-        await ui.view("swaps")
-        await ui.wait_idle()
-
-        previous = await ui.selected_swap()
-
-        await ui.set("accept-swap-id", swap_id)
-        await ui.set("accept-alice-pub", cli_pub)
-
-        if not await ui.act("engine-accept-offer"):
-            return require(False, "accepting the offer was not confirmed")
-
-        created = await poll(
-            ui.ws,
-            "(() => {"
-            "  const id = document.body.dataset.selectedSwap || '';"
-            "  const state = document.body.dataset.swapState || '';"
-            f"  return id === {swap_id!r} && state === 'OFFERED' ? 'true' : '';"
-            "})()",
-            ui.budget,
-        )
-
-        if created != "true":
-            print(f"FAIL: accepting the offer did not create the swap"
-                  f" (selected {await ui.selected_swap()!r},"
-                  f" error {await ui.last_error()!r})", file=sys.stderr)
-
-            return False
-
-        state = await ui.swap_state()
-
-        if not require(state == "OFFERED", f"accepting moved the state to {state}"):
-            return False
-
-        print("PASS: browser Bob accepted Alice's offer")
-
-        return await browser_bob_settlement(ui, peer_key, work, relay_url, swap_id, "Bob")
-
-    print(f"PASS: browser {'Alice' if browser_role == 'alice' else 'Bob'} completed the swap")
-
-    # The transaction ids are recorded, not invented: each side's claim is on the other's
-    # record, and both are real hex.
-    terms = await ui.panel("swap-txs")
-
-    for label in ("BTC claim", "BLAKE claim"):
-        if label not in terms:
-            return require(False, f"the transaction list has no {label} row:\n{terms}")
-
-    return True
-
-
-async def reload_continues(ui: Ui, budget: float) -> bool:
-    """Reload mid-swap, unlock, and continue from the recorded state."""
-    selected = await ui.selected_swap()
-    state = await ui.swap_state()
-
-    if not require(selected != "" and state != "", "there is no selected swap to reload"):
-        return False
-
-    await ui.js("location.reload(); 'reloading'")
-    await asyncio.sleep(1)
-
-    if not await ui.wait_boot(budget):
-        return require(False, "the page did not come back after a reload")
-
-    print("PASS: reload: the page booted again")
-
-    # A reload starts locked: that is the vault's guarantee, and the page must not have kept
-    # a plaintext copy to avoid it. The marker is absent rather than "false" on a fresh
-    # document, so what is asserted is that nothing claims it is open.
-    locked = await poll(
-        ui.ws, "document.body.dataset.vaultOpen === 'true' ? '' : 'true'", 5,
-    )
-
-    if not require(locked == "true", "the vault stayed open across a reload"):
-        return False
-
-    print("PASS: reload: the vault is locked again")
-
-    await ui.view("setup")
-    await ui.set("passphrase", "browser-check-passphrase")
-
-    if not await ui.act("vault-unlock", confirm=False):
-        return require(False, "the vault did not unlock after a reload")
-
-    if not await ui.wait_attr("vaultOpen"):
-        return require(False, "the vault never opened after a reload")
-
-    # The dashboard comes back from the sealed store, and so does the selection.
-    recovered = await poll(
-        ui.ws, f"document.body.dataset.selectedSwap === {selected!r} ? 'true' : ''", budget,
-    )
-
-    if recovered != "true":
-        print(
-            f"FAIL: the selected swap did not survive the reload: wanted {selected},"
-            f" got {await ui.selected_swap()!r}",
-            file=sys.stderr,
-        )
-
-        return False
-
-    print(f"PASS: reload: swap {selected} recovered from the sealed store")
-
-    return await browser_swap_state(ui, state)
 
 
 async def refusal_paths(ui: Ui, budget: float) -> bool:
@@ -3183,7 +1997,36 @@ async def refusal_paths(ui: Ui, budget: float) -> bool:
     await ui.view("swap")
 
     if await ui.selected_swap() == "":
-        return require(False, "no swap is selected for the refusal check")
+        # A restore brings the records back but not the page's selection, and the
+        # refusal needs a real swap to be refused. Open the first record the engine
+        # lists rather than skipping the check.
+        await ui.view("diagnostics")
+        await ui.act("engine-list", confirm=False)
+        await ui.wait_idle(ui.budget)
+
+        listed = await ui.panel("engine")
+        ids = [
+            line.split("\t")[0].strip()
+            for line in listed.splitlines()
+            if len(line.split("\t")[0].strip()) == 12
+        ]
+
+        if not require(bool(ids), f"the engine lists no swap to open:\n{listed}"):
+            return False
+
+        await ui.view("swaps")
+        await ui.set("swap-id", ids[0])
+
+        if not await ui.act("swap-open", confirm=False):
+            return require(False, "the open control was not found")
+
+        if not await ui.wait_idle(ui.budget):
+            return require(False, "opening the record never finished")
+
+        await ui.view("swap")
+
+        if await ui.selected_swap() == "":
+            return require(False, "opening a listed record selected nothing")
 
     error = await ui.swap_action_refusal("extract-secret")
 
@@ -3362,9 +2205,6 @@ async def drive(url: str, budget: float, work: Path, relay_url: str = "") -> int
                 return 1
 
             print(f"PASS: market read and published through the relay: offer {offer_id[:12]}…")
-
-            if not await market_handshake(ui, work, relay_url, offer_id):
-                return 1
         else:
             print("SKIP: no local relay was started for the market check")
 
@@ -3385,60 +2225,32 @@ async def drive(url: str, budget: float, work: Path, relay_url: str = "") -> int
 
         print(f"PASS: engine read both chains through the proxy: {engine}")
 
+        # Everything below is wallet-agnostic. The settlement scenarios that used the
+        # browser's node wallets moved to scripts/verify-all.sh: the wasm build refuses
+        # node-wallet RPC by design, and the head proofs cover those flows with the
+        # local wallet. See docs/TWO_HEAD_DEMO.md.
         if not rig_config():
-            print("SKIP: the full swap needs a live two-chain rig (see RIG_ENV)")
+            print("SKIP: the ignore-match check needs the regtest rig (see RIG_ENV)",
+                  file=sys.stderr)
 
-            return 0
+            return 77
 
         if not relay_url:
-            print("SKIP: the full swap needs the local relay")
+            print("SKIP: the ignore-match check needs the local relay", file=sys.stderr)
 
-            return 0
+            return 77
 
-        bob_key = write_key(work, "bob.nostr-key", "22" * 32)
-        alice_key = write_key(work, "alice.nostr-key", "44" * 32)
-        browser_key = write_key(work, "browser.key", "11" * 32)
-
-        # Scenario 1: the browser is protocol Alice.
-        if not await browser_swap(ui, bob_key, work, relay_url, "alice"):
-            return 1
-
-        print("PASS: scenario: browser Alice, CLI Bob, full swap")
-
-        if not await reload_continues(ui, budget):
-            return 1
-
-        # Scenario 2: the browser is protocol Bob, in the same vault and with the same
-        # wallets. That is the role fix: the wallet is not the role.
-        if not await browser_swap(ui, alice_key, work, relay_url, "bob"):
-            return 1
-
-        print("PASS: scenario: browser Bob, CLI Alice, full swap")
-
-        # Scenario 3: the reverse market direction, end to end. The browser is the market
-        # maker, which in this direction is protocol Bob: it never creates the secret.
-        if not await reverse_market_handshake(ui, work, relay_url):
-            return 1
-
-        print("PASS: scenario: browser Bob the reverse maker, CLI Alice the taker, full swap")
+        ensure_cli_wallets()
 
         ignored_match_id = await ignore_match_round_trip(ui, work, relay_url)
 
         if not ignored_match_id:
             return 1
 
-        # The other side of the same direction: the browser as the reverse taker.
-        if not await reverse_taker_handshake(ui, work, relay_url):
-            return 1
-
-        print("PASS: scenario: browser Alice the reverse taker, CLI Bob the maker")
-
-        # The vault is at its fullest here: records from every scenario, the identity, the
-        # market documents and the tombstone. That is the vault a backup has to carry.
+        # The vault is at its fullest here: records from the coordination checks, the
+        # identity, the market documents and the tombstone. That is the vault a backup
+        # has to carry.
         if not await vault_export_import_round_trip(ui, work, str(ignored_match_id)):
-            return 1
-
-        if not await wallet_create_round_trip(ui, work, relay_url):
             return 1
 
         if not await activity_log_round_trip(ui, work, budget):
@@ -3489,7 +2301,8 @@ def main() -> int:
     # Built every run, not only when it is missing: a stale binary in bin/ would serve the
     # page from old code and the check would pass on a proxy allowlist that no longer
     # matches the source. `make` is incremental, so this is a stat call when nothing changed.
-    subprocess.run(["make", "server"], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(["make", "server"], cwd=ROOT, check=True,
+                   env=toolchain_env(), stdout=subprocess.DEVNULL)
 
     relay_process, relay_url = start_relay(work)
 

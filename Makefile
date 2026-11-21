@@ -8,6 +8,7 @@
 #   make serve    build everything, then run the server against the local rig
 #   make verify   build, then prove the worker's greeting reaches the page
 #   make test     native Go tests (packages that are not wasm-only)
+#   make two-head the two-head browser demo: nodes, relays, gateways, two origins
 #   make clean    remove generated wasm, the server binary and the loader
 
 TINYGO   ?= tinygo
@@ -31,7 +32,7 @@ NATIVE_PKGS := ./pkg/... ./internal/... ./cmd/server
 # browser client will link, so a host-only pass would not be enough.
 WASM_TEST_PKGS := ./pkg/decimal ./pkg/amount ./pkg/fees ./pkg/timeout ./pkg/state ./pkg/model ./pkg/wire ./pkg/reconcile ./pkg/htlc ./pkg/psbt ./pkg/market ./pkg/keys ./pkg/nip44 ./pkg/event ./pkg/vault ./pkg/rpc ./pkg/contract ./pkg/observe ./pkg/fund ./pkg/settle ./pkg/store ./pkg/nostr ./pkg/coord ./pkg/marketflow ./pkg/client ./pkg/vaultbackup ./pkg/platform ./pkg/worker ./pkg/swap
 
-.PHONY: all wasm server serve verify test wasmtest demo flow nostrino-live fmt vet clean
+.PHONY: all wasm server serve verify test wasmtest demo flow two-head nostrino-live fmt vet clean
 
 all: wasm
 
@@ -86,3 +87,9 @@ vet:
 clean:
 	rm -f $(WEB)/page.wasm $(WEB)/worker.wasm $(LOADER)
 	rm -rf $(BIN)
+
+# The two-head browser demo: regtest nodes, both relays, the chain-data
+# gateways and the two origins, in one command. Ctrl-C stops the origins; the
+# relays and gateways keep running for the next start.
+two-head:
+	./scripts/two-head-sim

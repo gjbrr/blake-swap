@@ -300,7 +300,9 @@ port work:
   minute; with the rig up, `internal/rigsuites` alone runs for longer than the ten minutes
   `go test` allows a package, so `make test` and CI pass `-timeout 45m` (and `30m`). The
   budget is a real deadline, not a disabled one: a hung suite still fails and still names
-  the test it was in.
+  the test it was in. On 2026-11-21 the whole native gate took 25m29s, with
+  `internal/rigsuites` alone at 23m52s; bounding the descriptor imports by the swap
+  (`pkg/fund`) is what brought it back under the budget after the rig's chain grew.
 
 ## 12. Recorded command results
 

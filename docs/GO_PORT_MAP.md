@@ -328,6 +328,7 @@ Five layers. Arrows are import direction; nothing lower imports anything higher.
 | `pkg/chain` | `btc_cli`/`blake_cli`, wallets | per-chain client, wallet selection, height/utxo/tx reads, confirmations |
 | `pkg/contract` | `htlc_descriptor_body` + checksum + `deriveaddresses` | the node-compiled HTLC descriptor, its address and its expected amount, shared by funding and observation |
 | `pkg/fund` | funding intent, descriptor import, watch-only | funding one leg, the crash-window intent record, watch-only import and solvability |
+| `pkg/kv` | (new) | the durable map interface the browser writes its funding intents through |
 | `pkg/settle` | `build_dynamic_settlement_spend` + builders | PSBT pipeline, fee/vsize convergence, caps, broadcast, rebroadcast |
 | `pkg/observe` | `_reconcile_observe_htlc`, scan | wallet-first observation **and** the bounded fallback scan |
 | `pkg/coord` | `file_*`/`nostr_*` send/receive | one `Transport` interface: encrypted store spool, or Nostr |

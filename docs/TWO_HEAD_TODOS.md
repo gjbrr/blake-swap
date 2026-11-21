@@ -210,8 +210,9 @@ workflow polish, not protocol:
   reconciliation already knows the one next action;
 - balances have no unit, and the head status line duplicates the wallet cards;
 - the ~75 s head build shows a generic busy line instead of header progress;
-- after every mine the operator must press `Refresh wallets` before the next
-  `sync-*` action;
+- after a mine the wallets move within 20 seconds on their own (the worker
+  syncs every 30 and the page re-reads every 20); `Refresh wallets` is still
+  there for an immediate read, and the verifiers press it explicitly;
 - with no swap selected, six empty panels still take vertical space.
 
 Those are the operator's to simplify; the engine and the two heads do not need
@@ -293,7 +294,7 @@ refuses the other's spend as missing inputs.
 Nostrino gained the reconnect the relay check needs: a read or write failure on
 the peer stream clears the peer, and the next request redials through the
 tunnel's relay list instead of reporting "already connected" to a dead socket
-(`pkg/neutrino/client.go`, `pkg/neutrino/reconnect_test.go`).
+(the nostrino client's reconnect, commit `614630d` in that repository).
 
 ### How the head's recovery plan answers solvability
 

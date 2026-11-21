@@ -66,6 +66,7 @@ const (
 // unchanged: the browser may do less than the CLI, but it must never decide something the
 // engine would have decided differently.
 type engineDomain struct {
+	head  *headPlan
 	vault *vaultDomain
 	// dialer is the relay seam the engine's coordination transport is built over. It
 	// is the browser's own WebSocket, injectable so the domain can be tested.
@@ -133,6 +134,8 @@ func (d *engineDomain) Handle(ctx context.Context, request proto.Request) proto.
 	}
 
 	switch request.Command {
+	case "head.configure":
+		return d.configureHead(request)
 	case "engine.new":
 		return d.newSwap(ctx, engine, request)
 
@@ -1020,6 +1023,10 @@ func (d *engineDomain) chainNode(name string) *chain.Node {
 
 // build assembles the engine from the vault.
 func (d *engineDomain) build(ctx context.Context) (*swap.Engine, error) {
+	if d.head != nil {
+		return d.buildHead(ctx)
+	}
+
 	if d.vault == nil || d.vault.store == nil {
 		return nil, fmt.Errorf("the vault is locked")
 	}
@@ -1458,3 +1465,42 @@ func describeReport(report *reconcile.Report) string {
 // host-side action in this client; an in-memory store keeps the read-only commands
 // working without inventing a second durable format.
 func (d *vaultDomain) intents() fund.Store { return fund.NewMemStore() }
+
+// configureHead selects the in-browser head. The engine is rebuilt from the
+// domain on the next command, so no explicit invalidation is needed.
+//
+// The seed phrases and the two nostrino peers are the whole head
+// configuration: everything else (network, address prefix) has a demo default.
+func (d *engineDomain) configureHead(request proto.Request) proto.Result {
+	plan := &headPlan{
+		Network: request.Args["network"],
+		HRP:     request.Args["hrp"],
+		Phrases: map[string]string{
+			"btc":   request.Args["btc_phrase"],
+			"blake": request.Args["blake_phrase"],
+		},
+		Peers: map[string]string{
+			"btc":   request.Args["btc_peer"],
+			"blake": request.Args["blake_peer"],
+		},
+	}
+
+	if plan.Network == "" {
+		plan.Network = "regtest"
+	}
+
+	if plan.HRP == "" {
+		plan.HRP = "bcrt"
+	}
+
+	for _, name := range []string{"btc", "blake"} {
+		if plan.Phrases[name] == "" || plan.Peers[name] == "" {
+			return proto.Result{Text: "head.configure needs btc_phrase, blake_phrase, btc_peer and blake_peer"}
+		}
+	}
+
+	d.head = plan
+
+	return proto.Result{Text: "head configured: " + plan.Network + ", hrp " + plan.HRP +
+		", peers " + plan.Peers["btc"] + " / " + plan.Peers["blake"]}
+}

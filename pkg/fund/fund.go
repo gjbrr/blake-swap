@@ -223,7 +223,7 @@ func Fund(
 		if !opts.SkipWatchOnly {
 			receipt.Watch = ImportWatchOnly(
 				ctx, node, swap, ch, derived, watchWallet(opts, ch),
-				importWhenForFunding(ctx, node),
+				importWhenForFunding(),
 			)
 		}
 

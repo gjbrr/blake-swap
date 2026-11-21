@@ -275,7 +275,7 @@ func (e *Engine) WatchHTLC(ctx context.Context, swapID string) (*fund.WatchStatu
 
 		status := fund.ImportWatchOnly(
 			ctx, node, swap, ch, derived, wallet,
-			fund.ImportWhenForRecovery(ctx, node, swap, ch),
+			fund.ImportWhenForRecovery(swap, ch),
 		)
 		statuses = append(statuses, status)
 	}

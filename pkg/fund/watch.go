@@ -180,34 +180,31 @@ const recoveryRescanMarginSeconds = 24 * 60 * 60
 
 // importWhenForFunding is the rescan start a pre-funding import uses.
 //
-// Nothing exists yet, so "now" is right and cheapest. On regtest a rescan from the
-// beginning costs nothing and survives the one race that matters: a block mined between the
-// import and the funding transaction, which is exactly what a fast regtest does. A node
-// that cannot say what chain it follows is treated as a chain with history, where "now" is
-// the harmless answer for an import that expects no history.
-func importWhenForFunding(ctx context.Context, node Node) chain.ImportWhen {
-	if regtest, err := isRegtest(ctx, node); err == nil && regtest {
-		return chain.ImportEverything()
-	}
-
+// Nothing exists yet: the funding has not been broadcast when this runs, so there
+// is no history to scan. "Now" is not a race, because a block mined after the
+// import (including one that confirms the funding) is a new block the wallet
+// processes anyway; only a rescan of the past could find what "now" misses, and
+// there is nothing in the past to find.
+//
+// This used to answer "everything" on regtest in the belief that a regtest rescan
+// is free. It is not free once the rig has tens of thousands of blocks: every
+// funding held the wallet lock for a full-chain scan and the protocol suite began
+// to time out.
+func importWhenForFunding() chain.ImportWhen {
 	return chain.ImportNow()
 }
 
 // ImportWhenForRecovery is the rescan start a recovery import uses.
 //
-// The opposite trade: money may already have moved, so an import that misses it is worse
-// than a slow one. On regtest the whole chain. On a chain with history, the swap's creation
-// time less a margin. A record with no creation time, or a node that cannot say what chain
-// it follows, rescans from the beginning: correct and possibly slow, and the status carries
-// the choice so an operator can see it.
-func ImportWhenForRecovery(
-	ctx context.Context, node Node, swap *model.Swap, ch chain.Chain,
-) chain.ImportWhen {
-	when := chain.ImportEverything()
+// The swap's creation time is the boundary: a contract cannot have been funded
+// before the swap existed. On a local wallet the height carried alongside it is
+// what the scan actually uses, because that wallet records markers by height.
+// The node path used to answer "everything" on regtest, which on a rig with a
+// long chain makes every watch a full rescan.
+func ImportWhenForRecovery(swap *model.Swap, ch chain.Chain) chain.ImportWhen {
+	when := chain.ImportNow()
 
-	if regtest, err := isRegtest(ctx, node); err == nil && regtest {
-		when = chain.ImportEverything()
-	} else if swap != nil && swap.CreatedAt > 0 {
+	if swap != nil && swap.CreatedAt > 0 {
 		when = chain.ImportFrom(swap.CreatedAt - recoveryRescanMarginSeconds)
 	}
 
@@ -226,17 +223,6 @@ func ImportWhenForRecovery(
 	}
 
 	return when
-}
-
-// isRegtest asks the node whether it follows a regtest chain.
-func isRegtest(ctx context.Context, node Node) (bool, error) {
-	info, err := node.ChainInfo(ctx)
-
-	if err != nil {
-		return false, err
-	}
-
-	return info.Chain == "regtest", nil
 }
 
 // Solvability says whether any loaded wallet can currently solve this swap's

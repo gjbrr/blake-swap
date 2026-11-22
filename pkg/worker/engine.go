@@ -186,6 +186,16 @@ func (d *engineDomain) Handle(ctx context.Context, request proto.Request) proto.
 		return d.headSync(ctx, request)
 	}
 
+	// A split forks a shared pre-fork coin onto BLAKE. It acts on the head's own
+	// wallet, not on a node, so it is a head command rather than an engine one.
+	if request.Command == "head.forkable" {
+		return d.headForkable(ctx, request)
+	}
+
+	if request.Command == "head.fork" {
+		return d.headFork(ctx, request)
+	}
+
 	if request.Command == "engine.status" {
 		return d.status(ctx, request)
 	}

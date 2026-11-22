@@ -1201,6 +1201,94 @@ func applyChainBackup(state *app, result proto.Result) {
 	routeText(ElementChainBackup, result.Text+"\nsaved as "+view.Name, "ok")
 }
 
+// beginHeadFork opens the confirmation for splitting a shared pre-fork coin.
+//
+// Splitting moves money (a coin is spent on BLAKE), so it is economic and needs
+// the second gesture. The coin and the fee are facts, not fields: the operator
+// named them on the card, and the dialog confirms exactly those.
+func beginHeadFork(state *app) {
+	outpoint := strings.TrimSpace(inputValue("head-fork-outpoint"))
+
+	if outpoint == "" && len(state.headForkable) > 0 {
+		outpoint = state.headForkable[0].Outpoint
+	}
+
+	if outpoint == "" {
+		showError(state, "head.fork", "list the split candidates first, or name an outpoint")
+		routeText(ElementHeadFork, "ERROR: list the split candidates first, or name an outpoint", "bad")
+
+		return
+	}
+
+	fee := strings.TrimSpace(inputValue("head-fork-fee"))
+
+	if fee == "" {
+		fee = "1000"
+	}
+
+	var value uint64
+
+	for _, coin := range state.headForkable {
+		if coin.Outpoint == outpoint {
+			value = coin.Value
+
+			break
+		}
+	}
+
+	spec := actionSpec{
+		command: "head.fork",
+		label:   "Split this coin to BLAKE",
+		what: "Spend this shared pre-fork coin on the BLAKE chain, signed SIGHASH_UNIFIED, " +
+			"so its value becomes XBT-only and the BTC side keeps the original.",
+		economic: true,
+	}
+
+	openConfirmation(state, spec,
+		proto.Request{Command: "head.fork",
+			Args: map[string]string{"outpoint": outpoint, "fee": fee}},
+		"", [][2]string{
+			{"coin", outpoint},
+			{"value", strconv.FormatUint(value, 10) + " sat"},
+			{"fee", fee + " sat"},
+		})
+}
+
+// applyHeadForkable renders the split candidates and pre-selects the first.
+func applyHeadForkable(state *app, result proto.Result) {
+	var view proto.HeadForkView
+
+	if err := proto.DecodeData(result, &view); err != nil {
+		state.headForkable = nil
+		routeText(ElementHeadFork, result.Text, "ok")
+
+		return
+	}
+
+	state.headForkable = view.Coins
+
+	if len(view.Coins) == 0 {
+		routeText(ElementHeadFork, result.Text, "ok")
+
+		return
+	}
+
+	lines := make([]string, 0, len(view.Coins))
+
+	for _, coin := range view.Coins {
+		lines = append(lines, coin.Outpoint+"  "+strconv.FormatUint(coin.Value, 10)+
+			" sat  height "+strconv.FormatUint(uint64(coin.Height), 10))
+	}
+
+	routeText(ElementHeadFork, strings.Join(lines, "\n"), "ok")
+	setInputValue("head-fork-outpoint", view.Coins[0].Outpoint)
+}
+
+// applyHeadFork reports what one split did.
+func applyHeadFork(state *app, result proto.Result) {
+	routeText(ElementHeadFork, result.Text, "ok")
+}
+
 // applyChainRestore reports what was applied and that the head was rebuilt.
 func applyChainRestore(state *app, result proto.Result) {
 	var view proto.ChainRestoreView

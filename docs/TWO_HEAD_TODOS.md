@@ -35,6 +35,7 @@ origins, then hand the operator two panes to assess and simplify.
 | T2.6 | done | T2.2 | the CLI on one side and the browser on the other | `scripts/verify-mixed.py`: CLI Alice publishes, browser Bob takes, both import the match, fund and settle to `COMPLETE` over the two relays |
 | T2.7 | done | T2.5 | per-chain snapshots, shareable; the wallet store in the vault backup | `scripts/verify-chain-snapshot.py`: page downloads a BTC snapshot, restores it through a file input, the head rebuilds; `verify-recovery.py` restores a vault whose wallet documents came back without a rescan; `docs/CHAIN_SNAPSHOTS.md` |
 | T2.8 | done | T2.7 | installable PWA; OPFS mirror for the installed app | manifest, icons and a network-first service worker are served and registered; a standalone worker keeps `chain-<chain>.chain` in OPFS and an empty store is seeded from it |
+| T2.9 | done | T2.5 | split: fork one pre-fork coin onto BLAKE, so a tester funds both legs from one deposit | `tinywallet` `Domain.Fork`/`PreForkCoins` (unit-proved with a synthetic fork, `SIGHASH_UNIFIED`); the page's Split card; `scripts/verify-fork.py` drives the control and asserts the forkless refusal; `docs/FORK_SPLIT.md` |
 | T3 | operator | T2.5 | UI layout/workflow assessment and simplification | operator-driven |
 
 ## T1 headless scenario

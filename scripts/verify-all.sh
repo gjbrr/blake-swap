@@ -32,7 +32,7 @@ if [ -z "$GO" ]; then
   fi
 fi
 
-CHECKS=(heads swap persist durable refund market reverse recovery provenance snapshot mixed relay-failure)
+CHECKS=(heads swap persist durable refund market reverse recovery provenance snapshot mixed fork relay-failure)
 
 usage() {
   sed -n '3,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -66,7 +66,7 @@ passed=()
 
 for name in "${WANTED[@]}"; do
   case "$name" in
-    heads|swap|persist|durable|refund|market|reverse|recovery|provenance|snapshot|mixed|relay-failure) ;;
+    heads|swap|persist|durable|refund|market|reverse|recovery|provenance|snapshot|mixed|fork|relay-failure) ;;
     *) echo "verify-all: unknown check $name" >&2; usage >&2; exit 2 ;;
   esac
 

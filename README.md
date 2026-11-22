@@ -357,6 +357,7 @@ silently omitting them.
 | `docs/ROADMAP.md` | known, scoped work that is not yet done, and what is deliberately deferred |
 | `docs/KEY_RECOVERY.md` | recovering an HTLC after a wallet key loss: the recovery plan, the descriptor-import traps, and how to spend each branch |
 | `docs/TWO_HEAD_DEMO.md` | one command for the two-head browser demo, what to click, and the proofs |
+| `docs/FORK_SPLIT.md` | splitting one pre-fork coin into a Bitcoin coin and an XBT coin, so a tester funds both legs of a swap from one deposit |
 | `docs/CHAIN_SNAPSHOTS.md` | per-chain snapshots, the wallet store in the vault backup, OPFS for the installed app, and the installable PWA |
 | `docs/TWO_HEAD_TODOS.md` | the live todo spec for the two-head UI flow proof |
 | `docs/TWO_HEAD_SIM.md` | the two-head local simulation: topology, head worker, wallet/UI plan, phases and acceptance |

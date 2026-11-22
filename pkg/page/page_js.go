@@ -77,6 +77,8 @@ const (
 	UICmdHeadSync      UICmd = "head-sync"
 	UICmdHeadNewSeed   UICmd = "head-new-seed"
 	UICmdHeadSaved     UICmd = "head-saved"
+	UICmdHeadForkable  UICmd = "head-forkable"
+	UICmdHeadFork      UICmd = "head-fork"
 
 	UICmdEngineStatus    UICmd = "engine-status"
 	UICmdEngineList      UICmd = "engine-list"
@@ -140,6 +142,7 @@ const (
 	ElementVault           = "vault"
 	ElementVaultBackup     = "vault-backup-out"
 	ElementChainBackup     = "chain-backup-out"
+	ElementHeadFork        = "head-fork-out"
 	ElementVaultTest       = "vaulttest"
 	ElementVaultChip       = "vault-chip"
 	ElementIdentity        = "identity"
@@ -393,6 +396,8 @@ type app struct {
 	walletSlots []proto.WalletSlotView
 	// activity is the last page of the sealed log.
 	activity proto.ActivityView
+	// headForkable is the last list of shared pre-fork coins the split card showed.
+	headForkable []proto.HeadForkCoin
 }
 
 // pendingAction is one act waiting for its second gesture.
@@ -681,6 +686,12 @@ func handleUI(state *app, link tinyspawn.Duplex[proto.Envelope], seq *uint32, cm
 		return
 	}
 
+	if cmd == UICmdHeadFork {
+		beginHeadFork(state)
+
+		return
+	}
+
 	if cmd == UICmdEngineAccept {
 		beginAcceptOffer(state)
 
@@ -804,6 +815,9 @@ func uiRequest(state *app, cmd UICmd) (proto.Request, bool) {
 
 	case UICmdHeadNewSeed:
 		return proto.Request{Command: "head.new-seed"}, true
+
+	case UICmdHeadForkable:
+		return proto.Request{Command: "head.forkable"}, true
 
 	case UICmdHeadSaved:
 		return proto.Request{Command: "head.saved"}, true
@@ -1231,6 +1245,12 @@ func applyResult(state *app, result proto.Result) {
 
 	case "chain.restore":
 		applyChainRestore(state, result)
+
+	case "head.forkable":
+		applyHeadForkable(state, result)
+
+	case "head.fork":
+		applyHeadFork(state, result)
 
 	case "vault.create", "vault.unlock":
 		setInputValue(InputPassphrase, "")

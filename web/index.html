@@ -367,6 +367,22 @@
       <section class="cards" id="wallet-cards" aria-label="chain wallets"></section>
       <p class="hint" id="wallet-cards-empty">Run Wallet status in Setup to load the two chain wallets.</p>
 
+      <section class="card">
+        <h3>Split a shared coin to BLAKE</h3>
+        <p class="hint">
+          A coin confirmed before the fork exists on both chains. Splitting spends it on the
+          BLAKE chain, signed SIGHASH_UNIFIED, so its value becomes XBT-only while the BTC side
+          keeps the original — one coin becomes two.
+        </p>
+        <div class="row">
+          <button type="button" data-uicmd="head-forkable">List split candidates</button>
+          <input id="head-fork-outpoint" class="field" placeholder="outpoint" autocomplete="off" spellcheck="false">
+          <input id="head-fork-fee" class="field narrow" type="text" placeholder="1000" autocomplete="off" spellcheck="false">
+          <button type="button" data-uicmd="head-fork">Split to BLAKE</button>
+        </div>
+        <pre id="head-fork-out" class="out" aria-live="polite">not run</pre>
+      </section>
+
       <!-- The state a page-level check reads. -->
       <p class="summary">
         <span class="badge" id="swap-state-badge" data-swap-state="">no swap</span>

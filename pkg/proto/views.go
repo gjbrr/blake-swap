@@ -130,6 +130,44 @@ type ChainRestoreView struct {
 	Rebuilt bool `json:"rebuilt"`
 }
 
+// HeadForkView is the list of shared pre-fork coins a split can fork onto BLAKE.
+//
+// A coin at or below the fork height exists on both chains; forking spends it on
+// BLAKE with SIGHASH_UNIFIED so its value becomes XBT-only. This view is the
+// operator's way to see and pick one to split.
+type HeadForkView struct {
+	// Coins are the split candidates, newest first.
+	Coins []HeadForkCoin `json:"coins"`
+	// Forkable is false when this network has no scheduled fork.
+	Forkable bool `json:"forkable"`
+}
+
+// HeadForkCoin is one split candidate.
+type HeadForkCoin struct {
+	// Outpoint names the coin for the fork command, in wire order.
+	Outpoint string `json:"outpoint"`
+	// Value is the amount in satoshis.
+	Value uint64 `json:"value"`
+	// Height is the confirming block, at or below the fork.
+	Height uint32 `json:"height"`
+	// Chain is the wallet chain that holds it.
+	Chain string `json:"chain"`
+}
+
+// HeadForkResultView is what one split did.
+type HeadForkResultView struct {
+	// TxID is the BLAKE transaction that spent the shared coin, in display order.
+	TxID string `json:"txid"`
+	// Address is where the forked value landed.
+	Address string `json:"address"`
+	// Outpoint is the shared coin that was split.
+	Outpoint string `json:"outpoint"`
+	// Value is the amount sent, in satoshis.
+	Value uint64 `json:"value"`
+	// Fee is the fee paid, in satoshis.
+	Fee uint64 `json:"fee"`
+}
+
 // VaultImportView is what a restore replaced the store with.
 type VaultImportView struct {
 	// Entries and Bytes are the imported store's size. No value, key or passphrase is in

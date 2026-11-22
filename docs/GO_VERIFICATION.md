@@ -186,10 +186,13 @@ The settlement scenarios moved to the two-head harness, where the browser owns t
 | `scripts/verify-market.py` | forward market: publish, take, accept the take, import the match, settle |
 | `scripts/verify-reverse.py` | `btc-for-blake`: the maker reserves the id, the taker creates the secret, both import their side, settle |
 | `scripts/verify-recovery.py` | a funded swap restored from a vault backup in a fresh browser and finished |
+| `scripts/verify-mixed.py` | **CLI on one side, browser on the other**: CLI Alice publishes, browser Bob takes and imports the match, both fund and settle to `COMPLETE` |
+| `scripts/verify-chain-snapshot.py` | the page downloads a per-chain snapshot, restores it through a file input, the head rebuilds; the installed app's OPFS mirror exists; the manifest and service worker are live |
 | `scripts/verify-durable.py`, `verify-persist.py` | the wallet's coins and scan position, and the sealed seeds, across a reload |
 
-The mixed browser/CLI settlement topology is no longer exercised by a browser check. The CLI
-parity walks still cover CLI↔CLI; the browser settles against another browser.
+The mixed topology is a browser proof again. `verify-mixed.py` is the seam a product has to
+cross: the CLI signs with node wallets, the browser with its own head, and they meet only at
+the relay and the chains. See `docs/CHAIN_SNAPSHOTS.md` for the snapshot and install work.
 
 ### The browser can carry a settlement message
 
@@ -317,7 +320,7 @@ port work:
 | `go test ./internal/fuzz/` (seeds) | pass: model, wire, proto, market, keys, NIP-44 and the vault-backup envelope, including the empty-key and one-byte-key cases |
 | `go test -fuzz=FuzzVaultBackupParse -fuzztime 20s` | 1.26M executions, no panic |
 | `python3 scripts/verify-browser.py` | exit 0, 39 PASS: hello, boot gate, encrypted self-test, vault, identity, relays/proxy/wallet names, market read and publish, coordination a–f, settlement transport round trip, engine heights, ignore-match and its reload, the vault export and restore, the activity log, four refusal paths. The browser settlement and reverse-market scenarios moved to `scripts/verify-all.sh`, where the head owns the wallet. |
-| `./scripts/verify-all.sh` | exit 0: heads, swap persist, durable, refund, market, reverse, recovery, provenance, relay-failure — the two-head browser proofs plus the native provenance check |
+| `./scripts/verify-all.sh` | exit 0: heads, swap persist, durable, refund, market, reverse, recovery, provenance, snapshot, mixed, relay-failure — the two-head browser proofs, the CLI/browser seam, the snapshot/install surface, and the native provenance check |
 | `python3 scripts/go_parity.py --check` | `parity manifest: current` |
 | `.venv/bin/python tests/docs_alignment_tests.py` | 11 checks, 0 failures |
 | `.venv/bin/python tests/cli_wiring_tests.py` | 58 subcommands, 0 failures |

@@ -56,6 +56,13 @@ const (
 	UICmdVaultExport UICmd = "vault-export"
 	UICmdVaultImport UICmd = "vault-import"
 
+	// Chain snapshots are public chain data, separate from the vault: one chain
+	// at a time, so a participant can hand over a chain without handing over a
+	// wallet.
+	UICmdChainBackupBTC   UICmd = "chain-backup-btc"
+	UICmdChainBackupBlake UICmd = "chain-backup-blake"
+	UICmdChainRestore     UICmd = "chain-restore"
+
 	UICmdIdentityStatus   UICmd = "identity-status"
 	UICmdIdentitySet      UICmd = "identity-set"
 	UICmdIdentityGenerate UICmd = "identity-generate"
@@ -132,6 +139,7 @@ const (
 	ElementRoundTrip       = "round-trip"
 	ElementVault           = "vault"
 	ElementVaultBackup     = "vault-backup-out"
+	ElementChainBackup     = "chain-backup-out"
 	ElementVaultTest       = "vaulttest"
 	ElementVaultChip       = "vault-chip"
 	ElementIdentity        = "identity"
@@ -202,6 +210,7 @@ const (
 	InputIdentitySecret    = "identity-secret"
 	InputConfirmPassphrase = "confirm-passphrase"
 	InputImportFile        = "import-vault-file"
+	InputChainFile         = "chain-import-file"
 	InputProxyURL          = "proxy-url"
 	InputSwapID            = "swap-id"
 	InputPassphrase        = "passphrase"
@@ -403,6 +412,8 @@ type pendingAction struct {
 const (
 	// promptImportFile asks for the backup's own passphrase and the file it belongs to.
 	promptImportFile = "import-file"
+	// promptChainFile asks for the chain snapshot a restore applies.
+	promptChainFile = "chain-file"
 )
 
 // Domain is the page's event loop. It runs until Stop is closed.
@@ -648,6 +659,24 @@ func handleUI(state *app, link tinyspawn.Duplex[proto.Envelope], seq *uint32, cm
 
 	if cmd == UICmdVaultImport {
 		beginVaultImport(state)
+
+		return
+	}
+
+	if cmd == UICmdChainBackupBTC {
+		beginChainBackup(state, "btc")
+
+		return
+	}
+
+	if cmd == UICmdChainBackupBlake {
+		beginChainBackup(state, "blake")
+
+		return
+	}
+
+	if cmd == UICmdChainRestore {
+		beginChainRestore(state)
 
 		return
 	}
@@ -1196,6 +1225,12 @@ func applyResult(state *app, result proto.Result) {
 
 	case "vault.import":
 		applyVaultImport(state, result)
+
+	case "chain.backup":
+		applyChainBackup(state, result)
+
+	case "chain.restore":
+		applyChainRestore(state, result)
 
 	case "vault.create", "vault.unlock":
 		setInputValue(InputPassphrase, "")

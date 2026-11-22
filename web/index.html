@@ -4,6 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>blake-swap</title>
+  <meta name="theme-color" content="#0b1020">
+  <meta name="description" content="BLAKE and Bitcoin atomic swaps, settled by a browser participant.">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="blake-swap">
   <link rel="stylesheet" href="style.css">
 </head>
 <body data-view="setup">
@@ -453,6 +461,40 @@
           <button type="button" data-uicmd="vault-import">Restore from a backup</button>
         </div>
         <pre id="vault-backup-out" class="out" aria-live="polite">not run</pre>
+      </section>
+
+      <section class="card">
+        <h3>Install</h3>
+        <p class="hint">
+          Installing gives the app its own window and caches the page and both wasm modules, so
+          it opens without the network. It uses the same origin storage as this tab: the vault,
+          the head's wallet and its chain data are one set, and a backup is still the only copy
+          that survives losing the browser's storage.
+        </p>
+        <div class="row">
+          <button type="button" id="install-app" hidden>Install blake-swap</button>
+          <span id="install-state" class="hint">not installed</span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h3>Chain snapshots</h3>
+        <p class="hint">
+          Headers, filter headers and compact filters are public chain data, and each chain
+          is backed up on its own. A snapshot lets another participant start at this tip
+          instead of following the chain again, and restoring one replaces only the chain it
+          names: wallet records and keys are untouched.
+        </p>
+        <div class="row">
+          <button type="button" data-uicmd="chain-backup-btc">Back up the BTC chain</button>
+          <button type="button" data-uicmd="chain-backup-blake">Back up the BLAKE chain</button>
+        </div>
+        <div class="row">
+          <label for="chain-import-file">snapshot file</label>
+          <input id="chain-import-file" type="file" accept=".chain,application/octet-stream">
+          <button type="button" data-uicmd="chain-restore">Restore this snapshot</button>
+        </div>
+        <pre id="chain-backup-out" class="out" aria-live="polite">not run</pre>
       </section>
 
       <section class="card">

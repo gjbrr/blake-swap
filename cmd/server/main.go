@@ -276,8 +276,20 @@ func handler(root string, head *headConfig) http.Handler {
 			w.Header().Set("Content-Type", "application/wasm")
 		case ".js":
 			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		case ".webmanifest":
+			w.Header().Set("Content-Type", "application/manifest+json")
 		case ".html", "":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		}
+
+		// The service worker is the one file a browser must be able to check for
+		// updates on its own schedule: no-store is right for the modules and wrong
+		// here, because it is also what decides whether an installed app can ever
+		// replace its shell. The scope header lets the worker at "/" control the
+		// whole origin, which is where the app is served from.
+		if r.URL.Path == "/sw.js" {
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("Service-Worker-Allowed", "/")
 		}
 
 		// The head configuration is a same-origin script rather than an inline

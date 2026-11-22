@@ -45,6 +45,11 @@ func Domain(_ struct{}, ch Chans) {
 	// in the browser unchanged.
 	engine := newEngineDomain(vault, dialer)
 
+	// A vault export includes the head wallet's own documents: the seed in the
+	// vault rebuilds the keys, and this restores the coins and the scan position
+	// without another pass over the chain.
+	vault.walletSnapshot = engine.walletSnapshot
+
 	// The market's connection is that dialer over the vault's relay list. Its accept path
 	// also needs the engine, because accepting a take creates a swap.
 	market := newMarketDomain(vault, dialer).withEngine(engine.build)

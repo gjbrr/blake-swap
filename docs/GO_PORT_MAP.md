@@ -334,6 +334,8 @@ Five layers. Arrows are import direction; nothing lower imports anything higher.
 | `pkg/coord` | `file_*`/`nostr_*` send/receive | one `Transport` interface: encrypted store spool, or Nostr |
 | `pkg/nostr` | relay client, event cache | relay sessions **over a JS WebSocket bridge**, publish report, `REQ`/`EOSE`, cache |
 | `pkg/platform` | (new) | the JS seams: WebSocket, IndexedDB store, clock, console |
+| `pkg/chainarchive` | (new) | one chain's verified store as bytes: capture from and apply to a neutrino store, with every link proved again on restore |
+| `pkg/opfs` | (new) | the origin private filesystem: one binary file write and read, used for the installed app's chain mirror |
 | `pkg/store` | `save_swap`, spool, bindings | records keyed by (role, swap_id), commit, spool, bindings/selections, tombstones; encrypted at rest |
 | `pkg/swap` | the 58 commands | the typed command API: `New`, `Publish*`, `Receive*`, `Fund*`, `Claim*`, `Refund*`, `Sync*`, `Reconcile`, `Next`, `Dashboard`, `Recover` |
 | `pkg/agent` | `swap_agent.py` | polling loop, allowlist, role checks, step budget |

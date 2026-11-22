@@ -98,6 +98,120 @@
   askPersistentStorage();
 
   /*
+   * ----------------------------------------------------------------- pwa ---
+   *
+   * Installed or not is a fact about the window, not a setting: the manifest's
+   * display mode is what the browser reports, and the app must not guess from a
+   * user agent. The prompt is only offered when the browser fires
+   * beforeinstallprompt, which it does when the app is actually installable.
+   */
+  const standalone =
+    (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) ||
+    window.navigator.standalone === true;
+
+  document.body.dataset.standalone = standalone ? "true" : "false";
+
+  /*
+   * The installed app uses OPFS for its chain mirror. The worker URL carries the
+   * choice because it must be fixed before the first chain store opens. A tab
+   * can ask for the same backend with `?storage=opfs`, which is how the
+   * headless proof exercises the installed app's path.
+   */
+  const requested = new URLSearchParams(window.location.search);
+
+  const useOPFS =
+    standalone || requested.get("storage") === "opfs" || requested.get("opfs") === "1";
+
+  const installButton = document.getElementById("install-app");
+  const installState = document.getElementById("install-state");
+
+  if (standalone && installState) {
+    installState.textContent = "installed";
+  }
+
+  let installPrompt = null;
+
+  window.addEventListener("beforeinstallprompt", (event) => {
+    // Chrome would otherwise show its own mini-infobar; the app's button is the
+    // one that explains what gets cached.
+    event.preventDefault();
+    installPrompt = event;
+
+    if (installButton) installButton.hidden = false;
+  });
+
+  window.addEventListener("appinstalled", () => {
+    installPrompt = null;
+
+    if (installButton) installButton.hidden = true;
+    if (installState) installState.textContent = "installed";
+  });
+
+  if (installButton) {
+    installButton.addEventListener("click", async () => {
+      if (!installPrompt) return;
+
+      installPrompt.prompt();
+
+      try {
+        await installPrompt.userChoice;
+      } catch (error) {
+        console.warn("page: install prompt failed", error);
+      }
+
+      installPrompt = null;
+      installButton.hidden = true;
+    });
+  }
+
+  /*
+   * A chain snapshot is read here, in JavaScript, and handed to Go as base64
+   * text. The read is asynchronous and a 5 MB file is a normal one; doing it in
+   * the page's Go file reader blocks that instance for reasons the browser
+   * decides, while a promise in this script does not block the page at all. Go
+   * reads the global when the confirmation is accepted.
+   */
+  const chainFile = document.getElementById("chain-import-file");
+
+  if (chainFile) {
+    chainFile.addEventListener("change", async () => {
+      window.__BLAKE_SWAP_CHAIN_FILE__ = "";
+      document.body.dataset.chainFileReady = "false";
+
+      const file = chainFile.files && chainFile.files[0];
+
+      if (!file) return;
+
+      try {
+        // The snapshot file is base64 text already; reading it as text is the
+        // whole job. Decoding happens once, in the worker.
+        const text = await file.text();
+
+        window.__BLAKE_SWAP_CHAIN_FILE__ = text;
+        document.body.dataset.chainFileReady = "true";
+        document.body.dataset.chainFileBytes = String(text.length);
+      } catch (error) {
+        console.warn("page: the snapshot file could not be read", error);
+        document.body.dataset.chainFileReady = "false";
+      }
+    });
+  }
+
+  /*
+   * The service worker caches the shell so an installed window opens offline.
+   * It is registered after load so it cannot delay the boot gate, and a browser
+   * without service workers (or a page served over plain http from a non-local
+   * host) simply runs without one.
+   */
+  if ("serviceWorker" in navigator && window.isSecureContext) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker
+        .register("sw.js", { scope: "./" })
+        .catch((error) => console.warn("page: service worker not registered", error));
+    });
+  }
+
+  /*
    * ---------------------------------------------------------------- boot ---
    */
   const boot = (() => {
@@ -211,7 +325,10 @@
 
   let worker;
   try {
-    worker = new Worker("worker.js");
+    // The installed app keeps a recoverable copy of chain data in OPFS, and the
+    // backend is chosen from the worker URL so it is fixed before the first
+    // chain store opens. A tab keeps IndexedDB only.
+    worker = new Worker("worker.js" + (useOPFS ? "?storage=opfs" : ""));
   } catch (err) {
     status("worker-status", "worker failed to start", "state-bad");
     boot.fail("the browser refused to create the service worker: " + err);

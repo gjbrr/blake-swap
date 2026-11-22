@@ -460,6 +460,52 @@ func TestVaultImportFailureLeavesTheVaultAlone(t *testing.T) {
 	}
 }
 
+// TestVaultExportCarriesTheWalletSnapshotSealed: the head wallet's documents travel in
+// the backup, and they travel as ciphertext.
+//
+// The wallet snapshot is the coin table and the scan position. It is exactly the data a
+// backup must restore to make a new browser usable without a rescan, and exactly the data
+// that must never appear in the clear in a file a person may copy.
+func TestVaultExportCarriesTheWalletSnapshotSealed(t *testing.T) {
+	source := populatedVault(t)
+
+	walletState := `{"wallet/btc/vault":"c2VhbGVk","utxo/deadbeef":"Y29pbg=="}`
+
+	source.walletSnapshot = func(context.Context) ([]byte, error) {
+		return []byte(walletState), nil
+	}
+
+	view := exported(t, run(t, source, "vault.export", nil))
+
+	if strings.Contains(view.JSON, walletState) || strings.Contains(view.JSON, "c2VhbGVk") {
+		t.Fatal("the wallet snapshot is in the backup in the clear")
+	}
+
+	target := NewVaultDomain(platform.NewMemoryKV(), nil)
+
+	if result := run(t, target, "vault.import", map[string]string{
+		"confirm": "replace", "passphrase": "export passphrase", "json": view.JSON,
+	}); !result.OK {
+		t.Fatalf("import = %+v", result)
+	}
+
+	if result := run(t, target, "vault.unlock", map[string]string{
+		"passphrase": "export passphrase",
+	}); !result.OK {
+		t.Fatalf("unlock = %+v", result)
+	}
+
+	got, err := target.readSecret(context.Background(), SecretWalletSnapshot)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got != walletState {
+		t.Fatalf("the restored wallet snapshot is %q, want %q", got, walletState)
+	}
+}
+
 // errReplacementRefused is a storage failure that is neither the caller's nor the file's.
 var errReplacementRefused = &replacementError{}
 

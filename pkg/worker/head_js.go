@@ -4,6 +4,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"git.smesh.lol/nostrino/pkg/relay"
 	"git.smesh.lol/nostrino/pkg/tunnel"
 	twdomain "git.smesh.lol/tinywallet/pkg/domain"
+	twstore "git.smesh.lol/tinywallet/pkg/store"
 	"git.smesh.lol/tinywallet/pkg/wallet"
 
 	"github.com/gjbrr/blake-swap/pkg/amount"
@@ -90,6 +92,106 @@ func headRescanFloors(ctx context.Context, records interface {
 // derived wallet documents from being readable as plaintext in a profile dump.
 const headPassphrase = "demo"
 
+// walletSnapshot reads the head wallet's own documents for the vault backup.
+//
+// The documents are the coin table, the scan position and the watch set: the
+// seed can rebuild the keys, but nothing but a rescan can rebuild the coins, and
+// a restored head that already knows its coins is usable at once. They are sealed
+// with the vault by the caller, so this returns plaintext documents and never
+// writes them anywhere itself.
+func (d *engineDomain) walletSnapshot(ctx context.Context) ([]byte, error) {
+	d.headMu.Lock()
+	plan := d.head
+	d.headMu.Unlock()
+
+	if plan == nil {
+		return nil, nil
+	}
+
+	db, err := twstore.OpenIndexedDB("tinywallet-head-" + headSeedTag(plan))
+
+	if err != nil {
+		return nil, fmt.Errorf("head wallet snapshot: %w", err)
+	}
+
+	documents, err := db.Load()
+
+	if err != nil {
+		return nil, fmt.Errorf("head wallet snapshot: %w", err)
+	}
+
+	if len(documents) == 0 {
+		return nil, nil
+	}
+
+	encoded, err := json.Marshal(documents)
+
+	if err != nil {
+		return nil, fmt.Errorf("head wallet snapshot: %w", err)
+	}
+
+	return encoded, nil
+}
+
+// restoreWalletSnapshot writes a backed-up wallet into an empty wallet store.
+//
+// It is called with headMu held, from buildHead. The empty check is the whole
+// safety property: a wallet that this browser already built is newer than any
+// snapshot, and replacing it would lose every coin the snapshot did not know.
+func (d *engineDomain) restoreWalletSnapshot(ctx context.Context, plan *headPlan) error {
+	raw, err := d.vault.readSecret(ctx, SecretWalletSnapshot)
+
+	if err != nil {
+		return fmt.Errorf("head wallet snapshot: %w", err)
+	}
+
+	if raw == "" {
+		return nil
+	}
+
+	documents := map[string][]byte{}
+
+	if err := json.Unmarshal([]byte(raw), &documents); err != nil {
+		return fmt.Errorf("head wallet snapshot: %w", err)
+	}
+
+	if len(documents) == 0 {
+		return nil
+	}
+
+	db, err := twstore.OpenIndexedDB("tinywallet-head-" + headSeedTag(plan))
+
+	if err != nil {
+		return fmt.Errorf("head wallet snapshot: %w", err)
+	}
+
+	existing, err := db.Load()
+
+	if err != nil {
+		return fmt.Errorf("head wallet snapshot: %w", err)
+	}
+
+	if len(existing) > 0 {
+		// The wallet is already here. A snapshot is a copy that may be older, so
+		// the one on disk wins.
+		return nil
+	}
+
+	batch := make([]twstore.Op, 0, len(documents))
+
+	for key, value := range documents {
+		batch = append(batch, twstore.Op{Key: key, Value: value})
+	}
+
+	if err := db.Write(batch); err != nil {
+		return fmt.Errorf("head wallet snapshot: %w", err)
+	}
+
+	println("head: restored " + itoa(uint32(len(documents))) + " wallet documents from the vault")
+
+	return nil
+}
+
 // buildHead assembles the browser head: two tinywallet seeds over two
 // nostrino clients, each behind the domain.Chain adapter, and the same swap
 // engine the headless T1.5 test drives.
@@ -107,15 +209,24 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 		return nil, fmt.Errorf("no head configured")
 	}
 
+	println("head: building " + plan.Network)
+
 	if d.vault == nil || d.vault.store == nil {
 		return nil, fmt.Errorf("the vault is locked")
 	}
 
-	// A rebuilt head must not leave the previous wallet cache flushing to the
-	// same database behind it.
-	if d.headCloser != nil {
-		_ = d.headCloser.Close()
-		d.headCloser = nil
+	// A rebuilt head must not leave the previous wallet cache, chain clients or
+	// chain stores pointing at the databases behind it.
+	d.closeHeadLocked()
+
+	println("head: previous build closed")
+
+	// A restored vault arrives with the head wallet's documents inside it. They
+	// are written back before the cache opens, and only when this browser has no
+	// wallet state yet: a wallet that is already here is newer than the backup by
+	// definition, and overwriting it would lose coins the backup predates.
+	if err := d.restoreWalletSnapshot(ctx, plan); err != nil {
+		return nil, err
 	}
 
 	cache, err := openHeadWalletStore(plan)
@@ -124,6 +235,8 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 		return nil, err
 	}
 
+	println("head: wallet store open")
+
 	d.headCloser = cache
 
 	dom, err := twdomain.New(cache)
@@ -131,6 +244,8 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 	if err != nil {
 		return nil, fmt.Errorf("head domain: %w", err)
 	}
+
+	println("head: wallet domain built")
 
 	// A restored vault has swap records but this browser has no wallet state yet.
 	// Its first scan must start where the swaps started, not at today's tip.
@@ -172,6 +287,22 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 
 		println("head " + name + ": chain store open")
 
+		if d.headStores == nil {
+			d.headStores = map[string]any{}
+		}
+
+		d.headStores[name] = chainStore
+		d.headShutdown = append(d.headShutdown, func() {
+			_ = chainStore.Close(context.Background())
+		})
+
+		// An installed app keeps its chains in OPFS as a recovery copy. An
+		// empty store is seeded from it before the client connects, so a lost
+		// IndexedDB costs the blocks since the last mirror, not the chain.
+		if err := restoreChainMirror(ctx, name, chainStore); err != nil {
+			return nil, err
+		}
+
 		client, err := neutrino.New(neutrino.Config{
 			Profile: source, Store: chainStore,
 			Dial: func(ctx context.Context) (net.Conn, error) {
@@ -190,6 +321,12 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 		}
 
 		println("head " + name + ": connected")
+
+		// The client is closed before its store: the shutdown list runs in
+		// reverse, so this entry is executed first.
+		d.headShutdown = append(d.headShutdown, func() {
+			_ = client.Close()
+		})
 
 		adapter, err := localwallet.NewNostrinoChain(client)
 
@@ -256,6 +393,11 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 		}
 
 		println("head " + name + ": ready")
+
+		// The first build has just verified a chain; an installed app's mirror
+		// should hold it from that moment, not from the first background pass
+		// five minutes later.
+		go d.saveChainMirror(name, plan.Network, chainStore, true)
 
 		light := &localwallet.LightChain{
 			ChainName: name, HRP: plan.HRP,
@@ -383,6 +525,14 @@ func (d *engineDomain) syncHeadServiceOnce() {
 
 		if len(report.New) > 0 {
 			logHeadSync(name, report)
+
+			store, _ := d.headStores[name].(*idbstore.Store)
+			network := ""
+			if d.head != nil {
+				network = d.head.Network
+			}
+
+			go d.saveChainMirror(name, network, store, false)
 		}
 	}
 }
@@ -441,6 +591,20 @@ func (d *engineDomain) headSync(ctx context.Context, request proto.Request) prot
 		}
 
 		logHeadSync(name, report)
+
+		d.headMu.Lock()
+		store, _ := d.headStores[name].(*idbstore.Store)
+		network := ""
+		if d.head != nil {
+			network = d.head.Network
+		}
+		d.headMu.Unlock()
+
+		// The explicit refresh is also the moment the installed app's mirror is
+		// brought up to date; a person who pressed Refresh should not lose the
+		// blocks they just synced. The write runs beside the sync: a slow disk
+		// must not hold the wallet status behind it.
+		go d.saveChainMirror(name, network, store, true)
 	}
 
 	return d.headWalletStatus(ctx, request)

@@ -32,7 +32,7 @@ if [ -z "$GO" ]; then
   fi
 fi
 
-CHECKS=(heads swap persist durable refund market reverse recovery provenance relay-failure)
+CHECKS=(heads swap persist durable refund market reverse recovery provenance snapshot mixed relay-failure)
 
 usage() {
   sed -n '3,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -66,7 +66,7 @@ passed=()
 
 for name in "${WANTED[@]}"; do
   case "$name" in
-    heads|swap|persist|durable|refund|market|reverse|recovery|provenance|relay-failure) ;;
+    heads|swap|persist|durable|refund|market|reverse|recovery|provenance|snapshot|mixed|relay-failure) ;;
     *) echo "verify-all: unknown check $name" >&2; usage >&2; exit 2 ;;
   esac
 
@@ -88,7 +88,11 @@ for name in "${WANTED[@]}"; do
     continue
   fi
 
-  script="scripts/verify-$name.py"
+  if [ "$name" = snapshot ]; then
+    script="scripts/verify-chain-snapshot.py"
+  else
+    script="scripts/verify-$name.py"
+  fi
 
   if [ ! -f "$script" ]; then
     echo "verify-all: $script does not exist" >&2

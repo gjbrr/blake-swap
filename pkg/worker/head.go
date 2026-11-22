@@ -15,6 +15,28 @@ type headPlan struct {
 	Peers map[string]string
 }
 
+// closeHeadLocked closes the built head without forgetting the plan.
+//
+// The wallet cache is flushed first, then the chain clients, then the chain
+// stores: a store closed while its client is still syncing would refuse the
+// syncing client's next write, and a cache closed after its store is gone would
+// lose the last flush.
+func (d *engineDomain) closeHeadLocked() {
+	if d.headCloser != nil {
+		_ = d.headCloser.Close()
+		d.headCloser = nil
+	}
+
+	for index := len(d.headShutdown) - 1; index >= 0; index-- {
+		d.headShutdown[index]()
+	}
+
+	d.headShutdown = nil
+	d.headStores = nil
+	d.headEngine = nil
+	d.headDomain = nil
+}
+
 // resetHead forgets a built head.
 //
 // An imported vault is a different vault: its records, seeds and identity replace
@@ -25,12 +47,7 @@ func (d *engineDomain) resetHead() {
 	d.headMu.Lock()
 	defer d.headMu.Unlock()
 
-	if d.headCloser != nil {
-		_ = d.headCloser.Close()
-		d.headCloser = nil
-	}
+	d.closeHeadLocked()
 
 	d.head = nil
-	d.headEngine = nil
-	d.headDomain = nil
 }

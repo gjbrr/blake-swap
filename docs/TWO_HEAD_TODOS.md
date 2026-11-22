@@ -32,6 +32,9 @@ origins, then hand the operator two panes to assess and simplify.
 | T2.3 | done | T2.2 | swap detail: timeline, next action, funding, claim/refund, recovery, errors | `scripts/verify-swap.py`, `verify-refund.py` and `verify-recovery.py` click the exchange through on both pages: COMPLETE / BLAKE_CLAIMED, both refund states, and a swap finished from a restored vault |
 | T2.4 | done | T2.3 | browser automation of two pages running the T1 scenario | `scripts/verify-swap.py` passes: create, publish, accept, both fundings, both claims, complete; screenshots saved |
 | T2.5 | done | T2.4 | two-pane readiness: one-command harness, two URLs, demo instructions | `make two-head` starts the nodes, relays, gateways and both origins; `docs/TWO_HEAD_DEMO.md` has the URLs and the walk-through; `scripts/verify-all.sh` proves the flow; the operator's UI/UX pass is T3 |
+| T2.6 | done | T2.2 | the CLI on one side and the browser on the other | `scripts/verify-mixed.py`: CLI Alice publishes, browser Bob takes, both import the match, fund and settle to `COMPLETE` over the two relays |
+| T2.7 | done | T2.5 | per-chain snapshots, shareable; the wallet store in the vault backup | `scripts/verify-chain-snapshot.py`: page downloads a BTC snapshot, restores it through a file input, the head rebuilds; `verify-recovery.py` restores a vault whose wallet documents came back without a rescan; `docs/CHAIN_SNAPSHOTS.md` |
+| T2.8 | done | T2.7 | installable PWA; OPFS mirror for the installed app | manifest, icons and a network-first service worker are served and registered; a standalone worker keeps `chain-<chain>.chain` in OPFS and an empty store is seeded from it |
 | T3 | operator | T2.5 | UI layout/workflow assessment and simplification | operator-driven |
 
 ## T1 headless scenario

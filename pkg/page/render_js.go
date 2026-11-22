@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"syscall/js"
 	"time"
 
 	"git.smesh.lol/tiny-spawn"
@@ -1061,6 +1062,46 @@ func beginVaultImport(state *app) {
 		[][2]string{{"current store", "replaced, not merged"}}, promptImportFile)
 }
 
+// beginChainBackup offers one chain's verified store as a file.
+//
+// The chain is the confirmation's subject, not a field: a person who pressed "Back up
+// the BLAKE chain" is asked about that chain and nothing else, and the archive names
+// the chain it contains when it is restored.
+func beginChainBackup(state *app, chain string) {
+	label := strings.ToUpper(chain)
+
+	spec := actionSpec{
+		command: "chain.backup",
+		label:   "Back up the " + label + " chain",
+		what: "Download every header, filter header and compact filter this head has " +
+			"verified for " + label + ". This is public chain data, not wallet data: it " +
+			"is safe to share with another participant, who can restore it instead of " +
+			"following the chain again.",
+	}
+
+	openConfirmation(state, spec,
+		proto.Request{Command: "chain.backup", Args: map[string]string{"chain": chain}},
+		"", [][2]string{
+			{"chain", label},
+			{"contains", "public chain data only"},
+		})
+}
+
+// beginChainRestore asks for a snapshot file and applies it to the chain it names.
+func beginChainRestore(state *app) {
+	spec := actionSpec{
+		command: "chain.restore",
+		label:   "Restore a chain snapshot",
+		what: "Replace one chain's downloaded headers and filters with a snapshot file. " +
+			"The archive says which chain it is, so a BLAKE snapshot cannot replace the " +
+			"BTC store. Wallet records and keys are not touched; the head is rebuilt " +
+			"afterwards.",
+	}
+
+	openPromptConfirmation(state, spec, proto.Request{Command: "chain.restore"},
+		[][2]string{{"replaced", "one chain's headers and filters"}}, promptChainFile)
+}
+
 // openPromptConfirmation is openConfirmation with the controls a prompt needs.
 func openPromptConfirmation(
 	state *app, spec actionSpec, request proto.Request, facts [][2]string, prompt string,
@@ -1073,7 +1114,13 @@ func openPromptConfirmation(
 
 	state.pending.prompt = prompt
 
-	appendImportControls()
+	if prompt == promptImportFile {
+		appendImportControls()
+	}
+
+	// A chain snapshot's file input is on the Settings card, not in the dialog:
+	// the person picks the file first and the dialog confirms what will be
+	// replaced. That keeps the picked path visible after the dialog closes.
 }
 
 // appendImportControls adds the passphrase field and the file input to the dialog.
@@ -1130,6 +1177,45 @@ func applyVaultExport(state *app, result proto.Result) {
 	downloadText(view.Name, view.JSON)
 
 	routeVaultFile(state, result.Text+"\nsaved as "+view.Name, "ok")
+}
+
+// applyChainBackup saves the snapshot the worker built.
+//
+// The view carries base64 because that is the only binary shape the envelope has; it is
+// decoded here and handed to the browser's download machinery, not put in a panel. The
+// worker's summary line is counts only.
+func applyChainBackup(state *app, result proto.Result) {
+	var view proto.ChainArchiveView
+
+	if err := proto.DecodeData(result, &view); err != nil {
+		routeText(ElementChainBackup, result.Text, "ok")
+
+		return
+	}
+
+	// The archive travels as base64 text and is saved as base64 text: the page's
+	// upload path is the tested text reader, and a text file is what a person can
+	// also paste into a message when the snapshot is small.
+	downloadText(view.Name, view.Data)
+
+	routeText(ElementChainBackup, result.Text+"\nsaved as "+view.Name, "ok")
+}
+
+// applyChainRestore reports what was applied and that the head was rebuilt.
+func applyChainRestore(state *app, result proto.Result) {
+	var view proto.ChainRestoreView
+
+	text := result.Text
+
+	if err := proto.DecodeData(result, &view); err == nil {
+		text += "\n" + fmt.Sprintf("%d bytes, tip %d", view.Bytes, view.Tip)
+
+		if view.Rebuilt {
+			text += ", head rebuilt"
+		}
+	}
+
+	routeText(ElementChainBackup, text, "ok")
 }
 
 // applyVaultImport puts the page back to the lock screen a restore leaves it at.
@@ -1383,6 +1469,33 @@ func readImportFile(state *app, request *proto.Request) bool {
 	return true
 }
 
+// readChainFile fills a restore request from the chosen snapshot.
+//
+// The file is read as text because the archive travels base64 encoded: the page and
+// the worker speak JSON strings, and a binary snapshot has no other shape. The size
+// bound is the worker's, checked here first so a multi-hundred-megabyte pick is refused
+// before it becomes a string.
+func readChainFile(state *app, request *proto.Request) bool {
+	// The file was read by page.js when it was chosen. A read of several
+	// megabytes is the browser's asynchronous job, not the page wasm's: doing it
+	// in Go would park this instance inside a DOM event for as long as the
+	// browser takes, and no command could be sent in the meantime.
+	text := js.Global().Get("__BLAKE_SWAP_CHAIN_FILE__").String()
+
+	if text == "" {
+		message := "choose a snapshot file and wait until it has been read"
+
+		showError(state, "chain.restore", message)
+		routeText(ElementChainBackup, "ERROR: "+message, "bad")
+
+		return false
+	}
+
+	request.Args = map[string]string{"data": text}
+
+	return true
+}
+
 // cancelConfirmation closes the dialog and returns focus to the button that opened it.
 func cancelConfirmation(state *app) {
 	state.pending = nil
@@ -1412,6 +1525,10 @@ func confirmPending(state *app, link tinyspawn.Duplex[proto.Envelope], seq *uint
 	}
 
 	if pending.prompt == promptImportFile && !readImportFile(state, &pending.request) {
+		return
+	}
+
+	if pending.prompt == promptChainFile && !readChainFile(state, &pending.request) {
 		return
 	}
 

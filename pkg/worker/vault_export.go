@@ -70,6 +70,30 @@ func (d *vaultDomain) exportVault(ctx context.Context, request proto.Request) pr
 		return proto.Result{Command: request.Command, Error: "the vault is locked"}
 	}
 
+	// The head wallet's documents are written into the sealed store first, so the
+	// snapshot below carries them as ciphertext like everything else. A backup that
+	// held them in the clear would be a backup that leaked a wallet to anyone the
+	// file reached.
+	if d.walletSnapshot != nil && d.store != nil {
+		blob, err := d.walletSnapshot(ctx)
+
+		if err != nil {
+			return failed(request.Command, err)
+		}
+
+		if len(blob) > 0 {
+			if len(blob) > vaultbackup.MaxValueBytes {
+				return failed(request.Command, fmt.Errorf(
+					"the head wallet state is %d bytes, more than the %d one vault value holds",
+					len(blob), vaultbackup.MaxValueBytes))
+			}
+
+			if err := d.writeSecret(ctx, SecretWalletSnapshot, string(blob)); err != nil {
+				return failed(request.Command, err)
+			}
+		}
+	}
+
 	entries, err := d.snapshotVault(ctx)
 
 	if err != nil {

@@ -96,6 +96,40 @@ type VaultExportView struct {
 	Bytes   int `json:"bytes"`
 }
 
+// ChainArchiveView is one chain snapshot, ready for the page to save.
+//
+// A chain snapshot is public data: headers, filter headers and compact filters
+// are what every peer serves, and the filters are committed to by the headers.
+// That is why it can be handed to another participant. The wallet's own state is
+// not in it; see the vault backup for the part that is private.
+type ChainArchiveView struct {
+	// Chain is "btc" or "blake".
+	Chain string `json:"chain"`
+	// Name is the file name a download is offered under.
+	Name string `json:"name"`
+	// Data is the archive, base64 encoded. It is binary, so a JSON string is the
+	// only shape the page transport has.
+	Data string `json:"data"`
+	// Counts and Bytes describe the file without decoding it.
+	Counts string `json:"counts"`
+	Bytes  int    `json:"bytes"`
+	// Tip is the highest header height in the snapshot.
+	Tip uint32 `json:"tip"`
+}
+
+// ChainRestoreView is what a restore applied.
+type ChainRestoreView struct {
+	// Chain is the chain the archive named and that was replaced.
+	Chain string `json:"chain"`
+	// Counts, Tip and Bytes describe the restored snapshot.
+	Counts string `json:"counts"`
+	Tip    uint32 `json:"tip"`
+	Bytes  int    `json:"bytes"`
+	// Rebuilt is whether the head was built again after the restore, so the next
+	// command answers from the restored chain.
+	Rebuilt bool `json:"rebuilt"`
+}
+
 // VaultImportView is what a restore replaced the store with.
 type VaultImportView struct {
 	// Entries and Bytes are the imported store's size. No value, key or passphrase is in

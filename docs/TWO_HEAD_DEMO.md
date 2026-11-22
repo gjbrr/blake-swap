@@ -45,6 +45,21 @@ start.
    then mine one block on each chain from the same wallets, and press
    **Refresh wallets** (the page also refreshes every 20 seconds).
 
+## Backing up and moving a head
+
+- **Vault backup** (Settings) holds the sealed records, the identity and the head
+  wallet's coin table and scan position. Restoring it in a fresh browser gives
+  that browser the coins without a rescan; the full rules are in
+  `CHAIN_SNAPSHOTS.md`.
+- **Chain snapshots** are per chain and public: *Back up the BTC chain* downloads
+  `regtest-btc-<tip>.chain`, and another participant can restore it with *Restore
+  a chain snapshot* to start at that tip instead of verifying 28k headers again.
+- **Install** (Settings) turns the origin into an app. The installed app keeps one
+  OPFS copy per chain and uses it when IndexedDB is empty. OPFS is still origin
+  storage: the vault export is the copy that survives losing it.
+- The chain snapshot card is also the fastest way to bring a fresh test browser
+  up to the rig's tip: restore then Refresh wallets.
+
 The demo fixture is **development only**. The product path is the one on the
 page: create a new seed with **New seed**, or paste an existing phrase; either
 way the seeds are sealed in the vault and reused on the next load. The fixture

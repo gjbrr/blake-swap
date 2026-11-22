@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	twdomain "git.smesh.lol/tinywallet/pkg/domain"
 	"git.smesh.lol/tinywallet/pkg/mnemonic"
@@ -31,6 +32,10 @@ const (
 	SecretIdentity = "identity"
 	// SecretProxy is the app server's proxy base URL, such as http://127.0.0.1:8787.
 	SecretProxy = "proxy"
+	// SecretWalletSnapshot is the head wallet's coin table and scan state, sealed
+	// with the vault. It is what makes a restored head usable without rescanning
+	// the swaps' history: the seed rebuilds the keys, this restores the coins.
+	SecretWalletSnapshot = "head.wallet_snapshot"
 )
 
 // The vault values holding this participant's wallet names.
@@ -86,6 +91,19 @@ type engineDomain struct {
 	headMu sync.Mutex
 	// headLoop is whether the background chain service has been started.
 	headLoop bool
+	// headShutdown closes the built head's chain clients and stores, in the
+	// reverse order they were opened. It is a list of funcs rather than a
+	// concrete store because the chain store type exists only in the wasm
+	// build.
+	headShutdown []func()
+	// headStores keeps the two chain store handles a snapshot reads. The value
+	// is the wasm store; only the wasm code asserts it.
+	headStores map[string]any
+	// mirrorMu guards mirrorAt, the last time each chain's OPFS mirror was
+	// written. The mirror is an installed app's recoverable copy of chain data,
+	// not a live store, so it is throttled rather than written per block.
+	mirrorMu sync.Mutex
+	mirrorAt map[string]time.Time
 	vault    *vaultDomain
 	// dialer is the relay seam the engine's coordination transport is built over. It
 	// is the browser's own WebSocket, injectable so the domain can be tested.
@@ -148,6 +166,16 @@ func (d *engineDomain) Handle(ctx context.Context, request proto.Request) proto.
 		}
 
 		return proto.Result{Command: request.Command, OK: true, Text: phrase}
+	}
+
+	// Chain snapshots act on a built head's two chain stores, so they need the
+	// plan and the vault but no swap id.
+	if request.Command == "chain.backup" {
+		return d.chainBackup(ctx, request)
+	}
+
+	if request.Command == "chain.restore" {
+		return d.chainRestore(ctx, request)
 	}
 
 	if request.Command == "head.sync" {

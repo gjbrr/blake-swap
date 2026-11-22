@@ -36,6 +36,10 @@ type vaultDomain struct {
 	// configured. It is memory only: where this document was loaded from is not a
 	// setting worth sealing, and it must never overwrite one the operator chose.
 	defaultProxy string
+	// walletSnapshot reads the head wallet's own documents for a backup. It is nil
+	// when the build has no head: a node-wallet participant's coins are the node's,
+	// and the vault already says which wallets to ask for.
+	walletSnapshot func(context.Context) ([]byte, error)
 }
 
 // NewVaultDomain builds a vault domain over any KV and entropy source.
@@ -677,6 +681,8 @@ func handleCommand(
 		return proto.Result{Command: "", Error: err.Error()}
 	}
 
+	println("worker: command " + request.Command)
+
 	result := dispatchToDomain(ctx, vault, engine, market, settlement, request)
 
 	// The one place an activity entry is written: after the domain answered, before the
@@ -714,7 +720,9 @@ func dispatchToDomain(
 		}
 
 		return result
-	case strings.HasPrefix(request.Command, "engine."), strings.HasPrefix(request.Command, "head."):
+	case strings.HasPrefix(request.Command, "engine."),
+		strings.HasPrefix(request.Command, "head."),
+		strings.HasPrefix(request.Command, "chain."):
 		return engine.Handle(ctx, request)
 	case strings.HasPrefix(request.Command, "market."):
 		if market == nil {

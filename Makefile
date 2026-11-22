@@ -76,7 +76,11 @@ test:
 # accidentally depends on something TinyGo lacks gets caught here rather than
 # at browser runtime.
 wasmtest:
-	$(TINYGO) test -target=wasm $(WASM_TEST_PKGS)
+	# One build job at a time: wasm-opt and the asyncify pass are the memory
+	# peak, and TinyGo's default of 8 parallel jobs would run several of them
+	# together. The packages are small; the wall time is dominated by the
+	# biggest single binary, not by the number of jobs.
+	$(TINYGO) test -target=wasm -p 1 $(WASM_TEST_PKGS)
 
 fmt:
 	$(GO) fmt ./pkg/... ./cmd/...

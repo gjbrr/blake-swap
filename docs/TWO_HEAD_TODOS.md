@@ -282,6 +282,8 @@ process on purpose.
 | `scripts/verify-market.py` | make/take through the market: publish, take, accept the take, import the match, then the same swap to COMPLETE |
 | `scripts/verify-reverse.py` | the btc-for-blake direction between two browsers: the maker reserves, the taker creates the secret, both import their side, and the swap completes |
 | `scripts/verify-recovery.py` | a funded swap restored from a vault backup in a fresh browser, the recovery plan naming both HTLCs, swap finished against the unchanged counterparty |
+| `scripts/verify-mixed.py` | the CLI on one side and the browser on the other: CLI Alice publishes, browser Bob takes, both import the match, fund and settle to COMPLETE |
+| `scripts/verify-chain-snapshot.py` | per-chain snapshot: page download, restore through a file input, head rebuild, the installed app's OPFS mirror, manifest and service worker |
 | `scripts/verify-relay-failure.py` | one rendezvous relay killed mid-swap, the swap finished over the other, relay restarted |
 
 `scripts/verify-all.sh` runs them in order (plus the native provenance check),
@@ -327,8 +329,8 @@ the node is busy; a retry on an idle rig passed.
 
 ## Last verification runs
 
-`scripts/verify-all.sh` covers ten checks: heads, swap, persist, durable, refund,
-market, reverse, recovery, provenance, relay-failure.
+`scripts/verify-all.sh` covers twelve checks: heads, swap, persist, durable,
+refund, market, reverse, recovery, provenance, snapshot, mixed, relay-failure.
 
 - 2026-11-21, the nine checks the suite had then: **all passed** (heads, swap,
   persist, durable, refund, market, recovery, provenance, relay-failure).
@@ -345,6 +347,13 @@ market, reverse, recovery, provenance, relay-failure.
 - `make wasmtest` passed in 8m55s over the 28 wasm-testable packages, after
   aliasing the worker's tinywallet domain import (a test file's package-level
   `domain` variable collided with it under TinyGo).
+- 2026-11-22, the storage and install batch (`docs/CHAIN_SNAPSHOTS.md`):
+  `verify-chain-snapshot.py` (download, restore, head rebuild, the OPFS mirror,
+  the manifest and the service worker) and `verify-mixed.py` (CLI Alice and
+  browser Bob to COMPLETE) both pass on the final build. `verify-recovery.py`
+  passes again with the wallet documents now travelling inside the backup, and
+  `verify-browser.py` still passes its 39 checks. `pkg/chainarchive` and the
+  wallet-snapshot export have native unit tests.
 
 The provenance step failed once inside the runner because the host `GOROOT`
 pointed at a directory that does not exist; the runner now prefers the project

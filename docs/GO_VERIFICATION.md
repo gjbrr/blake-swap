@@ -292,7 +292,10 @@ port work:
   `scripts/verify-recovery.py` restores a funded swap in a fresh browser, the recovery plan
   builds and signs the participant's refund and prints `(solvable)`, and the swap then
   completes from that wallet. tinywallet's `Domain.Rewind` is what lets an imported
-  descriptor see a funding block that was scanned before the watch existed.
+  descriptor see a funding block that was scanned before the watch existed. The backup
+  itself now carries the head wallet's documents (the coin table and scan position)
+  sealed with the vault, so a restored head has its coins without another scan. See
+  `docs/CHAIN_SNAPSHOTS.md`.
 - **Rig-driven packages must not run concurrently.** The suites in
   `internal/rigsuites` and the CLI's parity walk both drive the one regtest rig: mining
   blocks and funding HTLCs from two packages at once makes each of them describe a

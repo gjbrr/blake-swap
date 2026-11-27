@@ -746,6 +746,20 @@ func dispatchToDomain(
 			engine.resetHead()
 		}
 
+		//
+		// A sealed head is rebuilt on unlock. Without this a reload starts in node
+		// mode and the first commands ask a static host for /rpc/, so the operator
+		// has to reconnect a head that was already saved. A failure to connect is
+		// reported on the result rather than replacing it: the vault did unlock, and
+		// the head retries on the next command.
+		//
+		if request.Command == "vault.unlock" && result.OK && engine != nil {
+			if restored, err := engine.restoreHead(ctx); restored && err != nil {
+				result.Text += "\n" + err.Error()
+				logf("head: " + err.Error())
+			}
+		}
+
 		return result
 	case strings.HasPrefix(request.Command, "engine."),
 		strings.HasPrefix(request.Command, "head."),

@@ -79,8 +79,9 @@
       </dl>
     </header>
 
-    <!-- The busy line names the one command in flight. It is the visible half of
-         the rule that one command runs at a time. -->
+    <!-- The busy line names the one command in flight. It is the text of the
+         working veil, which covers the whole document while a command runs, so
+         a tap cannot land in the gap between two commands. -->
     <p id="busy-line" class="busy" role="status" aria-live="polite" hidden></p>
 
     <!-- Errors are inline and persistent until dismissed. alert() is never used. -->
@@ -673,6 +674,16 @@
       </div>
     </form>
   </dialog>
+
+  <!-- The working veil. It is inert (a div, not a button) and covers the app
+       while a command is in flight, so a second tap is impossible rather than
+       merely ignored. The spinner is decoration; the text says what is running. -->
+  <div id="working" class="working" role="status" aria-live="polite" hidden>
+    <div class="working-box">
+      <span class="spinner" aria-hidden="true"></span>
+      <span id="working-text" class="working-text">working</span>
+    </div>
+  </div>
 
   <script src="wasm_exec.js"></script>
   <script src="page.js"></script>

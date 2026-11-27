@@ -1719,6 +1719,57 @@ func (d *engineDomain) configureHead(ctx context.Context, request proto.Request)
 	}
 }
 
+// restoreHead rebuilds the head plan from the sealed values and connects it.
+//
+// The plan is sealed so a reload needs only the vault passphrase, but nothing read
+// it back: configureHead wrote the phrases, peers, network and prefix, and a fresh
+// page load started in node mode until the operator pressed Connect head again. A
+// head that has to be reconnected after every reload is a head that spends its first
+// commands asking a static host for /rpc/ and failing.
+//
+// It reports whether a head was restored, so a caller can tell "no head is saved"
+// from "the saved head failed to build".
+func (d *engineDomain) restoreHead(ctx context.Context) (bool, error) {
+	if d.vault == nil || d.vault.store == nil {
+		return false, nil
+	}
+
+	if d.head != nil {
+		return true, nil
+	}
+
+	btc, _ := d.vault.readSecret(ctx, headSecretBTCPhrase)
+	blake, _ := d.vault.readSecret(ctx, headSecretBlakePhrase)
+	btcPeer, _ := d.vault.readSecret(ctx, headSecretBTCPeer)
+	blakePeer, _ := d.vault.readSecret(ctx, headSecretBlakePeer)
+
+	if btc == "" || blake == "" || btcPeer == "" || blakePeer == "" {
+		return false, nil
+	}
+
+	network, _ := d.vault.readSecret(ctx, headSecretNetwork)
+	hrp, _ := d.vault.readSecret(ctx, headSecretHRP)
+	relay, _ := d.vault.readSecret(ctx, headSecretRelay)
+
+	d.head = &headPlan{
+		Network: network,
+		HRP:     hrp,
+		Relay:   relay,
+		Phrases: map[string]string{"btc": btc, "blake": blake},
+		Peers:   map[string]string{"btc": btcPeer, "blake": blakePeer},
+	}
+	d.headEngine = nil
+	d.headDomain = nil
+
+	if _, err := d.build(ctx); err != nil {
+		// The plan is kept: a gateway that is down is not a configuration that is
+		// wrong, and the next command retries the build.
+		return true, fmt.Errorf("saved head did not connect: %w", err)
+	}
+
+	return true, nil
+}
+
 // headSaved reports whether the vault holds the head's seeds and gateways.
 //
 // It says only whether the values exist, never what they are: the page uses it

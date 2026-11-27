@@ -79,11 +79,19 @@ func renderAck(e proto.Envelope) {
 	markVerified()
 }
 
-// setBusy names the command in flight.
+// setBusy names the command in flight and raises the working veil.
+//
+// The veil is the rule made physical: while a command runs the whole document is
+// covered by an inert layer, so a second tap cannot be made at all. That is better
+// than refusing one, because a refusal the operator did not see is a tap that
+// vanished.
 func setBusy(state *app, text string) {
 	jsSetBodyAttr(BusyAttribute, "true")
 	setText(ElementBusy, text)
 	toggle(ElementBusy, true)
+	setText(ElementWorkingText, text)
+	toggle(ElementWorking, true)
+	jsSetBodyAttr("data-working", "true")
 }
 
 // clearBusy returns the page to idle.
@@ -91,6 +99,8 @@ func clearBusy(state *app) {
 	jsSetBodyAttr(BusyAttribute, "false")
 	setText(ElementBusy, "")
 	toggle(ElementBusy, false)
+	toggle(ElementWorking, false)
+	jsSetBodyAttr("data-working", "false")
 }
 
 // showError displays a refusal inline, where it stays until dismissed or retried.

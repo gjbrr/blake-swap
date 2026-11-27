@@ -167,6 +167,8 @@ const (
 	ElementAlertCommand    = "alert-command"
 	ElementAlertText       = "alert-text"
 	ElementBusy            = "busy-line"
+	ElementWorking         = "working"
+	ElementWorkingText     = "working-text"
 
 	ElementIdentityOnce  = "identity-secret-once"
 	ElementIdentityValue = "identity-secret-value"
@@ -532,11 +534,10 @@ func handleUI(state *app, link tinyspawn.Duplex[proto.Envelope], seq *uint32, cm
 	// names what is in flight and says the tap was not run, so the next tap is informed.
 	//
 	if state.busy {
+		// The veil makes this unreachable from a pointer or keyboard, so a tap that
+		// arrives anyway is a synthetic or replayed event. It is logged rather than
+		// explained on screen: the operator cannot have made it.
 		consoleLog("page: ignoring " + cmd + " while another command is in flight")
-
-		if state.busyCommand != "" {
-			setBusy(state, "not run: "+cmd+" (waiting for "+state.busyCommand+")")
-		}
 
 		return
 	}

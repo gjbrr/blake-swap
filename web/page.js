@@ -667,7 +667,7 @@
    * starts: go.run() does not return while main() is alive, so a poll placed
    * after it would never run.
    */
-  setInterval(() => {
+setInterval(() => {
     if (!deliver && globalThis.__tinylink_deliver) {
       deliver = globalThis.__tinylink_deliver;
       trace("deliver hook connected, pending=" + pending.length);

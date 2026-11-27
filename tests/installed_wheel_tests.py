@@ -215,6 +215,16 @@ class CleanInstall:
         )
 
         #
+        # This suite builds and runs from a copy under /tmp, so coverage of
+        # that copy would be recorded at a path the report cannot map back to
+        # src/, and the pip build subprocess can leave a corrupt data file
+        # behind. Packaging is not engine coverage: its subprocesses run with
+        # the coverage environment stripped.
+        #
+        result.pop("COVERAGE_PROCESS_START", None)
+        result.pop("COVERAGE_FILE", None)
+
+        #
         # Do not allow the source checkout's node/state settings to make
         # this test accidentally depend on Gary's machine, the regtest rig,
         # or a CI runner's integration-test environment.

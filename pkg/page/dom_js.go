@@ -257,6 +257,22 @@ func jsSetBodyAttr(name, value string) {
 	js.Global().Get("document").Get("body").Call("setAttribute", name, value)
 }
 
+// bodyAttr reads one document attribute, empty when it is absent.
+func bodyAttr(name string) string {
+	value := js.Global().Get("document").Get("body").Call("getAttribute", name)
+
+	if value.Type() != js.TypeString {
+		return ""
+	}
+
+	return value.String()
+}
+
+// bodySetAttr writes one document attribute.
+func bodySetAttr(name, value string) {
+	js.Global().Get("document").Get("body").Call("setAttribute", name, value)
+}
+
 // documentOrigin is where this document was loaded from.
 func documentOrigin() string {
 	origin := js.Global().Get("location").Get("origin")

@@ -426,6 +426,47 @@
   });
 
   /*
+   * ------------------------------------------------------- stuck-command ---
+   *
+   * A command whose answer never arrives leaves the working veil up with nothing
+   * to lower it: the veil is raised for the document and only a result clears it.
+   * A spinner that cannot end is a lie, so after 30 seconds the veil says what it
+   * is waiting for and offers a way out, and the same sentence goes to the trace
+   * because a lost result is the fault worth fixing.
+   */
+  const STUCK_MS = 30000;
+
+  const watchStuck = () => {
+    const body = document.body;
+    if (!body || body.dataset.working !== "true") return;
+
+    const command = body.dataset.workingCommand || "a command";
+    const text = document.getElementById("working-text");
+    const cancel = document.getElementById("working-cancel");
+
+    if (text && !text.dataset.stuck) {
+      text.dataset.stuck = "true";
+      text.textContent = "still waiting for " + command;
+      trace("page: no answer for " + command + " after " + STUCK_MS + "ms");
+      console.warn("page: no answer for " + command + " after " + STUCK_MS + "ms");
+    }
+
+    if (cancel) cancel.hidden = false;
+  };
+
+  if (document.getElementById("working-cancel")) {
+    document.getElementById("working-cancel").addEventListener("click", (event) => {
+      event.stopPropagation();
+
+      if (globalThis.__tinylink_ui) {
+        globalThis.__tinylink_ui("dismiss-busy");
+      }
+    });
+  }
+
+  setInterval(watchStuck, 2000);
+
+  /*
    * ?autoping=N clicks the button N times shortly after the app opens. It
    * exists so the headless check can exercise the UI command channel and a
    * second round trip without a browser driver.

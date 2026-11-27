@@ -52,6 +52,10 @@ const (
 
 	UICmdVaultCreate UICmd = "vault-create"
 	UICmdVaultReset  UICmd = "vault-reset"
+	// UICmdDismissBusy is the veil's own escape hatch. It is handled by the page and
+	// never reaches the worker, because a stuck veil means the worker is the side that
+	// stopped answering.
+	UICmdDismissBusy UICmd = "dismiss-busy"
 	UICmdVaultUnlock UICmd = "vault-unlock"
 	UICmdVaultLock   UICmd = "vault-lock"
 	UICmdVaultExport UICmd = "vault-export"
@@ -538,6 +542,16 @@ func handleUI(state *app, link tinyspawn.Duplex[proto.Envelope], seq *uint32, cm
 		// arrives anyway is a synthetic or replayed event. It is logged rather than
 		// explained on screen: the operator cannot have made it.
 		consoleLog("page: ignoring " + cmd + " while another command is in flight")
+
+		return
+	}
+
+	if cmd == UICmdDismissBusy {
+		state.busy = false
+		state.inflight = 0
+		state.busyCommand = ""
+		clearBusy(state)
+		showError(state, "", "the page stopped waiting for an answer; press the action again")
 
 		return
 	}

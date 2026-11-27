@@ -89,9 +89,21 @@ func setBusy(state *app, text string) {
 	jsSetBodyAttr(BusyAttribute, "true")
 	setText(ElementBusy, text)
 	toggle(ElementBusy, true)
+
+	//
+	// The veil is for work the operator started, and it holds the whole document,
+	// so raising it before the boot gate has lifted puts it over the gate: the
+	// page then shows a loading surface that covers the one that is actually
+	// loading. Until the boot is complete the gate is the only spinner.
+	//
+	if bodyAttr("data-boot-complete") != "true" {
+		return
+	}
+
 	setText(ElementWorkingText, text)
 	toggle(ElementWorking, true)
 	jsSetBodyAttr("data-working", "true")
+	bodySetAttr("data-working-command", state.busyCommand)
 }
 
 // clearBusy returns the page to idle.
@@ -101,6 +113,7 @@ func clearBusy(state *app) {
 	toggle(ElementBusy, false)
 	toggle(ElementWorking, false)
 	jsSetBodyAttr("data-working", "false")
+	bodySetAttr("data-working-command", "")
 }
 
 // showError displays a refusal inline, where it stays until dismissed or retried.

@@ -558,3 +558,14 @@ button.danger { border-color: #7a2f2f; }
 @media (prefers-reduced-motion: reduce) {
   .spinner { animation-duration: 2.4s; }
 }
+
+.working-cancel {
+  margin-left: 0.4rem;
+  padding: 0.2rem 0.6rem;
+  font: inherit;
+  color: var(--fg, #c9d1d9);
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 0.4rem;
+  cursor: pointer;
+}

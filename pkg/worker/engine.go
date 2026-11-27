@@ -1628,12 +1628,15 @@ func (d *engineDomain) configureHead(ctx context.Context, request proto.Request)
 		}
 	}
 
+	// Mainnet is the default because the deployed app is a mainnet client. The
+	// development rig names regtest explicitly through -head-config, so a head
+	// that says nothing about its network is not the rig.
 	if plan.Network == "" {
-		plan.Network = "regtest"
+		plan.Network = "mainnet"
 	}
 
 	if plan.HRP == "" {
-		plan.HRP = "bcrt"
+		plan.HRP = "bc"
 	}
 
 	for _, name := range []string{"btc", "blake"} {

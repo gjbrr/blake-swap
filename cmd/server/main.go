@@ -244,11 +244,11 @@ func loadHeadConfig(label, path string) (*headConfig, error) {
 	}
 
 	if config.Network == "" {
-		config.Network = "regtest"
+		config.Network = "mainnet"
 	}
 
 	if config.HRP == "" {
-		config.HRP = "bcrt"
+		config.HRP = "bc"
 	}
 
 	return config, nil

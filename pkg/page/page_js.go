@@ -74,6 +74,7 @@ const (
 	UICmdWalletsSet    UICmd = "wallets-set"
 
 	UICmdHeadConfigure UICmd = "head-configure"
+	UICmdHeadDiscover  UICmd = "head-discover"
 	UICmdHeadSync      UICmd = "head-sync"
 	UICmdHeadNewSeed   UICmd = "head-new-seed"
 	UICmdHeadSaved     UICmd = "head-saved"
@@ -228,6 +229,9 @@ const (
 	InputHeadBlakePeer   = "head-blake-peer"
 	InputHeadNetwork     = "head-network"
 	InputHeadHRP         = "head-hrp"
+	InputHeadRelay       = "head-relay"
+	SelectHeadBTCGateway = "head-btc-gateway"
+	SelectHeadBlakeGW    = "head-blake-gateway"
 
 	InputCoordBlake = "coord-blake"
 	InputCoordSats  = "coord-sats"
@@ -826,15 +830,42 @@ func uiRequest(state *app, cmd UICmd) (proto.Request, bool) {
 		return proto.Request{Command: "head.sync"}, true
 
 	case UICmdHeadConfigure:
+		//
+		// A gateway chosen in the selector is a peer: it names exactly the back
+		// end the operator picked, so the worker dials it rather than running
+		// discovery again and possibly choosing differently. The pinned peer
+		// field wins over the selector when both are set, because a typed URI
+		// is the more deliberate statement.
+		//
+		btcPeer := inputValue(InputHeadBTCPeer)
+		if btcPeer == "" {
+			btcPeer = chosenOption(SelectHeadBTCGateway)
+		}
+
+		blakePeer := inputValue(InputHeadBlakePeer)
+		if blakePeer == "" {
+			blakePeer = chosenOption(SelectHeadBlakeGW)
+		}
+
 		return proto.Request{
 			Command: "head.configure",
 			Args: map[string]string{
 				"btc_phrase":   inputValue(InputHeadBTCPhrase),
 				"blake_phrase": inputValue(InputHeadBlakePhrase),
-				"btc_peer":     inputValue(InputHeadBTCPeer),
-				"blake_peer":   inputValue(InputHeadBlakePeer),
+				"btc_peer":     btcPeer,
+				"blake_peer":   blakePeer,
+				"relay":        inputValue(InputHeadRelay),
 				"network":      inputValue(InputHeadNetwork),
 				"hrp":          inputValue(InputHeadHRP),
+			},
+		}, true
+
+	case UICmdHeadDiscover:
+		return proto.Request{
+			Command: "head.discover",
+			Args: map[string]string{
+				"relay": inputValue(InputHeadRelay),
+				"json":  "1",
 			},
 		}, true
 
@@ -1334,6 +1365,9 @@ func applyResult(state *app, result proto.Result) {
 		setInputValue(InputHeadBlakePhrase, "")
 		routeText(ElementHeadOut, result.Text, "ok")
 		mark("data-head-configured")
+
+	case "head.discover":
+		renderGateways(result)
 
 	case "head.sync":
 		renderWallets(state, result)

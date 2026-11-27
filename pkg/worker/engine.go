@@ -24,6 +24,8 @@ import (
 	"github.com/gjbrr/blake-swap/pkg/store"
 	"github.com/gjbrr/blake-swap/pkg/swap"
 	"github.com/gjbrr/blake-swap/pkg/view"
+
+	"git.smesh.lol/nostrino/pkg/registry"
 )
 
 // Names the vault uses for the values the engine needs.
@@ -114,6 +116,11 @@ type engineDomain struct {
 	// mainnet caches the network read used to enable the taker signature checks.
 	// nil means not read yet; the checks stay off if the read fails.
 	mainnet *bool
+	// gateways is the discovery seam: it asks one relay which gateways serve a
+	// chain. It is a field rather than a direct call so the ranking and the head
+	// configuration can be tested without a relay, and so the wasm build can
+	// supply the browser's own WebSocket transport.
+	gateways func(context.Context, string, string) ([]registry.Info, error)
 }
 
 // newEngineDomain builds the engine domain over a vault and a relay dialer.
@@ -166,6 +173,13 @@ func (d *engineDomain) Handle(ctx context.Context, request proto.Request) proto.
 		}
 
 		return proto.Result{Command: request.Command, OK: true, Text: phrase}
+	}
+
+	// Discovery answers "which gateway" from the relay alone. The gateway's key is
+	// published and the tunnel encrypts to it, so the only thing the operator has
+	// to know is which relay to ask.
+	if request.Command == "head.discover" {
+		return d.discoverHead(ctx, request)
 	}
 
 	// Chain snapshots act on a built head's two chain stores, so they need the
@@ -1578,6 +1592,7 @@ const (
 	headSecretBlakePeer   = "head.blake_peer"
 	headSecretNetwork     = "head.network"
 	headSecretHRP         = "head.hrp"
+	headSecretRelay       = "head.relay"
 )
 
 // configureHead selects the in-browser head. The engine is rebuilt from the
@@ -1589,6 +1604,7 @@ func (d *engineDomain) configureHead(ctx context.Context, request proto.Request)
 	plan := &headPlan{
 		Network: request.Args["network"],
 		HRP:     request.Args["hrp"],
+		Relay:   strings.TrimSpace(request.Args["relay"]),
 		Phrases: map[string]string{
 			"btc":   strings.TrimSpace(request.Args["btc_phrase"]),
 			"blake": strings.TrimSpace(request.Args["blake_phrase"]),
@@ -1639,10 +1655,33 @@ func (d *engineDomain) configureHead(ctx context.Context, request proto.Request)
 		plan.HRP = "bc"
 	}
 
+	if plan.Relay == "" && d.vault != nil {
+		plan.Relay, _ = d.vault.readSecret(ctx, headSecretRelay)
+	}
+
 	for _, name := range []string{"btc", "blake"} {
-		if plan.Phrases[name] == "" || plan.Peers[name] == "" {
+		if plan.Phrases[name] == "" || plan.Peers[name] != "" {
+			continue
+		}
+
+		// A peer is an override. Without one the relay answers which gateway serves
+		// the chain, which is the difference between the operator pasting routing
+		// information and the app working out where the chain data is.
+		if plan.Relay == "" {
 			return failed(request.Command,
-				fmt.Errorf("head.configure needs btc_phrase, blake_phrase, btc_peer and blake_peer"))
+				fmt.Errorf("head.configure needs btc_phrase and blake_phrase, plus either a relay or both btc_peer and blake_peer"))
+		}
+
+		peers, err := discoverGateways(ctx, d.gatewayLookup(), plan.Relay, name)
+
+		if err != nil {
+			return failed(request.Command, err)
+		}
+
+		plan.Peers[name], err = choosePeer(peers[0], plan.Relay, name)
+
+		if err != nil {
+			return failed(request.Command, err)
 		}
 	}
 
@@ -1656,6 +1695,7 @@ func (d *engineDomain) configureHead(ctx context.Context, request proto.Request)
 		_ = d.vault.writeSecret(ctx, headSecretBlakePeer, plan.Peers["blake"])
 		_ = d.vault.writeSecret(ctx, headSecretNetwork, plan.Network)
 		_ = d.vault.writeSecret(ctx, headSecretHRP, plan.HRP)
+		_ = d.vault.writeSecret(ctx, headSecretRelay, plan.Relay)
 	}
 
 	d.head = plan
@@ -1665,7 +1705,7 @@ func (d *engineDomain) configureHead(ctx context.Context, request proto.Request)
 	return proto.Result{
 		Command: request.Command, OK: true,
 		Text: "head configured: " + plan.Network + ", hrp " + plan.HRP +
-			", peers " + plan.Peers["btc"] + " / " + plan.Peers["blake"],
+			", relay " + plan.Relay + ", peers " + plan.Peers["btc"] + " / " + plan.Peers["blake"],
 	}
 }
 

@@ -351,9 +351,35 @@
           <button type="button" data-uicmd="head-new-seed">New seed</button>
         </div>
         <div class="row">
-          <input id="head-btc-peer" class="field" type="text" placeholder="BTC gateway: nostr+chaindata://..." autocomplete="off" spellcheck="false">
-          <input id="head-blake-peer" class="field" type="text" placeholder="BLAKE gateway: nostr+chaindata://..." autocomplete="off" spellcheck="false">
+          <input id="head-relay" class="field" type="text" value="wss://swaprelay.smesh.lol" placeholder="relay: wss://..." autocomplete="off" spellcheck="false">
+          <button type="button" data-uicmd="head-discover">Include all gateways</button>
         </div>
+        <p class="hint">
+          The relay is routing information, not a credential. The app asks it which
+          gateways serve each chain and encrypts to the one that answers; nothing here
+          is a secret but the seeds.
+        </p>
+        <div class="row" id="head-gateways" hidden>
+          <div class="field-group">
+            <label class="k" for="head-btc-gateway">BTC gateway</label>
+            <select id="head-btc-gateway" class="field"></select>
+          </div>
+          <div class="field-group">
+            <label class="k" for="head-blake-gateway">BLAKE gateway</label>
+            <select id="head-blake-gateway" class="field"></select>
+          </div>
+        </div>
+        <details class="advanced" id="head-advanced">
+          <summary>Advanced: pinned gateway URIs</summary>
+          <p class="hint">
+            A peer typed here overrides discovery for its chain. Use it for a private
+            gateway the relay does not list.
+          </p>
+          <div class="row">
+            <input id="head-btc-peer" class="field" type="text" placeholder="BTC gateway: nostr+chaindata://..." autocomplete="off" spellcheck="false">
+            <input id="head-blake-peer" class="field" type="text" placeholder="BLAKE gateway: nostr+chaindata://..." autocomplete="off" spellcheck="false">
+          </div>
+        </details>
         <div class="row">
           <input id="head-network" class="field narrow" type="text" value="mainnet" placeholder="network" autocomplete="off" spellcheck="false">
           <input id="head-hrp" class="field narrow" type="text" value="bc" placeholder="hrp" autocomplete="off" spellcheck="false">

@@ -126,6 +126,19 @@ func inputValue(id string) string {
 	return value.String()
 }
 
+// chosenOption reads the value of the option selected in a select element. A
+// browser's Element.value is empty for a select with no options, which is
+// exactly the "nothing chosen" state the worker treats as "discover or pin".
+func chosenOption(id string) string {
+	el := element(id)
+
+	if el.IsUndefined() {
+		return ""
+	}
+
+	return el.Get("value").String()
+}
+
 // setInputValue puts a value into a field.
 func setInputValue(id, value string) {
 	el := element(id)
@@ -490,3 +503,40 @@ func clearFileInput(inputID string) {
 
 	el.Set("value", "")
 }
+
+// jsFillSelect replaces a select's options with value/label pairs. The first
+// pair is the selected one, which is how the caller expresses the default: the
+// best-ranked gateway for the chain.
+func jsFillSelect(id string, options [][2]string) {
+	el := element(id)
+
+	if el.IsUndefined() {
+		return
+	}
+
+	for {
+		first := el.Get("options").Call("item", 0)
+
+		if first.IsNull() || first.IsUndefined() {
+			break
+		}
+
+		el.Call("remove", 0)
+	}
+
+	doc := js.Global().Get("document")
+
+	for _, option := range options {
+		node := doc.Call("createElement", "option")
+		node.Set("value", option[0])
+		node.Set("textContent", option[1])
+		el.Call("add", node)
+	}
+
+	if len(options) > 0 {
+		el.Set("value", options[0][0])
+	}
+}
+
+// ElementHeadGateways is the row that holds the two gateway selects.
+const ElementHeadGateways = "head-gateways"

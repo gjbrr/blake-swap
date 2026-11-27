@@ -11,8 +11,13 @@ type headPlan struct {
 	// Phrases is the seed phrase per chain, "btc" and "blake".
 	Phrases map[string]string
 	// Peers is the nostrino peer per chain: a nostr+chaindata:// gateway URI or
-	// a direct ws:// WebSocket peer.
+	// a direct ws:// WebSocket peer. A peer is the operator's override; when it
+	// is empty the relay in Relay answers which gateway serves the chain.
 	Peers map[string]string
+	// Relay is the relay discovery asks which gateways serve the two chains.
+	// It is routing information, not a secret: the gateway's key is published
+	// and the tunnel encrypts to it.
+	Relay string
 }
 
 // closeHeadLocked closes the built head without forgetting the plan.

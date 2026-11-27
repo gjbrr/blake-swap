@@ -203,6 +203,12 @@ const contentSecurityPolicy = "default-src 'self'; " +
 	"form-action 'none'; " +
 	"frame-ancestors 'none'"
 
+// defaultRelay is the relay the served app discovers gateways on. It is baked in
+// because the relay is public routing information: the operator should never have
+// to learn it, and a deployment that hardcodes nothing still has to answer "which
+// relay" somehow.
+const defaultRelay = "wss://swaprelay.smesh.lol"
+
 // headConfig is the two-origin demo's configuration of one head.
 //
 // It carries the fields the page's head form shows: the two seed phrases the
@@ -210,9 +216,13 @@ const contentSecurityPolicy = "default-src 'self'; " +
 // the network and address prefix. It is a development fixture, which is why it
 // is a file rather than part of the vault.
 type headConfig struct {
-	Name        string `json:"name,omitempty"`
-	Network     string `json:"network,omitempty"`
-	HRP         string `json:"hrp,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Network string `json:"network,omitempty"`
+	HRP     string `json:"hrp,omitempty"`
+	// Relay is the relay discovery asks which gateways serve the two chains.
+	// It is routing information: the page needs it to find a gateway at all,
+	// and it is the one value a deployment should not ask the operator to type.
+	Relay       string `json:"relay,omitempty"`
 	BTCPhrase   string `json:"btc_phrase,omitempty"`
 	BlakePhrase string `json:"blake_phrase,omitempty"`
 	BTCPeer     string `json:"btc_peer,omitempty"`
@@ -245,6 +255,10 @@ func loadHeadConfig(label, path string) (*headConfig, error) {
 
 	if config.Network == "" {
 		config.Network = "mainnet"
+	}
+
+	if config.Relay == "" {
+		config.Relay = defaultRelay
 	}
 
 	if config.HRP == "" {

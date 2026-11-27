@@ -51,6 +51,7 @@ const (
 	UICmdDismissError UICmd = "dismiss-error"
 
 	UICmdVaultCreate UICmd = "vault-create"
+	UICmdVaultReset  UICmd = "vault-reset"
 	UICmdVaultUnlock UICmd = "vault-unlock"
 	UICmdVaultLock   UICmd = "vault-lock"
 	UICmdVaultExport UICmd = "vault-export"
@@ -782,6 +783,11 @@ func uiRequest(state *app, cmd UICmd) (proto.Request, bool) {
 		return proto.Request{
 			Command: "vault.create",
 			Args:    map[string]string{"passphrase": inputValue(InputPassphrase)},
+		}, true
+
+	case UICmdVaultReset:
+		return proto.Request{
+			Command: "vault.reset",
 		}, true
 
 	case UICmdVaultUnlock:

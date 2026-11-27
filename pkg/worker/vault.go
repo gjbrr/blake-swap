@@ -107,6 +107,33 @@ func (d *vaultDomain) handle(ctx context.Context, request proto.Request) proto.R
 			Command: request.Command, OK: true, Text: "vault created and unlocked",
 		}
 
+	case "vault.reset":
+		//
+		// The named recovery for a vault whose records are unreadable: a store that
+		// holds records sealed under a key nobody has cannot be repaired, only
+		// replaced. It is explicit, it destroys what is stored, and it says so in the
+		// reply, which is the difference between a recovery and a silent wipe.
+		//
+		keys, err := d.kv.Keys(ctx, "")
+
+		if err != nil {
+			return failed(request.Command, err)
+		}
+
+		for _, key := range keys {
+			if err := d.kv.Delete(ctx, key); err != nil {
+				return failed(request.Command, err)
+			}
+		}
+
+		d.store = nil
+		d.unlocked = false
+
+		return proto.Result{
+			Command: request.Command, OK: true,
+			Text: "vault reset: " + itoa(uint32(len(keys))) + " sealed values removed; create a new vault",
+		}
+
 	case "vault.unlock":
 		passphrase := request.Args["passphrase"]
 

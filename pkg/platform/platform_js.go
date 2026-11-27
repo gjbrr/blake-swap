@@ -49,6 +49,23 @@ type IndexedDB struct {
 	err  error
 }
 
+// Close closes the database connection.
+//
+// It is not required for correctness, but an open connection keeps the database's
+// pending writes visible to a later open in the same page only if it stays open; a
+// worker that is replaced mid-run should hand the database back rather than leave a
+// connection behind that a new worker would then race.
+func (i *IndexedDB) Close() error {
+	if i.db.IsUndefined() {
+		return nil
+	}
+
+	i.db.Call("close")
+	i.db = js.Undefined()
+
+	return nil
+}
+
 // NewIndexedDB returns a handle; the database is opened on first use.
 func NewIndexedDB(database, storeName string) *IndexedDB {
 	return &IndexedDB{Database: database, Store: storeName}

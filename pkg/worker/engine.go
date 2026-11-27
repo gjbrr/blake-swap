@@ -673,6 +673,16 @@ func validateEngineArgs(request proto.Request) error {
 
 // status renders both chain tips.
 func (d *engineDomain) status(ctx context.Context, request proto.Request) proto.Result {
+	//
+	// A configured head is the wallet, and it reads both chains through its gateways.
+	// The node proxy is the single-node arrangement and a static deployment has no
+	// /rpc/ handler at all, so falling back to it here would issue two requests that
+	// cannot succeed and spend the page's one command at a time budget doing it.
+	//
+	if d.head != nil {
+		return d.headStatus(ctx, request)
+	}
+
 	engine, err := d.build(ctx)
 
 	if err != nil {

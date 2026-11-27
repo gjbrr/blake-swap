@@ -375,6 +375,9 @@ type app struct {
 	focusBeforeDialog string
 	// inflight is the sequence number of the command in flight, zero when idle.
 	inflight uint32
+	// busyCommand names the command holding the one-at-a-time slot, so a tap that
+	// arrives while it runs can say what it is waiting for.
+	busyCommand string
 	// busy reports whether a command is in flight.
 	busy bool
 	// lastError is the last refusal, shown inline until dismissed.
@@ -518,11 +521,22 @@ func handleUI(state *app, link tinyspawn.Duplex[proto.Envelope], seq *uint32, cm
 		return
 	}
 
-	// One command at a time. A second tap while one is in flight is ignored rather than
-	// queued: the operator asked twice for the same thing, and doing it twice is worse
-	// than doing it once.
+	//
+	// One command at a time. A second tap while one is in flight is not queued: the
+	// operator asked twice for the same thing, and doing it twice is worse than doing it
+	// once.
+	//
+	// But it must not be dropped silently either. A tap an operator made and the page
+	// discarded is the page lying about what it did, and it is exactly what made "press
+	// Generate identity and nothing happens" look like a worker failure. The busy line
+	// names what is in flight and says the tap was not run, so the next tap is informed.
+	//
 	if state.busy {
 		consoleLog("page: ignoring " + cmd + " while another command is in flight")
+
+		if state.busyCommand != "" {
+			setBusy(state, "not run: "+cmd+" (waiting for "+state.busyCommand+")")
+		}
 
 		return
 	}
@@ -544,6 +558,7 @@ func handleUI(state *app, link tinyspawn.Duplex[proto.Envelope], seq *uint32, cm
 	if cmd == UICmdPing {
 		state.busy = true
 		state.inflight = 0
+		state.busyCommand = ""
 		setBusy(state, "pinging the worker")
 
 		seq0 := *seq + 1
@@ -1008,6 +1023,7 @@ func startCommand(state *app, link tinyspawn.Duplex[proto.Envelope], seq *uint32
 	state.inflight = *seq
 
 	setBusy(state, "running "+request.Command)
+	state.busyCommand = request.Command
 	jsSetBodyAttr("data-last-command", request.Command)
 
 	// A bounded log of what this page has sent, for a check that needs to know which
@@ -1051,6 +1067,7 @@ func finishCommand(
 	if err != nil {
 		state.busy = false
 		state.inflight = 0
+		state.busyCommand = ""
 		clearBusy(state)
 		showError(state, "", "the result could not be decoded: "+err.Error())
 
@@ -1059,6 +1076,7 @@ func finishCommand(
 
 	state.busy = false
 	state.inflight = 0
+	state.busyCommand = ""
 	clearBusy(state)
 
 	if !result.OK {

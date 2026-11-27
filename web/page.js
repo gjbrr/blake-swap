@@ -24,6 +24,12 @@
   /*
    * ---------------------------------------------------------------- head ---
    *
+   * The chip reports whether this browser is following a two-chain head, and the
+   * label - "single" or the head's name - is the page's statement about which
+   * wallet it is showing. The head is configured in the page itself, so the
+   * server-injected label is only one of the two sources; the other is the
+   * worker's own answer that the head is built.
+   *
    * Two origins on one machine are two participants. The server injects the
    * label; this only displays it, so the operator can tell the panes apart and
    * a screenshot of one pane says which side it is.
@@ -39,15 +45,36 @@
 
   const head = (headConfig && headConfig.name ? String(headConfig.name) : "").trim();
 
-  if (head) {
+  const setHeadChip = (label) => {
     const chip = document.getElementById("head-chip");
 
-    if (chip) {
-      chip.textContent = head;
-      chip.className = "pill state-ok";
-    }
+    if (!chip) return;
 
-    document.title = "blake-swap · " + head;
+    chip.textContent = label;
+    chip.className = label === "single" ? "pill" : "pill state-ok";
+    document.title = "blake-swap · " + label;
+  };
+
+  if (head) setHeadChip(head);
+
+  /*
+   * A head configured in the page has no server-injected label, so the chip
+   * would say "single" forever while the two chain wallets were live. The
+   * worker marks data-head-configured when the build is done, and the chips
+   * already rely on those markers, so this watches the same one.
+   */
+  const headChipWatch = new MutationObserver(() => {
+    if (!document.body) return;
+    if (document.body.dataset.headConfigured !== "true") return;
+    if (document.body.dataset.headNamed === "true") return;
+
+    document.body.dataset.headNamed = "true";
+    setHeadChip(head || "head");
+    headChipWatch.disconnect();
+  });
+
+  if (document.body) {
+    headChipWatch.observe(document.body, { attributes: true, attributeFilter: ["data-head-configured"] });
   }
 
   /*

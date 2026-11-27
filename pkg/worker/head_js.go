@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -674,6 +675,47 @@ func (d *engineDomain) headWalletStatus(ctx context.Context, request proto.Reque
 	return withView(proto.Result{
 		Command: request.Command, OK: true, Text: strings.Join(lines, "\n"),
 	}, views)
+}
+
+// headStatus reports both chain tips the head's gateways serve.
+//
+// It is engine.status for a head: the same two heights, read through the
+// gateways instead of a node's JSON-RPC. A head that cannot reach a chain says
+// so per chain rather than failing the whole command, because one gateway being
+// down is not the other chain being down.
+func (d *engineDomain) headStatus(ctx context.Context, request proto.Request) proto.Result {
+	if _, err := d.build(ctx); err != nil {
+		return failed(request.Command, err)
+	}
+
+	dom := d.headDomain
+	heights := proto.HeightView{}
+	lines := make([]string, 0, 2)
+
+	for _, item := range []struct {
+		name   string
+		label  string
+		target *int64
+	}{
+		{name: "btc", label: "Bitcoin", target: &heights.BTC},
+		{name: "blake", label: "BLAKE", target: &heights.Blake},
+	} {
+		status, err := dom.Status(item.name)
+
+		if err != nil {
+			lines = append(lines, item.label+" height: unavailable ("+err.Error()+")")
+
+			continue
+		}
+
+		tip := int64(status.Position.Tip)
+		*item.target = tip
+		lines = append(lines, item.label+" height: "+strconv.FormatInt(tip, 10))
+	}
+
+	return withView(proto.Result{
+		Command: request.Command, OK: true, Text: strings.Join(lines, "\n"),
+	}, proto.SetupView{Heights: heights, ProxyHealthy: true})
 }
 
 // chainProfileName is the nostrino profile a head follows. The profile carries

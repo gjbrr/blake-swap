@@ -26,3 +26,8 @@ func (d *engineDomain) headSync(_ context.Context, request proto.Request) proto.
 func (d *engineDomain) headWalletStatus(_ context.Context, request proto.Request) proto.Result {
 	return failed(request.Command, fmt.Errorf("the head worker is only available in the browser wasm build"))
 }
+
+// headStatus is the browser's chain-tip read; a native build has no head.
+func (d *engineDomain) headStatus(_ context.Context, request proto.Request) proto.Result {
+	return failed(request.Command, fmt.Errorf("the head worker is only available in the browser wasm build"))
+}

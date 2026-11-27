@@ -175,7 +175,7 @@ type gatewayCandidate struct {
 // discoveryView is what head.discover answers: the relay, and per chain every
 // gateway that serves it, best-first.
 type discoveryView struct {
-	Relay string                        `json:"relay"`
+	Relay   string                        `json:"relay"`
 	ByChain map[string][]gatewayCandidate `json:"by_chain"`
 }
 

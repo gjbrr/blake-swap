@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Summarise who connected to a Caddy-fronted relay, and how well it went.
+
+The relay itself cannot answer this: torly listens on loopback behind Caddy, so every
+connection it sees comes from 127.0.0.1 and it never learns the client address. The proxy is
+the only place the client IP survives, and its access log already carries per-request
+duration and byte count for upgraded (websocket) connections, because Caddy logs them when
+they close.
+
+What the numbers distinguish:
+
+  many short connections   the client reconnects. Either it dials per operation (this app
+                           does: every publish and every fetch opens its own socket) or the
+                           link drops and it comes back. A median under a couple of seconds
+                           across thousands of connections is the first, and a bimodal
+                           duration with long sessions interrupted is the second.
+  long connections, no data    a session that established and then stalled: the link is up
+                           and the peer stopped talking, which is not wifi.
+  bytes per connection     a syncing head moves tens of megabytes; a wallet moving state
+                           moves kilobytes. A peer pulling megabytes in short connections is
+                           redoing handshakes over a link that is dropping data.
+
+Usage:
+  scripts/relay-peers /var/log/caddy/swaprelay.smesh.lol.log
+  scripts/relay-peers --top 10 --last 6h LOG
+  scripts/relay-peers --ip 143.105.191.38 LOG
+"""
+
+import argparse
+import collections
+import datetime
+import json
+import sys
+
+
+def parse_window(text):
+    units = {"m": 60, "h": 3600, "d": 86400}
+    unit = text[-1]
+
+    if unit not in units:
+        raise argparse.ArgumentTypeError("window must end in m, h or d")
+
+    return float(text[:-1]) * units[unit]
+
+
+def percentile(values, fraction):
+    if not values:
+        return 0.0
+
+    ordered = sorted(values)
+    index = min(len(ordered) - 1, int(len(ordered) * fraction))
+
+    return ordered[index]
+
+
+def load(path, window):
+    """Return per-peer lists of (ts, duration, size), oldest first."""
+    rows = collections.defaultdict(list)
+    newest = 0.0
+    skipped = 0
+
+    with open(path, errors="replace") as handle:
+        for line in handle:
+            line = line.strip()
+
+            if not line.startswith("{"):
+                skipped += 1
+
+                continue
+
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                skipped += 1
+
+                continue
+
+            request = entry.get("request") or {}
+            peer = request.get("remote_ip")
+
+            if not peer:
+                continue
+
+            ts = entry.get("ts")
+
+            if not isinstance(ts, (int, float)):
+                continue
+
+            newest = max(newest, ts)
+            rows[peer].append((ts, entry.get("duration"), entry.get("size")))
+
+    if window and newest:
+        cutoff = newest - window
+
+        for peer in list(rows):
+            rows[peer] = [row for row in rows[peer] if row[0] >= cutoff]
+
+    return rows, newest, skipped
+
+
+def describe(peer, rows):
+    durations = [row[1] for row in rows if isinstance(row[1], (int, float))]
+    sizes = [row[2] for row in rows if isinstance(row[2], (int, float))]
+    span = max(rows[-1][0] - rows[0][0], 1.0)
+    churn = sum(1 for value in durations if value < 1.0)
+
+    gaps = []
+
+    for index in range(1, len(rows)):
+        gaps.append(rows[index][0] - rows[index - 1][0])
+
+    return {
+        "peer": peer,
+        "connections": len(rows),
+        "per_minute": len(rows) / (span / 60.0),
+        "median_s": percentile(durations, 0.5),
+        "p95_s": percentile(durations, 0.95),
+        "longest_s": max(durations) if durations else 0.0,
+        "under_1s": churn,
+        "megabytes": sum(sizes) / 1e6,
+        "median_gap_s": percentile(gaps, 0.5),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("log", help="Caddy JSON access log")
+    parser.add_argument("--top", type=int, default=12, help="peers to show")
+    parser.add_argument("--last", type=parse_window, default=None,
+                        help="window ending at the newest entry, e.g. 2h, 90m, 1d")
+    parser.add_argument("--ip", default=None, help="describe one peer in full")
+
+    args = parser.parse_args()
+
+    rows, newest, skipped = load(args.log, args.last)
+
+    if not rows:
+        print("no usable lines in " + args.log)
+        print("skipped %d lines that were not JSON with a request block" % skipped)
+
+        return 1
+
+    when = datetime.datetime.fromtimestamp(newest).strftime("%Y-%m-%d %H:%M:%S")
+    print("%s: %d peers, newest entry %s (local)" % (args.log, len(rows), when))
+
+    if args.last:
+        print("window: %s before that entry" % args.last)
+
+    if skipped:
+        print("skipped %d lines that were not JSON with a request block" % skipped)
+
+    print()
+    print("%-17s %7s %8s %8s %8s %8s %9s %9s" % (
+        "peer", "conns", "/min", "med_s", "p95_s", "max_s", "gap_s", "MB"))
+    print("-" * 78)
+
+    if args.ip:
+        chosen = [(args.ip, rows.get(args.ip, []))]
+    else:
+        chosen = sorted(rows.items(), key=lambda item: -len(item[1]))[: args.top]
+
+    for peer, items in chosen:
+        if not items:
+            print("%-17s no connections in this window" % peer)
+
+            continue
+
+        stat = describe(peer, sorted(items))
+
+        print("%-17s %7d %8.2f %8.2f %8.2f %8.1f %9.2f %9.2f" % (
+            stat["peer"], stat["connections"], stat["per_minute"],
+            stat["median_s"], stat["p95_s"], stat["longest_s"],
+            stat["median_gap_s"], stat["megabytes"]))
+
+    if not args.ip:
+        print()
+        print("A median under a few seconds means the client reconnects rather than holding")
+        print("one socket; a long max with a low median means sessions are being cut while")
+        print("others survive. Both are visible here, neither is visible to the relay.")
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

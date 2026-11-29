@@ -436,35 +436,52 @@
    */
   const STUCK_MS = 30000;
 
-  let stuckSince = 0;
+  /* veilSince is when the current veil went up, or 0 when the page is not covered. */
+  let veilSince = 0;
 
   const watchStuck = () => {
     const body = document.body;
-    if (!body || body.dataset.working !== "true") return;
-
-    const command = body.dataset.workingCommand || "a command";
     const text = document.getElementById("working-text");
-    if (text && !text.dataset.stuck) {
+
+    /*
+     * The clock starts when the veil goes up, not when the document loaded.
+     *
+     * It used to be a single timestamp set on the first command that overran, and the
+     * "stuck" flag was never cleared, so from then on every command was announced as
+     * un-answered thirty seconds into the page's life - including commands that had already
+     * finished. That reads as a fault in the worker and hides the real one.
+     */
+    if (!body || body.dataset.working !== "true") {
+      veilSince = 0;
+
+      if (text && text.dataset.stuck) delete text.dataset.stuck;
+
+      return;
+    }
+
+    if (!veilSince) veilSince = Date.now();
+
+    const waited = Date.now() - veilSince;
+    const command = body.dataset.workingCommand || "a command";
+
+    if (waited > STUCK_MS && text && !text.dataset.stuck) {
       text.dataset.stuck = "true";
       text.textContent = "still waiting for " + command;
       trace("page: no answer for " + command + " after " + STUCK_MS + "ms");
       console.warn("page: no answer for " + command + " after " + STUCK_MS + "ms");
-      stuckSince = Date.now();
     }
 
-    // The veil covers the Cancel button, so a click on it is impossible; a spinner that
-    // can only be dismissed by a control it hides is a trap. After twice the timeout the
-    // page stops waiting on its own and says so.
-    if (stuckSince && Date.now() - stuckSince > STUCK_MS) {
+    // The veil holds the whole document, so its own cancel control cannot be clicked. After
+    // twice the timeout the page stops waiting on its own and says so.
+    if (waited > STUCK_MS * 2) {
       console.warn("page: giving up on " + command + "; the page is idle again");
       trace("page: gave up on " + command);
-      stuckSince = 0;
+      veilSince = 0;
 
       if (globalThis.__tinylink_ui) {
         globalThis.__tinylink_ui("dismiss-busy");
       }
     }
-
   };
 
   setInterval(watchStuck, 2000);

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -259,7 +260,16 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 
 	for _, name := range []string{"btc", "blake"} {
 		phrase := plan.Phrases[name]
-		peer := plan.Peers[name]
+
+		//
+		// The chain this head is dialing is enforced here, at the one place a peer
+		// becomes a connection, rather than trusted from wherever the URI came from.
+		// A sealed plan can predate this rule, and a gateway's own listing names every
+		// chain it serves; either way the tunnel must be told one chain, or the peer
+		// answers with headers that do not continue it and neutrino refuses with "peer
+		// chain does not connect to the stored chain".
+		//
+		peer := peerForChain(plan.Peers[name], name)
 
 		if phrase == "" || peer == "" {
 			return nil, fmt.Errorf("head %s: seed phrase and peer are both required", name)
@@ -279,7 +289,7 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 
 		println("head " + name + ": opening the chain store")
 
-		chainStore, err := idbstore.Open(ctx, idbstore.Config{Chain: name})
+		chainStore, err := openChainStoreFor(ctx, name, source)
 
 		if err != nil {
 			return nil, fmt.Errorf("head %s store: %w", name, err)
@@ -303,21 +313,110 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 			return nil, err
 		}
 
-		client, err := neutrino.New(neutrino.Config{
-			Profile: source, Store: chainStore,
-			Dial: func(ctx context.Context) (net.Conn, error) {
-				return dialPeer(ctx, peer, name)
-			},
-		})
+		//
+		// Try the gateways in rank order. Unreachable is not the only way one fails: a
+		// gateway can answer the tunnel perfectly and sit in front of a node that serves
+		// no compact filters, which is not a transient fault and not something a listing
+		// reports. RequireCompactFilters makes the handshake refuse that case in
+		// milliseconds instead of leaving the client to wait out a read timeout on a
+		// filter request that will never be answered, so a bad candidate costs one
+		// round trip and the next one is tried.
+		//
+		var client *neutrino.Client
 
-		if err != nil {
-			return nil, fmt.Errorf("head %s client: %w", name, err)
+		candidates := append([]string{peer}, plan.Fallbacks[name]...)
+
+		//
+		// The list can be short for one reason that is nobody's fault: a plan sealed
+		// before fallbacks existed carries one gateway and nothing else. When the list runs
+		// out the relay is asked again, once, because "this gateway serves no filters" is
+		// exactly the case discovery is there to route around and a single stale sealed
+		// peer makes the head permanently unusable.
+		//
+		asked := false
+
+		tried := map[string]bool{}
+
+		for index := 0; index < len(candidates); index++ {
+			candidate := candidates[index]
+			uri := peerForChain(candidate, name)
+
+			if tried[uri] {
+				continue
+			}
+
+			tried[uri] = true
+
+			attempt, err := neutrino.New(neutrino.Config{
+				Profile: source, Store: chainStore,
+				RequireCompactFilters: true,
+				Dial: func(ctx context.Context) (net.Conn, error) {
+					return dialPeer(ctx, uri, name)
+				},
+				Progress: func(phase string, tip, filters uint32) {
+					d.reportThrottled(name, phase+" "+name+" at "+
+						itoa(tip)+" ("+itoa(filters)+" filters)")
+				},
+			})
+
+			if err != nil {
+				return nil, fmt.Errorf("head %s client: %w", name, err)
+			}
+
+			println("head " + name + ": dialing " + uri)
+
+			if err := attempt.Connect(ctx); err != nil {
+				_ = attempt.Close()
+
+				last := fmt.Errorf("head %s connect: %w", name, err)
+
+				println("head " + name + ": gateway unusable (" + err.Error() + ")")
+
+				if index < len(candidates)-1 {
+					d.reportProgress("gateway for " + name + " is not usable; trying the next one")
+
+					continue
+				}
+
+				if asked || strings.TrimSpace(plan.Relay) == "" {
+					return nil, last
+				}
+
+				// The sealed list is exhausted. Ask the relay which gateways serve this
+				// chain now, and try any that were not in it.
+				asked = true
+
+				fresh, err := discoverGateways(ctx, d.gatewayLookup(), plan.Relay, name)
+
+				if err != nil || len(fresh) == 0 {
+					return nil, last
+				}
+
+				println("head " + name + ": the sealed list is exhausted; asking the relay again")
+
+				d.reportProgress("gateways for " + name + " have changed; asking the relay again")
+
+				for _, info := range fresh {
+					extra, err := choosePeer(info, plan.Relay, name)
+
+					if err != nil {
+						continue
+					}
+
+					candidates = append(candidates, extra)
+				}
+
+				continue
+			}
+
+			client = attempt
+			peer = uri
+
+			break
 		}
 
-		println("head " + name + ": dialing " + peer)
-
-		if err := client.Connect(ctx); err != nil {
-			return nil, fmt.Errorf("head %s connect: %w", name, err)
+		if client == nil {
+			return nil, fmt.Errorf("head %s: no gateway could be used", name)
 		}
 
 		println("head " + name + ": connected")
@@ -357,7 +456,19 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 			born = true
 		}
 
-		println("head " + name + ": preparing headers")
+		//
+		// Report what the store already holds before asking the peer for anything. A
+		// "peer chain does not connect to the stored chain" is only diagnosable from
+		// these three numbers: an anchor from another network and a tip from this one
+		// look identical to the error but need opposite fixes.
+		//
+		reportChainStore(name, chainStore)
+		d.reportProgress("verifying " + name + " headers from the checkpoint (this is the slow first sync)")
+
+		println("head " + name + ": preparing headers (first verification of a mainnet chain " +
+			"downloads headers from the checkpoint, which takes minutes)")
+
+		started := time.Now()
 
 		position, err := adapter.Prepare()
 
@@ -365,7 +476,56 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 			return nil, fmt.Errorf("head %s prepare: %w", name, err)
 		}
 
-		println(fmt.Sprintf("head %s: prepared at %d", name, position.Tip))
+		println(fmt.Sprintf("head %s: prepared at %d in %s", name, position.Tip,
+			time.Since(started).Round(time.Second)))
+
+		//
+		// A gateway can answer the handshake, advertise a height, and then serve nothing
+		// above this store's anchor. That is a broken back end, not a slow sync, and
+		// waiting does not fix it. The next candidate becomes this chain's primary so the
+		// following attempt uses it, and the error says so, because the attempt itself
+		// cannot be retried from inside a loop that has already closed the client.
+		//
+		if claimed := client.PeerTip(); claimed > 0 && int64(position.Tip)+1 < int64(claimed) {
+			rotated := ""
+
+			//
+			// A plan sealed before fallbacks existed has none, so rotation has to ask the
+			// relay itself. Otherwise the one gateway that cannot serve this chain is also
+			// the only one that will ever be tried, and the head stays broken until an
+			// operator edits a field.
+			//
+			if len(plan.Fallbacks[name]) == 0 && strings.TrimSpace(plan.Relay) != "" {
+				if fresh, err := discoverGateways(ctx, d.gatewayLookup(), plan.Relay, name); err == nil {
+					for _, info := range fresh {
+						uri, err := choosePeer(info, plan.Relay, name)
+
+						if err != nil || uri == plan.Peers[name] {
+							continue
+						}
+
+						plan.Fallbacks[name] = append(plan.Fallbacks[name], uri)
+					}
+				}
+			}
+
+			if len(plan.Fallbacks[name]) > 0 {
+				next := plan.Fallbacks[name][0]
+				plan.Fallbacks[name] = plan.Fallbacks[name][1:]
+				plan.Peers[name] = next
+				rotated = "; switched this chain to the next gateway"
+
+				println("head " + name + ": rotating to " + next)
+
+				if secret, ok := peerSecretName(name); ok {
+					_ = d.vault.writeSecret(ctx, secret, next)
+				}
+			}
+
+			return nil, fmt.Errorf(
+				"head %s: the gateway advertises height %d but served %d%s",
+				name, claimed, position.Tip, rotated)
+		}
 
 		if born {
 			// A first build has no history of its own, so it starts the filter
@@ -373,7 +533,7 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 			// a restored vault: its records name where their swaps began, and a
 			// scan from today's tip would never see the funding those records
 			// describe.
-			birthday := position.Tip
+			birthday := scanStart(position.Tip, position.Filters)
 
 			if floor, ok := floors[name]; ok && floor < birthday {
 				birthday = floor
@@ -387,9 +547,39 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 		}
 
 		println("head " + name + ": syncing filters")
+		d.reportProgress("scanning " + name + " filters from " +
+			itoa(uint32(position.Tip)) + " (blocks that mention this wallet)")
 
-		if _, err := dom.Sync(name, 0); err != nil {
-			return nil, fmt.Errorf("head %s sync: %w", name, err)
+		//
+		// A gateway whose filter index lags its header chain cannot serve the filter for the
+		// block this wallet wants. The scan then waits for ever, because there is nothing to
+		// fetch and nothing to fail: the request is valid, the answer simply does not exist.
+		// Saying so is the only useful outcome, and it is what tells the operator this is the
+		// back end's fault rather than a slow sync.
+		//
+		//
+		// A few blocks of lag is the node doing its job: the filter index is built after the
+		// header chain advances, so the newest filters are always a moment behind. Only a lag
+		// of a day or more means the back end cannot serve this chain at all.
+		//
+		if err := checkFilterCoverage(name, position.Tip, position.Filters); err != nil {
+			return nil, err
+		}
+
+		//
+		// The filter scan is the longest silent phase: it fetches and matches filters with
+		// no per-block callback, so a slow gateway is indistinguishable from a hang. A
+		// heartbeat makes the difference visible in the status bar, and it stops as soon as
+		// the scan returns rather than outliving it.
+		//
+		stopBeat := d.heartbeat("scanning " + name + " filters")
+
+		syncErr := syncWithTimeout(dom, name, filterScanTimeout)
+
+		stopBeat()
+
+		if syncErr != nil {
+			return nil, fmt.Errorf("head %s sync: %w", name, syncErr)
 		}
 
 		println("head " + name + ": ready")
@@ -676,20 +866,45 @@ func (d *engineDomain) headWalletStatus(ctx context.Context, request proto.Reque
 	}, views)
 }
 
-// chainProfileName is the nostrino profile a head follows. The profile carries
-// the network parameters (genesis, magic, checkpoints), not the application's
-// name for the chain, so a regtest head follows the regtest profile whichever
-// side it is on. Mainnet is the one case where the two sides differ.
-func chainProfileName(app, network string) string {
-	if network == "" || network == "mainnet" {
-		if app == "blake" {
-			return "xbt"
-		}
-
-		return "btc"
+// headStatus reports both chain tips the head's gateways serve.
+//
+// It is engine.status for a head: the same two heights, read through the
+// gateways instead of a node's JSON-RPC. A head that cannot reach a chain says
+// so per chain rather than failing the whole command, because one gateway being
+// down is not the other chain being down.
+func (d *engineDomain) headStatus(ctx context.Context, request proto.Request) proto.Result {
+	if _, err := d.build(ctx); err != nil {
+		return failed(request.Command, err)
 	}
 
-	return network
+	dom := d.headDomain
+	heights := proto.HeightView{}
+	lines := make([]string, 0, 2)
+
+	for _, item := range []struct {
+		name   string
+		label  string
+		target *int64
+	}{
+		{name: "btc", label: "Bitcoin", target: &heights.BTC},
+		{name: "blake", label: "BLAKE", target: &heights.Blake},
+	} {
+		status, err := dom.Status(item.name)
+
+		if err != nil {
+			lines = append(lines, item.label+" height: unavailable ("+err.Error()+")")
+
+			continue
+		}
+
+		tip := int64(status.Position.Tip)
+		*item.target = tip
+		lines = append(lines, item.label+" height: "+strconv.FormatInt(tip, 10))
+	}
+
+	return withView(proto.Result{
+		Command: request.Command, OK: true, Text: strings.Join(lines, "\n"),
+	}, proto.SetupView{Heights: heights, ProxyHealthy: true})
 }
 
 // dialPeer opens the chain-data connection a head follows. A gateway URI is
@@ -712,3 +927,188 @@ func dialPeer(ctx context.Context, peer, app string) (net.Conn, error) {
 		return nil, fmt.Errorf("head %s: peer %q is neither %s:// nor ws://", app, peer, tunnel.Scheme)
 	}
 }
+
+// reportChainStore logs a chain store's anchor and tip, which is what decides whether a
+// peer's headers can connect to it.
+func reportChainStore(name string, store *idbstore.Store) {
+	if anchor, ok := store.Anchor(); ok {
+		println("head " + name + ": store anchor height=" + itoa(anchor.Height) +
+			" hash=" + anchor.BlockHash.String() +
+			" filter=" + anchor.FilterHeader.String())
+	} else {
+		println("head " + name + ": store has no anchor")
+	}
+
+	if tip, hash, ok := store.HeaderTip(); ok {
+		println("head " + name + ": store tip height=" + itoa(tip) + " hash=" + hash.String())
+	} else {
+		println("head " + name + ": store has no headers")
+	}
+}
+
+// openChainStoreFor opens a chain store that belongs to the profile's network.
+//
+// A store's anchor is installed once, by whichever profile opened it first, and it is
+// never replaced. So a store first opened under a different network - a regtest anchor
+// in the mainnet database, which is what the old regtest default produced - can never
+// accept this network's headers: every header the peer sends fails to connect to the
+// anchor, and the client reports "peer chain does not connect to the stored chain" for
+// ever. No amount of syncing fixes it, and it is indistinguishable from a bad gateway
+// unless the anchor is compared.
+//
+// Comparing it here makes the head self-healing: a store anchored to the wrong chain is
+// deleted and reopened against this profile, which costs a re-verification and nothing
+// else. The wallet's own documents live in a different database, so the same seed still
+// finds the same coins.
+func openChainStoreFor(ctx context.Context, name string, profile *chain.Profile) (*idbstore.Store, error) {
+	want := anchorFor(profile)
+
+	store, err := idbstore.Open(ctx, idbstore.Config{Chain: name})
+
+	if err != nil {
+		return nil, err
+	}
+
+	have, ok := store.Anchor()
+
+	if !ok || anchorMatches(have, want) {
+		return store, nil
+	}
+
+	println("head " + name + ": stored chain belongs to another network (anchor height=" +
+		itoa(have.Height) + " hash=" + have.BlockHash.String() + "); clearing it")
+
+	if err := store.Close(ctx); err != nil {
+		return nil, err
+	}
+
+	if err := idbstore.Delete(ctx, "nostrino-"+name); err != nil {
+		return nil, fmt.Errorf("clear a store from another network: %w", err)
+	}
+
+	if err := deleteChainMirror(name); err != nil {
+		return nil, fmt.Errorf("clear the mirror of a store from another network: %w", err)
+	}
+
+	println("head " + name + ": old chain cleared; opening a fresh store")
+
+	return idbstore.Open(ctx, idbstore.Config{Chain: name})
+}
+
+// anchorFor is the anchor a profile installs on a fresh store.
+//
+// It mirrors neutrino's own ensureAnchor: a checkpoint pins both a block and its filter
+// header, and without one the anchor is the genesis block with no trusted filter header.
+func anchorFor(profile *chain.Profile) neutrino.Anchor {
+	if cp := profile.Checkpoint; cp != nil {
+		return neutrino.Anchor{
+			Height:       cp.Height,
+			BlockHash:    cp.BlockHash,
+			FilterHeight: int32(cp.Height),
+			FilterHeader: cp.FilterHeader,
+		}
+	}
+
+	return neutrino.Anchor{Height: 0, BlockHash: profile.GenesisHash, FilterHeight: -1}
+}
+
+// anchorMatches reports whether a stored anchor is the one this profile would install.
+//
+// The block hash alone is the test: two networks that share a genesis block share the
+// chain below the fork, and a checkpoint is a specific block of one chain.
+func anchorMatches(have, want neutrino.Anchor) bool {
+	return have.Height == want.Height && have.BlockHash == want.BlockHash
+}
+
+// reportThrottled sends at most one progress line per second per chain.
+//
+// The chain client reports on every batch, which is far more often than a person can
+// read; one line a second is enough to show a climb and cheap enough to send over the
+// relay the page is already connected to.
+func (d *engineDomain) reportThrottled(chain, text string) {
+	now := time.Now()
+
+	d.progressMu.Lock()
+	if d.progressAt == nil {
+		d.progressAt = map[string]time.Time{}
+	}
+
+	last, seen := d.progressAt[chain]
+
+	if seen && now.Sub(last) < time.Second {
+		d.progressMu.Unlock()
+
+		return
+	}
+
+	d.progressAt[chain] = now
+	d.progressMu.Unlock()
+
+	d.reportProgress(text)
+}
+
+// peerSecretName is the sealed value a chain's primary gateway is kept under.
+func peerSecretName(name string) (string, bool) {
+	switch name {
+	case "btc":
+		return headSecretBTCPeer, true
+	case "blake":
+		return headSecretBlakePeer, true
+	}
+
+	return "", false
+}
+
+// heartbeat reports a phase every five seconds until the returned stop is called.
+//
+// It exists for the phases with no callback of their own. A bar that has said the same
+// thing for four minutes is read as a frozen page, and a bar whose number keeps moving is
+// read as work.
+func (d *engineDomain) heartbeat(what string) func() {
+	done := make(chan struct{})
+
+	start := time.Now()
+
+	go func() {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				d.reportProgress(what + " (" +
+					itoa(uint32(time.Since(start).Round(time.Second).Seconds())) + "s)")
+			}
+		}
+	}()
+
+	return func() { close(done) }
+}
+
+// filterScanTimeout bounds the filter scan.
+//
+// The scan has no progress of its own and, on a back end that cannot answer, no failure
+// either. A bound turns the second case into a reason the operator can act on instead of a
+// page that has to be reloaded.
+const filterScanTimeout = 3 * time.Minute
+
+// syncWithTimeout runs one chain's scan and gives up after the bound.
+func syncWithTimeout(dom *twdomain.Domain, name string, limit time.Duration) error {
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := dom.Sync(name, 0)
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(limit):
+		return fmt.Errorf("the scan did not finish in %s: the gateway is not answering for this chain",
+			limit)
+	}
+}
+

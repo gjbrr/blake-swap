@@ -45,6 +45,14 @@ func Domain(_ struct{}, ch Chans) {
 	// in the browser unchanged.
 	engine := newEngineDomain(vault, dialer)
 
+	//
+	// Long commands report where they are. The page shows it in the working veil, which
+	// is the difference between a slow first verification and a page that has hung.
+	//
+	engine.progress = func(text string) {
+		ch.Link.Send(proto.Envelope{Kind: proto.Progress, Body: text})
+	}
+
 	// A vault export includes the head wallet's own documents: the seed in the
 	// vault rebuilds the keys, and this restores the coins and the scan position
 	// without another pass over the chain.

@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -24,6 +25,8 @@ import (
 	"github.com/gjbrr/blake-swap/pkg/store"
 	"github.com/gjbrr/blake-swap/pkg/swap"
 	"github.com/gjbrr/blake-swap/pkg/view"
+
+	"git.smesh.lol/nostrino/pkg/registry"
 )
 
 // Names the vault uses for the values the engine needs.
@@ -37,6 +40,11 @@ const (
 	// the swaps' history: the seed rebuilds the keys, this restores the coins.
 	SecretWalletSnapshot = "head.wallet_snapshot"
 )
+
+// ErrNoNodePath is a deployment with no node to reach: a static host that serves the
+// app but no /rpc/. It is a state, not a fault, and the answer is a head.
+var ErrNoNodePath = errors.New(
+	"this deployment serves no node RPC, so there is no chain data source: connect a head")
 
 // The vault values holding this participant's wallet names.
 //
@@ -91,6 +99,7 @@ type engineDomain struct {
 	headMu sync.Mutex
 	// headLoop is whether the background chain service has been started.
 	headLoop bool
+
 	// headShutdown closes the built head's chain clients and stores, in the
 	// reverse order they were opened. It is a list of funcs rather than a
 	// concrete store because the chain store type exists only in the wasm
@@ -114,6 +123,22 @@ type engineDomain struct {
 	// mainnet caches the network read used to enable the taker signature checks.
 	// nil means not read yet; the checks stay off if the read fails.
 	mainnet *bool
+	// noNodePath records that the page origin answered a chain read with "there is no
+	// RPC proxy here". It is a fact about the deployment, learned once: a static host
+	// serves no /rpc/, so every later attempt would be the same 405, and repeating it
+	// per command costs a round trip and an error message to learn nothing.
+	noNodePath bool
+	// progressMu guards progressAt, the last time each chain reported progress.
+	progressMu sync.Mutex
+	progressAt map[string]time.Time
+	// progress reports where a long command has got to. Nil means nowhere to report,
+	// which is every build that is not the browser worker.
+	progress func(text string)
+	// gateways is the discovery seam: it asks one relay which gateways serve a
+	// chain. It is a field rather than a direct call so the ranking and the head
+	// configuration can be tested without a relay, and so the wasm build can
+	// supply the browser's own WebSocket transport.
+	gateways func(context.Context, string, string) ([]registry.Info, error)
 }
 
 // newEngineDomain builds the engine domain over a vault and a relay dialer.
@@ -159,13 +184,41 @@ func (d *engineDomain) Handle(ctx context.Context, request proto.Request) proto.
 	}
 
 	if request.Command == "head.new-seed" {
-		phrase, err := mnemonic.New(12)
+		//
+		// Two phrases, one per chain. A single phrase in both fields derives the same key
+		// material on two chains, which is both confusing (the addresses look identical)
+		// and wrong: the two wallets are separate coins and must not share a seed.
+		//
+		btc, err := mnemonic.New(12)
 
 		if err != nil {
 			return failed(request.Command, err)
 		}
 
-		return proto.Result{Command: request.Command, OK: true, Text: phrase}
+		blake, err := mnemonic.New(12)
+
+		if err != nil {
+			return failed(request.Command, err)
+		}
+
+		return proto.Result{Command: request.Command, OK: true, Text: btc + "\n" + blake}
+	}
+
+	// Discovery answers "which gateway" from the relay alone. The gateway's key is
+	// published and the tunnel encrypts to it, so the only thing the operator has
+	// to know is which relay to ask.
+	if request.Command == "head.discover" {
+		return d.discoverHead(ctx, request)
+	}
+
+	// A chain store that cannot be connected to the gateway's chain is cleared and
+	// verified again; wallet state is untouched, so the same seed finds the same coins.
+	if request.Command == "head.reveal-seed" {
+		return d.headRevealSeed(ctx, request)
+	}
+
+	if request.Command == "head.chain-reset" {
+		return d.headChainReset(ctx, request)
 	}
 
 	// Chain snapshots act on a built head's two chain stores, so they need the
@@ -659,6 +712,16 @@ func validateEngineArgs(request proto.Request) error {
 
 // status renders both chain tips.
 func (d *engineDomain) status(ctx context.Context, request proto.Request) proto.Result {
+	//
+	// A configured head is the wallet, and it reads both chains through its gateways.
+	// The node proxy is the single-node arrangement and a static deployment has no
+	// /rpc/ handler at all, so falling back to it here would issue two requests that
+	// cannot succeed and spend the page's one command at a time budget doing it.
+	//
+	if d.head != nil {
+		return d.headStatus(ctx, request)
+	}
+
 	engine, err := d.build(ctx)
 
 	if err != nil {
@@ -668,6 +731,12 @@ func (d *engineDomain) status(ctx context.Context, request proto.Request) proto.
 	status, err := engine.Status(ctx)
 
 	if err != nil {
+		d.noteNoNode(err)
+
+		if errors.Is(err, ErrNoNodePath) || d.noNodePath {
+			return failed(request.Command, ErrNoNodePath)
+		}
+
 		return failed(request.Command, err)
 	}
 
@@ -916,8 +985,13 @@ func (d *engineDomain) walletStatus(ctx context.Context, request proto.Request) 
 
 	if err := d.connect(ctx); err != nil {
 		// The names are still worth reporting when the node is unreachable: the
-		// configuration is a fact, the visibility is an observation.
-		lines = append(lines, "node: "+err.Error())
+		// configuration is a fact, the visibility is an observation. A deployment with
+		// no node at all says that once rather than per command.
+		if errors.Is(err, ErrNoNodePath) {
+			lines = append(lines, "chain data: "+ErrNoNodePath.Error())
+		} else {
+			lines = append(lines, "node: "+err.Error())
+		}
 
 		for index := range views.Slots {
 			views.Slots[index].State = "unknown"
@@ -1077,8 +1151,24 @@ func (d *engineDomain) wallets(ctx context.Context) (map[string]string, error) {
 // client that demanded them would refuse a first-run setup step for a reason the operator
 // cannot act on.
 func (d *engineDomain) connect(ctx context.Context) error {
+	if d.noNodePath {
+		return ErrNoNodePath
+	}
+
 	if d.vault == nil || d.vault.store == nil {
 		return fmt.Errorf("the vault is locked")
+	}
+
+	//
+	// A saved head is never overridden by the node path. The two commands that use
+	// this - wallets.status and build - both check d.head first, but that check is
+	// only true once the head has been built; a sealed head that has not been
+	// restored yet would otherwise send these down the node path, where a static
+	// deployment waits fifteen seconds on an RPC endpoint that does not exist
+	// before failing.
+	//
+	if d.head == nil && d.vault.hasSealedHead(ctx) {
+		return fmt.Errorf("a head is saved but not connected yet; it is built on unlock or by Connect head")
 	}
 
 	proxy, err := d.vault.proxyAddress(ctx)
@@ -1578,6 +1668,8 @@ const (
 	headSecretBlakePeer   = "head.blake_peer"
 	headSecretNetwork     = "head.network"
 	headSecretHRP         = "head.hrp"
+	headSecretRelay       = "head.relay"
+	headSecretFallbacks   = "head.fallbacks."
 )
 
 // configureHead selects the in-browser head. The engine is rebuilt from the
@@ -1589,6 +1681,7 @@ func (d *engineDomain) configureHead(ctx context.Context, request proto.Request)
 	plan := &headPlan{
 		Network: request.Args["network"],
 		HRP:     request.Args["hrp"],
+		Relay:   strings.TrimSpace(request.Args["relay"]),
 		Phrases: map[string]string{
 			"btc":   strings.TrimSpace(request.Args["btc_phrase"]),
 			"blake": strings.TrimSpace(request.Args["blake_phrase"]),
@@ -1639,10 +1732,67 @@ func (d *engineDomain) configureHead(ctx context.Context, request proto.Request)
 		plan.HRP = "bc"
 	}
 
+	if plan.Relay == "" && d.vault != nil {
+		plan.Relay, _ = d.vault.readSecret(ctx, headSecretRelay)
+	}
+
+	//
+	// Both seeds are required, and the refusal names the button rather than the argument.
+	// A head sealed with empty phrases reported success and then failed every chain read
+	// with "seed phrase and peer are both required", and the reveal could only say the head
+	// held no seed phrases: an operator who had not pressed New seed was left with a head
+	// that looked connected and had no wallet.
+	//
 	for _, name := range []string{"btc", "blake"} {
-		if plan.Phrases[name] == "" || plan.Peers[name] == "" {
+		if strings.TrimSpace(plan.Phrases[name]) != "" {
+			continue
+		}
+
+		return failed(request.Command, fmt.Errorf(
+			"the %s seed is empty: press New seed to make two, or paste a phrase into its field, then press Connect head",
+			nameLabel(name)))
+	}
+
+	for _, name := range []string{"btc", "blake"} {
+		if plan.Peers[name] != "" {
+			continue
+		}
+
+		// A peer is an override. Without one the relay answers which gateway serves
+		// the chain, which is the difference between the operator pasting routing
+		// information and the app working out where the chain data is.
+		if plan.Relay == "" {
 			return failed(request.Command,
-				fmt.Errorf("head.configure needs btc_phrase, blake_phrase, btc_peer and blake_peer"))
+				fmt.Errorf("head.configure needs btc_phrase and blake_phrase, plus either a relay or both btc_peer and blake_peer"))
+		}
+
+		peers, err := discoverGateways(ctx, d.gatewayLookup(), plan.Relay, name)
+
+		if err != nil {
+			return failed(request.Command, err)
+		}
+
+		plan.Peers[name], err = choosePeer(peers[0], plan.Relay, name)
+
+		if err != nil {
+			return failed(request.Command, err)
+		}
+
+		// Every other candidate is kept, in rank order, so a gateway whose node serves
+		// no compact filters is skipped at build time instead of burning a minute on a
+		// request that will never be answered.
+		if plan.Fallbacks == nil {
+			plan.Fallbacks = map[string][]string{}
+		}
+
+		for _, candidate := range peers[1:] {
+			uri, err := choosePeer(candidate, plan.Relay, name)
+
+			if err != nil {
+				continue
+			}
+
+			plan.Fallbacks[name] = append(plan.Fallbacks[name], uri)
 		}
 	}
 
@@ -1656,6 +1806,12 @@ func (d *engineDomain) configureHead(ctx context.Context, request proto.Request)
 		_ = d.vault.writeSecret(ctx, headSecretBlakePeer, plan.Peers["blake"])
 		_ = d.vault.writeSecret(ctx, headSecretNetwork, plan.Network)
 		_ = d.vault.writeSecret(ctx, headSecretHRP, plan.HRP)
+		_ = d.vault.writeSecret(ctx, headSecretRelay, plan.Relay)
+
+		for _, name := range []string{"btc", "blake"} {
+			_ = d.vault.writeSecret(ctx, headSecretFallbacks+name,
+				strings.Join(plan.Fallbacks[name], " "))
+		}
 	}
 
 	d.head = plan
@@ -1665,8 +1821,134 @@ func (d *engineDomain) configureHead(ctx context.Context, request proto.Request)
 	return proto.Result{
 		Command: request.Command, OK: true,
 		Text: "head configured: " + plan.Network + ", hrp " + plan.HRP +
-			", peers " + plan.Peers["btc"] + " / " + plan.Peers["blake"],
+			", relay " + plan.Relay + ", peers " + plan.Peers["btc"] + " / " + plan.Peers["blake"],
 	}
+}
+
+// noteNoNode records that a chain read found no RPC proxy at the page's origin.
+//
+// The signal is the browser transport's own refusal, which names the URL and the 405.
+// Matching on the text is deliberate: the alternative is a typed error threaded through
+// chain and rpc for one caller, and the cost of a wrong match is only that the node path
+// is retried (it is never skipped, because the flag is set only after a real refusal was
+// seen).
+func (d *engineDomain) noteNoNode(err error) {
+	if err == nil {
+		return
+	}
+
+	if strings.Contains(err.Error(), "no RPC proxy at") {
+		d.noNodePath = true
+	}
+}
+
+// hasSealedHead reports whether the vault holds a complete sealed head plan.
+func (d *vaultDomain) hasSealedHead(ctx context.Context) bool {
+	if d == nil || d.store == nil {
+		return false
+	}
+
+	for _, name := range []string{
+		headSecretBTCPhrase, headSecretBlakePhrase,
+		headSecretBTCPeer, headSecretBlakePeer,
+	} {
+		value, _ := d.readSecret(ctx, name)
+
+		if value == "" {
+			return false
+		}
+	}
+
+	return true
+}
+
+// restoreHead rebuilds the head plan from the sealed values and connects it.
+//
+// The plan is sealed so a reload needs only the vault passphrase, but nothing read
+// it back: configureHead wrote the phrases, peers, network and prefix, and a fresh
+// page load started in node mode until the operator pressed Connect head again. A
+// head that has to be reconnected after every reload is a head that spends its first
+// commands asking a static host for /rpc/ and failing.
+//
+// It reports whether a head was restored, so a caller can tell "no head is saved"
+// from "the saved head failed to build".
+func (d *engineDomain) restoreHead(ctx context.Context) (bool, error) {
+	if d.vault == nil || d.vault.store == nil {
+		return false, fmt.Errorf("no vault is open, so no head could be looked for")
+	}
+
+	if d.head != nil {
+		return true, nil
+	}
+
+	btc, _ := d.vault.readSecret(ctx, headSecretBTCPhrase)
+	blake, _ := d.vault.readSecret(ctx, headSecretBlakePhrase)
+	btcPeer, _ := d.vault.readSecret(ctx, headSecretBTCPeer)
+	blakePeer, _ := d.vault.readSecret(ctx, headSecretBlakePeer)
+
+	//
+	// Which value is missing is the whole diagnostic. "No head" with four empty
+	// names is a vault that never had one; "no head" with three of four present is
+	// a seal that failed partway, and the two need different answers. Reporting
+	// the missing names turns a silent fall back to node mode into a sentence an
+	// operator can act on.
+	//
+	missing := make([]string, 0, 4)
+
+	for _, item := range []struct {
+		name  string
+		value string
+	}{
+		{headSecretBTCPhrase, btc},
+		{headSecretBlakePhrase, blake},
+		{headSecretBTCPeer, btcPeer},
+		{headSecretBlakePeer, blakePeer},
+	} {
+		if item.value == "" {
+			missing = append(missing, item.name)
+		}
+	}
+
+	if len(missing) > 0 {
+		return false, fmt.Errorf("no saved head: the vault has no %s", strings.Join(missing, ", "))
+	}
+
+	network, _ := d.vault.readSecret(ctx, headSecretNetwork)
+	hrp, _ := d.vault.readSecret(ctx, headSecretHRP)
+	relay, _ := d.vault.readSecret(ctx, headSecretRelay)
+
+	fallbacks := map[string][]string{}
+
+	for _, name := range []string{"btc", "blake"} {
+		sealed, _ := d.vault.readSecret(ctx, headSecretFallbacks+name)
+
+		for _, uri := range strings.Fields(sealed) {
+			fallbacks[name] = append(fallbacks[name], uri)
+		}
+	}
+
+	d.head = &headPlan{
+		Network:   network,
+		HRP:       hrp,
+		Relay:     relay,
+		Phrases:   map[string]string{"btc": btc, "blake": blake},
+		Peers:     map[string]string{"btc": btcPeer, "blake": blakePeer},
+		Fallbacks: fallbacks,
+	}
+	d.headEngine = nil
+	d.headDomain = nil
+
+	//
+	// The plan is restored; the head is not built here.
+	//
+	// Building it verifies the chain, and the first verification of a mainnet chain is
+	// minutes of headers and filters. Doing that inside vault.unlock made the unlock
+	// command - the one the operator is watching, and the one that gates every other
+	// control - wait for a chain sync, which reads as a hung page. The plan is enough
+	// for unlock to answer; the first command that needs a chain builds it, and its own
+	// result reports what happened.
+	//
+	return true, nil
 }
 
 // headSaved reports whether the vault holds the head's seeds and gateways.
@@ -1687,4 +1969,13 @@ func (d *engineDomain) headSaved(ctx context.Context, request proto.Request) pro
 	}
 
 	return proto.Result{Command: request.Command, OK: true, Text: "saved head available"}
+}
+
+// nameLabel is a chain's name as the head card shows it.
+func nameLabel(name string) string {
+	if name == "blake" {
+		return "BLAKE"
+	}
+
+	return "BTC"
 }

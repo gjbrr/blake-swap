@@ -3,10 +3,12 @@
 package worker
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 
+	"git.smesh.lol/nostrino/pkg/idbstore"
 	"git.smesh.lol/tinywallet/pkg/store"
 
 	"github.com/gjbrr/blake-swap/pkg/kv"
@@ -56,7 +58,7 @@ func (i indexedKV) Write(batch []kv.Op) error {
 // the same seed must find its own coins again after a reload. The tag is a hash
 // of the phrases, so the name discloses nothing about them.
 func openHeadWalletStore(plan *headPlan) (*store.Cache, error) {
-	persist, err := store.OpenIndexedDB("tinywallet-head-" + headSeedTag(plan))
+	persist, err := store.OpenIndexedDB(headWalletDBName(plan))
 
 	if err != nil {
 		return nil, fmt.Errorf("head wallet store: %w", err)
@@ -66,10 +68,20 @@ func openHeadWalletStore(plan *headPlan) (*store.Cache, error) {
 }
 
 // headSeedTag names one wallet's database.
+// headWalletDBName is the IndexedDB database holding one head's wallet state.
+func headWalletDBName(plan *headPlan) string {
+	return "tinywallet-head-" + headSeedTag(plan)
+}
+
 func headSeedTag(plan *headPlan) string {
 	sum := sha256.Sum256([]byte(
 		plan.Network + "\x00" + plan.Phrases["btc"] + "\x00" + plan.Phrases["blake"],
 	))
 
 	return hex.EncodeToString(sum[:8])
+}
+
+// deleteHeadWalletStore removes one head's wallet database.
+func deleteHeadWalletStore(plan *headPlan) error {
+	return idbstore.Delete(context.Background(), headWalletDBName(plan))
 }

@@ -47,6 +47,12 @@ const (
 	// Result. A failed command is a Result with OK false, not a different
 	// kind: the page renders errors and successes the same way.
 	CommandResult Kind = "command-result"
+	// Progress is a running command saying where it has got to.
+	//
+	// A chain verification is minutes of work in one command, and a spinner with no
+	// number on it is indistinguishable from a hang. This carries the same Seq as the
+	// command it belongs to, so the page can tell a live report from a stale one.
+	Progress Kind = "progress"
 )
 
 // Request is the body of a Command.

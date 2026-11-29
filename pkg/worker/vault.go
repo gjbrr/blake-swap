@@ -36,6 +36,9 @@ type vaultDomain struct {
 	// configured. It is memory only: where this document was loaded from is not a
 	// setting worth sealing, and it must never overwrite one the operator chose.
 	defaultProxy string
+	// pageOrigin is the origin the document reported, which is what decides
+	// whether a stored proxy with an http:// scheme can be used at all.
+	pageOrigin string
 	// walletSnapshot reads the head wallet's own documents for a backup. It is nil
 	// when the build has no head: a node-wallet participant's coins are the node's,
 	// and the vault already says which wallets to ask for.
@@ -105,6 +108,42 @@ func (d *vaultDomain) handle(ctx context.Context, request proto.Request) proto.R
 
 		return proto.Result{
 			Command: request.Command, OK: true, Text: "vault created and unlocked",
+		}
+
+	case "vault.reset":
+		//
+		// Deleting a vault destroys every sealed value: the identity, the settings, the
+		// head plan and with it both seed phrases. It is the only way to start over, and
+		// it is the one command that must not be reachable by a stray click, so it
+		// requires the caller to say the word. A request that does not carry it is
+		// refused rather than quietly obeyed.
+		//
+		if strings.TrimSpace(request.Args["confirm"]) != "delete" {
+			return proto.Result{
+				Command: request.Command,
+				Error: "a vault delete must be confirmed: this removes the identity, the " +
+					"settings and the head's seed phrases and cannot be undone",
+			}
+		}
+
+		keys, err := d.kv.Keys(ctx, "")
+
+		if err != nil {
+			return failed(request.Command, err)
+		}
+
+		for _, key := range keys {
+			if err := d.kv.Delete(ctx, key); err != nil {
+				return failed(request.Command, err)
+			}
+		}
+
+		d.store = nil
+		d.unlocked = false
+
+		return proto.Result{
+			Command: request.Command, OK: true,
+			Text: "vault deleted: " + itoa(uint32(len(keys))) + " sealed values removed; create a new vault",
 		}
 
 	case "vault.unlock":
@@ -304,10 +343,30 @@ func (d *vaultDomain) handle(ctx context.Context, request proto.Request) proto.R
 		//
 		// The page supplies its own origin so that an app served by a server can reach
 		// the nodes it is already talking to. It is a fact about where this document was
-		// loaded from, not a protocol decision, and it never overwrites a proxy the
-		// operator configured.
+		// loaded from, not a protocol decision.
+		//
+		// It does not overwrite a proxy the operator configured, but it does replace one
+		// that an earlier page load supplied. The two are different statements and were
+		// indistinguishable before: a value sealed as the origin of a deployment that has
+		// since moved to https:// outlived the origin it described, and every chain read
+		// then went to an http:// URL the browser blocks as mixed content, with an error
+		// naming neither the scheme nor the page.
 		//
 		d.defaultProxy = strings.TrimRight(strings.TrimSpace(request.Args["url"]), "/")
+		d.pageOrigin = d.defaultProxy
+		logf("proxy.default: received " + d.defaultProxy)
+
+		if d.store != nil {
+			operator, _ := d.readSecret(ctx, secretProxyOperator)
+
+			if operator != "true" {
+				if err := d.writeSecret(ctx, SecretProxy, d.defaultProxy); err != nil {
+					return failed(request.Command, err)
+				}
+
+				_ = d.writeSecret(ctx, secretProxyOrigin, "true")
+			}
+		}
 
 		return proto.Result{
 			Command: request.Command, OK: true, Text: "proxy default: " + d.defaultProxy,
@@ -323,6 +382,9 @@ func (d *vaultDomain) handle(ctx context.Context, request proto.Request) proto.R
 		if err := d.writeSecret(ctx, SecretProxy, value); err != nil {
 			return failed(request.Command, err)
 		}
+
+		// An operator decision outranks the page's own origin from here on.
+		_ = d.writeSecret(ctx, secretProxyOperator, "true")
 
 		return proto.Result{
 			Command: request.Command, OK: true, Text: "proxy set: " + value,
@@ -369,6 +431,14 @@ func (d *vaultDomain) handle(ctx context.Context, request proto.Request) proto.R
 	}
 }
 
+// The proxy has two possible authors, and they outrank each other differently: the page's
+// origin is a fact that changes when the deployment does, and an operator's setting is a
+// decision that must survive it.
+const (
+	secretProxyOperator = "proxy.operator"
+	secretProxyOrigin   = "proxy.origin"
+)
+
 // proxyAddress is the proxy the engine should use.
 //
 // A configured proxy always wins. The page's origin is the fallback, which is what makes
@@ -382,6 +452,19 @@ func (d *vaultDomain) proxyAddress(ctx context.Context) (string, error) {
 	}
 
 	if stored != "" {
+		//
+		// A stored proxy with a scheme the document cannot use is a stale value, not a
+		// configuration: an https:// page can never POST to http://, and the browser
+		// blocks it before the request leaves. Reporting it here names the cause
+		// instead of letting it surface as a bare network error.
+		//
+		if page := strings.TrimSpace(d.pageOrigin); page != "" &&
+			strings.HasPrefix(page, "https://") && strings.HasPrefix(stored, "http://") {
+			return "", fmt.Errorf(
+				"the saved proxy is %q but this page is served over https, so the browser "+
+					"will block it: set the proxy to %s or leave it unset", stored, d.defaultProxy)
+		}
+
 		return stored, nil
 	}
 
@@ -717,6 +800,37 @@ func dispatchToDomain(
 		// configure must build against the imported one, not the old engine.
 		if request.Command == "vault.import" && result.OK && engine != nil {
 			engine.resetHead()
+		}
+
+		// A deleted vault destroys the seeds the head was built from, so the wallet
+		// derived from them and the plan holding them both go with it.
+		if request.Command == "vault.reset" && result.OK && engine != nil {
+			engine.vaultDeleted()
+		}
+
+		//
+		// A sealed head is rebuilt on unlock. Without this a reload starts in node
+		// mode and the first commands ask a static host for /rpc/, so the operator
+		// has to reconnect a head that was already saved. A failure to connect is
+		// reported on the result rather than replacing it: the vault did unlock, and
+		// the head retries on the next command.
+		//
+		if request.Command == "vault.unlock" && result.OK && engine != nil {
+			restored, err := engine.restoreHead(ctx)
+
+			switch {
+			case restored && err != nil:
+				result.Text += "\nhead: " + err.Error()
+				logf("head: " + err.Error())
+			case restored:
+				// The plan is back; the page's own queue sends the read that builds it, so
+				// the connect is automatic without a second builder racing the command loop.
+				result.Text += "\nhead: restored; connecting it"
+				logf("head: restored; connecting it")
+			case err != nil:
+				result.Text += "\nhead: " + err.Error()
+				logf("head: " + err.Error())
+			}
 		}
 
 		return result

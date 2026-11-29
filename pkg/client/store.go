@@ -13,9 +13,11 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -51,6 +53,12 @@ type Encrypted struct {
 	// host; the browser passes WebCrypto, because a wasm build's own crypto/rand is
 	// not an entropy guarantee this code can make.
 	random io.Reader
+	// verifier is the sealed constant this handle unlocked with, byte for byte. A
+	// handle whose verifier is no longer the one in the store is a handle whose key
+	// is no longer the vault's key, and writing with it would seal a record nobody
+	// can open. That is the stale-handle rule: the store has exactly one key, and a
+	// second writer must be told it has lost rather than corrupt the record set.
+	verifier []byte
 }
 
 // entropy returns the store's random source.
@@ -61,6 +69,20 @@ func (e *Encrypted) entropy() io.Reader {
 
 	return rand.Reader
 }
+
+// Errors a caller acts on differently from "the passphrase is wrong".
+var (
+	// ErrVaultExists is a create over a live vault. Replacing a vault's verifier
+	// makes every record sealed under the old key unreadable, so it is refused
+	// unless the caller goes through Replace.
+	ErrVaultExists = errors.New("a vault already exists in this store; unlock it, or replace it deliberately")
+	// ErrForeignRecord is a record that was sealed under a key this handle does not
+	// hold. It means another writer owned this store, not that the record is damaged.
+	ErrForeignRecord = errors.New("this record was sealed under a different key")
+	// ErrNotOwner is a write from a handle whose key no longer matches the store's
+	// verifier.
+	ErrNotOwner = errors.New("this handle no longer owns the vault: another handle created or unlocked it with a different key")
+)
 
 // Key layout. The prefixes keep the vault's own metadata out of the record and
 // message scans, which is what lets the store's List see exactly the records.
@@ -85,6 +107,21 @@ func Create(ctx context.Context, kv KV, passphrase string) (*Encrypted, error) {
 func CreateWith(ctx context.Context, kv KV, passphrase string, random io.Reader) (*Encrypted, error) {
 	if passphrase == "" {
 		return nil, fmt.Errorf("a vault needs a passphrase")
+	}
+
+	//
+	// A second create over a live vault replaces the verifier and leaves every record
+	// sealed under the first key unreadable. That is never what the caller means, so it
+	// is refused here and only reachable through Replace.
+	//
+	exists, err := Exists(ctx, kv)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if exists {
+		return nil, ErrVaultExists
 	}
 
 	params, err := vault.NewParams(random)
@@ -119,7 +156,7 @@ func CreateWith(ctx context.Context, kv KV, passphrase string, random io.Reader)
 		return nil, err
 	}
 
-	return &Encrypted{kv: kv, key: key, header: params}, nil
+	return &Encrypted{kv: kv, key: key, header: params, verifier: []byte(verifier)}, nil
 }
 
 // Open unlocks an existing encrypted store.
@@ -165,7 +202,8 @@ func OpenWith(ctx context.Context, kv KV, passphrase string, random io.Reader) (
 		return nil, fmt.Errorf("wrong passphrase (the vault verifier did not open)")
 	}
 
-	return &Encrypted{kv: kv, key: key, header: params, random: random}, nil
+	return &Encrypted{kv: kv, key: key, header: params, random: random,
+		verifier: append([]byte{}, encodedVerifier...)}, nil
 }
 
 // Exists reports whether a vault is present in this store.
@@ -505,6 +543,10 @@ func (e *Encrypted) put(ctx context.Context, key string, plaintext []byte) error
 		return fmt.Errorf("the vault is locked")
 	}
 
+	if err := e.checkOwner(ctx); err != nil {
+		return err
+	}
+
 	sealed, err := vault.Seal(e.key, key, plaintext, e.entropy())
 
 	if err != nil {
@@ -532,8 +574,13 @@ func (e *Encrypted) get(ctx context.Context, key string) ([]byte, bool, error) {
 		//
 		// A record that will not open is one of two things: tampered with, or sealed
 		// under a different key. Both are reported against the record rather than as a
-		// generic failure, because the operator needs to know which record is affected.
+		// generic failure, because the operator needs to know which record is affected,
+		// and the second case has a named recovery that the first does not.
 		//
+		if errors.Is(err, vault.ErrNotThisKey) {
+			return nil, false, fmt.Errorf("%w: record %q", ErrForeignRecord, key)
+		}
+
 		return nil, false, fmt.Errorf("record %q did not open: %w", key, err)
 	}
 
@@ -616,4 +663,35 @@ func sortStrings(values []string) {
 			values[j], values[j-1] = values[j-1], values[j]
 		}
 	}
+}
+
+// checkOwner reports whether this handle's key is still the store's key.
+//
+// The verifier is the store's own statement about which key is current: it is the one
+// value every unlock must open, and it is replaced only by a create. Comparing the
+// bytes this handle unlocked with against the bytes in the store is therefore the
+// ownership test, and it costs one read per write.
+func (e *Encrypted) checkOwner(ctx context.Context) error {
+	if e.verifier == nil {
+		// A handle built without a verifier predates this rule; refusing every write
+		// would lock out a store this code did not open. It is not constructed by any
+		// path in this package.
+		return nil
+	}
+
+	current, found, err := e.kv.Get(ctx, verifierKey)
+
+	if err != nil {
+		return err
+	}
+
+	if !found {
+		return fmt.Errorf("%w: the store has no verifier", ErrNotOwner)
+	}
+
+	if !bytes.Equal(current, e.verifier) {
+		return ErrNotOwner
+	}
+
+	return nil
 }

@@ -1,7 +1,5 @@
 package worker
 
-import "fmt"
-
 // headPlan is the in-browser head: two tinywallet seeds over two nostrino
 // clients. It is set by `head.configure`; until then the engine uses the RPC
 // proxy, which is the old single-node arrangement.
@@ -118,30 +116,6 @@ func (d *engineDomain) reportProgress(text string) {
 	if d.progress != nil {
 		d.progress(text)
 	}
-}
-
-// filterLagTolerance is how far a filter index may trail its header chain and still be
-// considered healthy.
-//
-// Core builds the index after the headers advance, so a lag of a few blocks is the normal
-// state of a node at the tip. A hundred and forty-four blocks is roughly a day: beyond that
-// the back end is not catching up, and a wallet scanned against it would silently miss coins.
-const filterLagTolerance = 144
-
-// checkFilterCoverage refuses a back end whose filter index is far behind its headers.
-//
-// The distinction this draws is the whole point: four blocks behind is a node doing its job,
-// twenty-one thousand behind is a chain whose filters cannot be fetched at all. Refusing both
-// would fail a healthy gateway; accepting both would hang on a broken one.
-func checkFilterCoverage(name string, tip, filters uint32) error {
-	if filters == 0 || tip <= filters+filterLagTolerance {
-		return nil
-	}
-
-	return fmt.Errorf(
-		"head %s: the gateway serves headers to %d but filters only to %d (%d behind), "+
-			"so this wallet cannot be scanned; another gateway or a caught-up back end is needed",
-		name, tip, filters, tip-filters)
 }
 
 // scanStart is the height a wallet's filter scan begins at.

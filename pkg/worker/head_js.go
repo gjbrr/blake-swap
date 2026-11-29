@@ -486,7 +486,7 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 		// following attempt uses it, and the error says so, because the attempt itself
 		// cannot be retried from inside a loop that has already closed the client.
 		//
-		if claimed := client.PeerTip(); claimed > 0 && int64(position.Tip)+1 < int64(claimed) {
+		if claimed := client.PeerTip(); peerHeightIsStale(position.Tip, claimed) {
 			rotated := ""
 
 			//

@@ -130,3 +130,21 @@ func scanStart(tip, filters uint32) uint32 {
 
 	return tip
 }
+
+// peerHeightTolerance is how far a peer's advertised height may sit above the headers we have
+// verified before it counts as advertising something it does not serve.
+//
+// Four blocks is a node that has just accepted a block we have not fetched yet, which is the
+// normal state of any chain at its tip. Twenty-two thousand is a back end whose header chain
+// is at the fork and whose peer honestly reports a height it cannot answer for, which is the
+// case this rule exists to catch.
+const peerHeightTolerance = 144
+
+// peerHeightIsStale reports whether a peer claimed a height it did not deliver.
+func peerHeightIsStale(served uint32, claimed int32) bool {
+	if claimed <= 0 {
+		return false
+	}
+
+	return int64(claimed) > int64(served)+peerHeightTolerance
+}

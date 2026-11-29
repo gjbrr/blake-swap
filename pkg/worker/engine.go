@@ -221,6 +221,13 @@ func (d *engineDomain) Handle(ctx context.Context, request proto.Request) proto.
 		return d.headChainReset(ctx, request)
 	}
 
+	// Discovery answers "which gateway" from the relay alone. The gateway's key is
+	// published and the tunnel encrypts to it, so the only thing the operator has
+	// to know is which relay to ask.
+	if request.Command == "head.discover" {
+		return d.discoverHead(ctx, request)
+	}
+
 	// Chain snapshots act on a built head's two chain stores, so they need the
 	// plan and the vault but no swap id.
 	if request.Command == "chain.backup" {

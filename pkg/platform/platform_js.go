@@ -49,6 +49,23 @@ type IndexedDB struct {
 	err  error
 }
 
+// Close closes the database connection.
+//
+// It is not required for correctness, but an open connection keeps the database's
+// pending writes visible to a later open in the same page only if it stays open; a
+// worker that is replaced mid-run should hand the database back rather than leave a
+// connection behind that a new worker would then race.
+func (i *IndexedDB) Close() error {
+	if i.db.IsUndefined() {
+		return nil
+	}
+
+	i.db.Call("close")
+	i.db = js.Undefined()
+
+	return nil
+}
+
 // NewIndexedDB returns a handle; the database is opened on first use.
 func NewIndexedDB(database, storeName string) *IndexedDB {
 	return &IndexedDB{Database: database, Store: storeName}
@@ -450,6 +467,20 @@ func (f *Fetch) Do(ctx context.Context, body []byte) ([]byte, error) {
 	buffer := js.Global().Get("Uint8Array").New(len(body))
 	js.CopyBytesToJS(buffer, body)
 
+	//
+	// Log the attempt. A fetch that fails with a bare "TypeError: NetworkError" is
+	// the browser's summary of a refusal it will not explain: a CSP violation, a
+	// mixed-content block, a connection reset and a CORS preflight failure are all
+	// that one string. The URL is what makes them distinguishable, and without it
+	// the console reads as if the node were down.
+	//
+	location := js.Global().Get("location")
+
+	JSConsole{}.Log("fetch: POST " + f.URL +
+		" | page origin " + location.Get("origin").String() +
+		" protocol " + location.Get("protocol").String() +
+		" secure " + boolString(js.Global().Get("isSecureContext")))
+
 	options := js.Global().Get("Object").New()
 	options.Set("method", "POST")
 	options.Set("body", buffer)
@@ -467,7 +498,7 @@ func (f *Fetch) Do(ctx context.Context, body []byte) ([]byte, error) {
 			return nil
 		}),
 	).Call("catch", js.FuncOf(func(this js.Value, args []js.Value) any {
-		failure <- fmt.Errorf("fetch: %v", args[0].Call("toString").String())
+		failure <- fmt.Errorf("fetch: %v (%s)", args[0].Call("toString").String(), f.URL)
 
 		return nil
 	}))
@@ -478,7 +509,40 @@ func (f *Fetch) Do(ctx context.Context, body []byte) ([]byte, error) {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case result := <-response:
+		//
+		// The status decides first. A host that serves no RPC endpoint answers 405 to
+		// every POST with an empty body, and reading that body first turns an
+		// unambiguous "there is no proxy here" into a JSON parse failure that the retry
+		// policy treats as transient: three round trips and several seconds spent
+		// confirming what the first status line already said.
+		//
+		if status := result.Get("status").Int(); status >= 400 {
+			return nil, httpStatusError(status, f.URL)
+		}
+
 		return readFetchBody(result)
+	}
+}
+
+// httpStatusError turns a non-success response status into the error the retry policy
+// will act on: permanent for a refusal no retry can change, transient for a server that
+// is having a bad moment.
+func httpStatusError(status int, url string) error {
+	message := fmt.Sprintf("rpc: node returned HTTP %d (%s)", status, url)
+
+	switch {
+	case status == 401:
+		return fmt.Errorf("rpc: node rejected the credentials (401) (%s)", url)
+	case status == 403:
+		return fmt.Errorf("rpc: node refused the request (403) (%s)", url)
+	case status == 405 || status == 404:
+		return rpc.Permanent(fmt.Errorf(
+			"rpc: no RPC proxy at %s (HTTP %d); this deployment serves no /rpc/ "+
+				"endpoint, so the wallet is in node mode against a static host", url, status))
+	case status >= 500:
+		return rpc.Transient(fmt.Errorf("%s", message))
+	default:
+		return fmt.Errorf("%s", message)
 	}
 }
 
@@ -525,4 +589,13 @@ func readRandom(p []byte) (int, error) {
 	js.CopyBytesToGo(p, buffer)
 
 	return len(p), nil
+}
+
+// boolString renders a JS boolean for a log line.
+func boolString(value js.Value) string {
+	if value.Type() == js.TypeBoolean && value.Bool() {
+		return "true"
+	}
+
+	return "false"
 }

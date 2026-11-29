@@ -67,8 +67,30 @@ func Transient(err error) error {
 	return &TransientError{Err: err}
 }
 
+// Permanent wraps err as an answer retrying cannot change.
+func Permanent(err error) error {
+	if err == nil {
+		return nil
+	}
+
+	return &PermanentError{Err: err}
+}
+
+// PermanentError is a refusal that is not worth a second attempt.
+type PermanentError struct{ Err error }
+
+func (e *PermanentError) Error() string { return e.Err.Error() }
+
+func (e *PermanentError) Unwrap() error { return e.Err }
+
 // IsTransient reports whether err is worth retrying.
 func IsTransient(err error) bool {
+	var permanent *PermanentError
+
+	if errors.As(err, &permanent) {
+		return false
+	}
+
 	var transient *TransientError
 
 	if errors.As(err, &transient) {
@@ -412,6 +434,20 @@ func (t *HTTPTransport) Do(ctx context.Context, body []byte) ([]byte, error) {
 				"rpc: node returned HTTP %d", response.StatusCode))
 		}
 	case response.StatusCode >= 400:
+		//
+		// A 4xx that is not auth is a permanent answer from whatever is at the
+		// other end: 405 means the URL is not an RPC endpoint at all, 404 means no
+		// such wallet or path. Retrying cannot change either, and retrying it three
+		// times with backoff turns an instant, obvious refusal into a fifteen-second
+		// stall that looks like the node is down.
+		//
+		if response.StatusCode == http.StatusMethodNotAllowed ||
+			response.StatusCode == http.StatusNotFound {
+			return nil, Permanent(fmt.Errorf(
+				"rpc: no RPC endpoint at this address (HTTP %d); the wallet is in node mode "+
+					"against a host that serves no proxy", response.StatusCode))
+		}
+
 		return nil, fmt.Errorf("rpc: node returned HTTP %d", response.StatusCode)
 	}
 

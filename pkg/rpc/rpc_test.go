@@ -329,3 +329,36 @@ func TestString(t *testing.T) {
 		t.Fatalf("String = %q", got)
 	}
 }
+
+// TestMethodNotAllowedIsNotRetried: a host that serves no RPC endpoint answers 405
+// instantly and always. Retrying it three times with backoff turns that into a
+// fifteen-second stall that reads like a node outage, which is exactly what it looked
+// like in the browser before this test existed.
+func TestMethodNotAllowedIsNotRetried(t *testing.T) {
+	transport := &scriptedTransport{outcomes: []outcome{
+		{err: Permanent(errors.New("rpc: no RPC endpoint at this address (HTTP 405)"))},
+		{body: []byte(`{"result":1,"error":null,"id":1}`)},
+	}}
+
+	client := &Client{
+		Transport:   transport,
+		MaxAttempts: 3,
+		Backoff:     time.Millisecond,
+		MaxBackoff:  time.Millisecond,
+		Sleep:       func(context.Context, time.Duration) error { return nil },
+	}
+
+	_, err := client.Call(context.Background(), "getblockcount", 1)
+
+	if err == nil {
+		t.Fatal("a 405 was reported as success")
+	}
+
+	if transport.calls != 1 {
+		t.Fatalf("attempts = %d, want 1: a permanent refusal must not be retried", transport.calls)
+	}
+
+	if IsTransient(err) {
+		t.Fatalf("err = %v reported transient", err)
+	}
+}

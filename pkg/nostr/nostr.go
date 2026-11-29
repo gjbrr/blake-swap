@@ -647,7 +647,12 @@ func (c *Client) Publish(ctx context.Context, e event.Event) (Report, error) {
 	}
 
 	if report.Accepted == 0 {
-		return report, fmt.Errorf("No configured Nostr relay accepted the event")
+		//
+		// The relays' own words, not a summary of them. "No relay accepted the event" is
+		// the same sentence for a policy refusal, an authentication demand and a dead
+		// socket, and the first of those is the one an operator can act on.
+		//
+		return report, fmt.Errorf("no configured relay accepted the event: %s", report.Refusals())
 	}
 
 	return report, nil
@@ -961,4 +966,44 @@ func parseFrame(raw string) ([]any, error) {
 	}
 
 	return frame, nil
+}
+
+// Refusals is one line per relay saying why it did not take the event.
+//
+// An OK false carries the relay's reason in its fourth element, and an AUTH frame means the
+// relay wanted authentication before it would even look. Both are reported as they arrived,
+// because the difference decides whether the fix is a policy, a key or a connection.
+func (r Report) Refusals() string {
+	parts := make([]string, 0, len(r.Relays))
+
+	for _, relay := range r.Relays {
+		if relay.Accepted {
+			continue
+		}
+
+		switch {
+		case relay.Err != nil:
+			parts = append(parts, relay.Relay+" ("+relay.Err.Error()+")")
+		case relay.AuthRequired:
+			parts = append(parts, relay.Relay+" (asked for authentication)")
+		case len(relay.Message) >= 4:
+			if reason, ok := relay.Message[3].(string); ok && reason != "" {
+				parts = append(parts, relay.Relay+" ("+reason+")")
+
+				continue
+			}
+
+			parts = append(parts, relay.Relay+" (rejected without a reason)")
+		case len(relay.Message) > 0:
+			parts = append(parts, relay.Relay+" ("+fmt.Sprint(relay.Message[0])+")")
+		default:
+			parts = append(parts, relay.Relay+" (no answer)")
+		}
+	}
+
+	if len(parts) == 0 {
+		return "no relay was tried"
+	}
+
+	return strings.Join(parts, "; ")
 }

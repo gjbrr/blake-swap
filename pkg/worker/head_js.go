@@ -546,10 +546,6 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 			}
 		}
 
-		println("head " + name + ": syncing filters")
-		d.reportProgress("scanning " + name + " filters from " +
-			itoa(uint32(position.Tip)) + " (blocks that mention this wallet)")
-
 		//
 		// A gateway whose filter index lags its header chain cannot serve the filter for the
 		// block this wallet wants. The scan then waits for ever, because there is nothing to
@@ -557,14 +553,20 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 		// Saying so is the only useful outcome, and it is what tells the operator this is the
 		// back end's fault rather than a slow sync.
 		//
-		//
 		// A few blocks of lag is the node doing its job: the filter index is built after the
 		// header chain advances, so the newest filters are always a moment behind. Only a lag
 		// of a day or more means the back end cannot serve this chain at all.
 		//
+		// The check comes before the phase it guards, so a log that says "syncing filters"
+		// is a log of a scan that is actually going to run.
+		//
 		if err := checkFilterCoverage(name, position.Tip, position.Filters); err != nil {
 			return nil, err
 		}
+
+		println("head " + name + ": syncing filters")
+		d.reportProgress("scanning " + name + " filters from " +
+			itoa(uint32(position.Tip)) + " (blocks that mention this wallet)")
 
 		//
 		// The filter scan is the longest silent phase: it fetches and matches filters with
@@ -579,7 +581,8 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 		stopBeat()
 
 		if syncErr != nil {
-			return nil, fmt.Errorf("head %s sync: %w", name, syncErr)
+			return nil, fmt.Errorf("head %s sync: %w (headers to %d, filters to %d)",
+				name, syncErr, position.Tip, position.Filters)
 		}
 
 		println("head " + name + ": ready")

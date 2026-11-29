@@ -581,3 +581,26 @@ func elementHidden(id string, hidden bool) {
 func clearText(id string) {
 	setText(id, "")
 }
+
+// pageRelay is the websocket address of the relay that served this page, or empty when the
+// page was served over TLS and the origin is not a local rig.
+//
+// An https page cannot reach a ws:// relay, so this only answers for an http origin: that is
+// the rig, where torly serves both the files and the relaysocket on one port.
+func pageRelay() string {
+	location := js.Global().Get("location")
+
+	protocol := location.Get("protocol").String()
+
+	if protocol != "http:" {
+		return ""
+	}
+
+	host := location.Get("host").String()
+
+	if host == "" {
+		return ""
+	}
+
+	return "ws://" + host
+}

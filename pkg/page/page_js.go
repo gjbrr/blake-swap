@@ -857,6 +857,17 @@ func afterView(state *app, link tinyspawn.Duplex[proto.Envelope], seq *uint32, r
 // then the configuration, the chains, the market and the dashboard. Each is one command,
 // and the queue sends them one at a time.
 func bootstrap(state *app, link tinyspawn.Duplex[proto.Envelope], seq *uint32, refresh *queue) {
+	//
+	// On a rig the page and the relay are the same origin: torly serves the static files
+	// and the websocket on one port. The relay field's default is the public relay, which is
+	// right for the deployed app and wrong here, and a wrong default silently points a local
+	// head at mainnet gateways. It is filled from the origin the page was loaded from, so
+	// the field says where the page actually is.
+	//
+	if relay := pageRelay(); relay != "" && inputValue(InputHeadRelay) == defaultHeadRelay {
+		setInputValue(InputHeadRelay, relay)
+	}
+
 	if origin := documentOrigin(); origin != "" {
 		queueCommand(refresh, state, link, seq, proto.Request{
 			Command: "proxy.default",
@@ -2136,3 +2147,7 @@ func (s *app) queueOn(request proto.Request) {
 
 	queueCommand(s.refresh, s, *s.link, s.seq, request)
 }
+
+// defaultHeadRelay is the relay the card carries for the deployed app.
+const defaultHeadRelay = "wss://swaprelay.smesh.lol"
+

@@ -527,12 +527,26 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 				name, claimed, position.Tip, rotated)
 		}
 
-		if born {
-			// A first build has no history of its own, so it starts the filter
-			// scan at the tip rather than at the chain's genesis. The exception is
-			// a restored vault: its records name where their swaps began, and a
-			// scan from today's tip would never see the funding those records
-			// describe.
+		//
+		// A wallet that has never seen a coin needs no history before today: scanning from an
+		// old position costs one getcfilters round trip per block, and twenty thousand of
+		// those is minutes of work for blocks that cannot contain anything this wallet owns.
+		// A wallet that has seen one keeps its position, because its records name where its
+		// swaps began and a scan from today's tip would never see that funding.
+		//
+		empty := false
+
+		if !born {
+			if status, err := dom.Status(name); err == nil {
+				empty = status.Matches == 0
+			}
+		}
+
+		if born || empty {
+			if empty {
+				println("head " + name + ": no coins found yet, so the scan starts at the tip")
+			}
+
 			birthday := scanStart(position.Tip, position.Filters)
 
 			if floor, ok := floors[name]; ok && floor < birthday {
@@ -556,7 +570,7 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 		// heartbeat makes the difference visible in the status bar, and it stops as soon as
 		// the scan returns rather than outliving it.
 		//
-		stopBeat := d.heartbeat("scanning " + name + " filters")
+		stopBeat := d.scanHeartbeat(dom, name, position.Tip)
 
 		syncErr := syncWithTimeout(dom, name, filterScanTimeout)
 
@@ -1095,4 +1109,40 @@ func syncWithTimeout(dom *twdomain.Domain, name string, limit time.Duration) err
 		return fmt.Errorf("the scan did not finish in %s: the gateway is not answering for this chain",
 			limit)
 	}
+}
+
+// scanHeartbeat reports the filter scan's position until the returned stop is called.
+//
+// The plain heartbeat said only that time was passing, which cannot distinguish a scan that is
+// halfway through twenty thousand filters from one that has not moved. The domain reports the
+// filter height it has reached, so the bar can show the climb, and a reader can see that a
+// reload resumes from there rather than starting again.
+func (d *engineDomain) scanHeartbeat(dom *twdomain.Domain, name string, tip uint32) func() {
+	done := make(chan struct{})
+
+	start := time.Now()
+
+	go func() {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				at := uint32(0)
+
+				if status, err := dom.Status(name); err == nil {
+					at = status.Position.Filters
+				}
+
+				d.reportProgress("scanning " + name + " filters to " +
+					itoa(at) + " of " + itoa(tip) + " (" +
+					itoa(uint32(time.Since(start).Round(time.Second).Seconds())) + "s)")
+			}
+		}
+	}()
+
+	return func() { close(done) }
 }

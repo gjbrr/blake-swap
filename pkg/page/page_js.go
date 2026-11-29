@@ -51,6 +51,16 @@ const (
 	UICmdDismissError UICmd = "dismiss-error"
 
 	UICmdVaultCreate UICmd = "vault-create"
+	UICmdVaultReset  UICmd = "vault-reset"
+	// Deleting a vault is the one irreversible action in the page, so the button opens a
+	// warning and a second press is what actually deletes. The worker refuses the request
+	// without the word as well, so the guard is not the UI's alone.
+	UICmdVaultDeleteConfirm UICmd = "vault-delete-confirm"
+	UICmdVaultDeleteCancel  UICmd = "vault-delete-cancel"
+	// UICmdDismissBusy is the veil's own escape hatch. It is handled by the page and
+	// never reaches the worker, because a stuck veil means the worker is the side that
+	// stopped answering.
+	UICmdDismissBusy UICmd = "dismiss-busy"
 	UICmdVaultUnlock UICmd = "vault-unlock"
 	UICmdVaultLock   UICmd = "vault-lock"
 	UICmdVaultExport UICmd = "vault-export"
@@ -73,12 +83,20 @@ const (
 	UICmdWalletsStatus UICmd = "wallets-status"
 	UICmdWalletsSet    UICmd = "wallets-set"
 
-	UICmdHeadConfigure UICmd = "head-configure"
-	UICmdHeadSync      UICmd = "head-sync"
-	UICmdHeadNewSeed   UICmd = "head-new-seed"
-	UICmdHeadSaved     UICmd = "head-saved"
-	UICmdHeadForkable  UICmd = "head-forkable"
-	UICmdHeadFork      UICmd = "head-fork"
+	UICmdHeadConfigure  UICmd = "head-configure"
+	UICmdHeadDiscover   UICmd = "head-discover"
+	UICmdHeadChainReset UICmd = "head-chain-reset"
+	// The seeds are the wallets. They are shown only on request, behind a warning that
+	// says what reading them costs, and the request is answered from the vault that is
+	// already open rather than from anything stored in the page.
+	UICmdHeadRevealSeed    UICmd = "head-reveal-seed"
+	UICmdHeadConfirmReveal UICmd = "head-confirm-reveal"
+	UICmdHeadHideSeed      UICmd = "head-hide-seed"
+	UICmdHeadSync          UICmd = "head-sync"
+	UICmdHeadNewSeed       UICmd = "head-new-seed"
+	UICmdHeadSaved         UICmd = "head-saved"
+	UICmdHeadForkable      UICmd = "head-forkable"
+	UICmdHeadFork          UICmd = "head-fork"
 
 	UICmdEngineStatus    UICmd = "engine-status"
 	UICmdEngineList      UICmd = "engine-list"
@@ -145,6 +163,7 @@ const (
 	ElementHeadFork        = "head-fork-out"
 	ElementVaultTest       = "vaulttest"
 	ElementVaultChip       = "vault-chip"
+	ElementVaultDeleteWarn = "vault-delete-warn"
 	ElementIdentity        = "identity"
 	ElementProxy           = "proxy"
 	ElementEngine          = "engine"
@@ -165,6 +184,13 @@ const (
 	ElementAlertCommand    = "alert-command"
 	ElementAlertText       = "alert-text"
 	ElementBusy            = "busy-line"
+	// The bottom bar is where housekeeping reports itself: a periodic read must not take
+	// the veil, so this is the only thing it is allowed to change on screen.
+	ElementStatusBar    = "status-bar"
+	ElementStatusText   = "status-bar-text"
+	ElementStatusDetail = "status-bar-detail"
+	ElementWorking      = "working"
+	ElementWorkingText  = "working-text"
 
 	ElementIdentityOnce  = "identity-secret-once"
 	ElementIdentityValue = "identity-secret-value"
@@ -177,6 +203,9 @@ const (
 	ElementListArchived        = "list-archived"
 	ElementEngineNewOut        = "engine-new-out"
 	ElementHeadOut             = "head-out"
+	ElementHeadSeedReveal      = "head-seed-reveal"
+	ElementHeadSeedWords       = "head-seed-words"
+	ElementHeadHideSeed        = "head-hide-seed"
 
 	ElementSwapTitle     = "swap-title"
 	ElementSwapState     = "swap-state-badge"
@@ -228,6 +257,9 @@ const (
 	InputHeadBlakePeer   = "head-blake-peer"
 	InputHeadNetwork     = "head-network"
 	InputHeadHRP         = "head-hrp"
+	InputHeadRelay       = "head-relay"
+	SelectHeadBTCGateway = "head-btc-gateway"
+	SelectHeadBlakeGW    = "head-blake-gateway"
 
 	InputCoordBlake = "coord-blake"
 	InputCoordSats  = "coord-sats"
@@ -370,6 +402,15 @@ type app struct {
 	focusBeforeDialog string
 	// inflight is the sequence number of the command in flight, zero when idle.
 	inflight uint32
+	// busyCommand names the command holding the one-at-a-time slot, so a tap that
+	// arrives while it runs can say what it is waiting for.
+	busyCommand string
+	// pendingPress is a press that arrived while a background read was in flight.
+	pendingPress string
+	// headAttempts bounds the automatic retries after a gateway rotation.
+	headAttempts int
+	// statusGen invalidates a late bar timer when a newer command has taken the bar.
+	statusGen uint32
 	// busy reports whether a command is in flight.
 	busy bool
 	// lastError is the last refusal, shown inline until dismissed.
@@ -393,7 +434,13 @@ type app struct {
 	walletNames map[string]string
 	// walletSlots is the four rows the Settings view shows, with the node's answer about
 	// each. It comes from wallets.status, so the page never guesses which wallet exists.
+	link        *tinyspawn.Duplex[proto.Envelope]
+	seq         *uint32
+	refresh     *queue
 	walletSlots []proto.WalletSlotView
+	// slotsSignature is what the wallet rows were last built from, so an unchanged
+	// periodic read does not rebuild them.
+	slotsSignature string
 	// activity is the last page of the sealed log.
 	activity proto.ActivityView
 	// headForkable is the last list of shared pre-fork coins the split card showed.
@@ -449,6 +496,12 @@ func Domain(_ struct{}, ch Chans) {
 	// command per message.
 	refresh := newQueue()
 
+	// The result handlers run without the loop's link, and some results imply a follow-up:
+	// a saved head is what starts its own connect. These are the loop's own handles.
+	state.link = &ch.Link
+	state.seq = &seq
+	state.refresh = refresh
+
 	for {
 		select {
 		case e := <-ch.Link.Recv():
@@ -459,6 +512,24 @@ func Domain(_ struct{}, ch Chans) {
 
 			case proto.HelloAck:
 				renderAck(e)
+
+			case proto.Progress:
+				//
+				// The veil is for work a press is waiting on. Progress with no command in
+				// flight is the head's own background service reporting a chain advance,
+				// which is exactly the case that must never cover the page: nothing was
+				// pressed, so there is nothing to wait for.
+				//
+				if !state.busy || backgroundCommand(state.busyCommand) {
+					statusProgress(state, e.Body)
+
+					continue
+				}
+
+				// A running command saying where it is. It replaces the veil text and
+				// nothing else: the command is still in flight, so the one-at-a-time rule
+				// still holds and the answer still arrives as a CommandResult.
+				setBusy(state, e.Body)
 
 			case proto.CommandResult:
 				finishCommand(state, ch.Link, &seq, e, refresh)
@@ -513,11 +584,46 @@ func handleUI(state *app, link tinyspawn.Duplex[proto.Envelope], seq *uint32, cm
 		return
 	}
 
-	// One command at a time. A second tap while one is in flight is ignored rather than
-	// queued: the operator asked twice for the same thing, and doing it twice is worse
-	// than doing it once.
+	//
+	// One command at a time. A second tap while one is in flight is not queued: the
+	// operator asked twice for the same thing, and doing it twice is worse than doing it
+	// once.
+	//
+	// But it must not be dropped silently either. A tap an operator made and the page
+	// discarded is the page lying about what it did, and it is exactly what made "press
+	// Generate identity and nothing happens" look like a worker failure. The busy line
+	// names what is in flight and says the tap was not run, so the next tap is informed.
+	//
+	//
+	// The escape hatch is the one command that is allowed through while busy: its whole
+	// purpose is to end a command that is still in flight and never answered, so
+	// refusing it because a command is in flight is refusing it exactly when it is
+	// needed. It is also what the automatic timeout calls.
 	if state.busy {
+		//
+		// A background read in flight is not a reason to swallow a press. The veil used to
+		// make this unreachable, but housekeeping no longer raises one, so a press that
+		// arrives during a sync is the operator's real intent and is held until the sync
+		// finishes rather than dropped.
+		//
+		if backgroundCommand(state.busyCommand) {
+			state.pendingPress = cmd
+			consoleLog("page: holding " + cmd + " until " + state.busyCommand + " finishes")
+
+			return
+		}
+
 		consoleLog("page: ignoring " + cmd + " while another command is in flight")
+
+		return
+	}
+
+	if cmd == UICmdDismissBusy {
+		state.busy = false
+		state.inflight = 0
+		state.busyCommand = ""
+		clearBusy(state)
+		showError(state, "", "the page stopped waiting for an answer; press the action again")
 
 		return
 	}
@@ -537,9 +643,12 @@ func handleUI(state *app, link tinyspawn.Duplex[proto.Envelope], seq *uint32, cm
 	}
 
 	if cmd == UICmdPing {
-		state.busy = true
-		state.inflight = 0
-		setBusy(state, "pinging the worker")
+		//
+		// A ping is answered by the worker's greeting, not by a command result, so it must
+		// not take the single in-flight slot: it would sit there until the stuck watcher
+		// gave up, and every command queued behind it would wait with it.
+		//
+		beginBackground(state, "ping")
 
 		seq0 := *seq + 1
 		*seq = seq0
@@ -755,15 +864,38 @@ func bootstrap(state *app, link tinyspawn.Duplex[proto.Envelope], seq *uint32, r
 		})
 	}
 
-	for _, request := range []proto.Request{
+	//
+	// What is read after an unlock is chosen by what the page shows, not by what exists.
+	//
+	// The four facts in the header - vault, identity, proxy, head - are read always. The
+	// engine is only read when a swap is open, because on a deployment with no node those
+	// reads fail, and a failing read that nobody asked for is a red line and a wasted
+	// round trip. The market is read when the market is open.
+	//
+	//
+	// The wallet read is decided by head.saved, not queued blindly beside it: a saved head
+	// is built by head.sync, and sending wallets.status as well would start the same chain
+	// verification twice and pay for the slower of the two.
+	//
+	read := []proto.Request{
 		{Command: "identity.status"},
 		{Command: "proxy.status"},
-		{Command: "wallets.status"},
-		{Command: "engine.status"},
-		{Command: "engine.dashboard"},
-		{Command: "market.relays"},
+		{Command: "head.saved"},
 		{Command: "ui.get"},
-	} {
+	}
+
+	if state.selected != "" {
+		read = append(read,
+			proto.Request{Command: "engine.status"},
+			proto.Request{Command: "engine.dashboard"},
+		)
+	}
+
+	if state.view == ViewMarket {
+		read = append(read, proto.Request{Command: "market.relays"})
+	}
+
+	for _, request := range read {
 		queueCommand(refresh, state, link, seq, request)
 	}
 }
@@ -778,6 +910,23 @@ func uiRequest(state *app, cmd UICmd) (proto.Request, bool) {
 		return proto.Request{
 			Command: "vault.create",
 			Args:    map[string]string{"passphrase": inputValue(InputPassphrase)},
+		}, true
+
+	case UICmdVaultReset:
+		// The warning, not the delete. Nothing is sent until the second press.
+		elementHidden(ElementVaultDeleteWarn, false)
+
+		return proto.Request{}, false
+
+	case UICmdVaultDeleteCancel:
+		elementHidden(ElementVaultDeleteWarn, true)
+
+		return proto.Request{}, false
+
+	case UICmdVaultDeleteConfirm:
+		return proto.Request{
+			Command: "vault.reset",
+			Args:    map[string]string{"confirm": "delete"},
 		}, true
 
 	case UICmdVaultUnlock:
@@ -826,15 +975,65 @@ func uiRequest(state *app, cmd UICmd) (proto.Request, bool) {
 		return proto.Request{Command: "head.sync"}, true
 
 	case UICmdHeadConfigure:
+		//
+		// A gateway chosen in the selector is a peer: it names exactly the back
+		// end the operator picked, so the worker dials it rather than running
+		// discovery again and possibly choosing differently. The pinned peer
+		// field wins over the selector when both are set, because a typed URI
+		// is the more deliberate statement.
+		//
+		btcPeer := inputValue(InputHeadBTCPeer)
+		if btcPeer == "" {
+			btcPeer = chosenOption(SelectHeadBTCGateway)
+		}
+
+		blakePeer := inputValue(InputHeadBlakePeer)
+		if blakePeer == "" {
+			blakePeer = chosenOption(SelectHeadBlakeGW)
+		}
+
 		return proto.Request{
 			Command: "head.configure",
 			Args: map[string]string{
 				"btc_phrase":   inputValue(InputHeadBTCPhrase),
 				"blake_phrase": inputValue(InputHeadBlakePhrase),
-				"btc_peer":     inputValue(InputHeadBTCPeer),
-				"blake_peer":   inputValue(InputHeadBlakePeer),
+				"btc_peer":     btcPeer,
+				"blake_peer":   blakePeer,
+				"relay":        inputValue(InputHeadRelay),
 				"network":      inputValue(InputHeadNetwork),
 				"hrp":          inputValue(InputHeadHRP),
+			},
+		}, true
+
+	case UICmdHeadRevealSeed:
+		// The warning first, the words on a second press. Showing a seed on one click is
+		// how a shoulder, a stream or a screenshot takes a wallet.
+		elementHidden(ElementHeadSeedReveal, false)
+		elementHidden(ElementHeadSeedWords, false)
+		clearText(ElementHeadSeedWords)
+		elementHidden(ElementHeadHideSeed, false)
+
+		return proto.Request{}, false
+
+	case UICmdHeadHideSeed:
+		clearText(ElementHeadSeedWords)
+		elementHidden(ElementHeadSeedReveal, true)
+		elementHidden(ElementHeadHideSeed, true)
+
+		return proto.Request{}, false
+
+	case UICmdHeadConfirmReveal:
+		return proto.Request{Command: "head.reveal-seed"}, true
+
+	case UICmdHeadChainReset:
+		return proto.Request{Command: "head.chain-reset"}, true
+
+	case UICmdHeadDiscover:
+		return proto.Request{
+			Command: "head.discover",
+			Args: map[string]string{
+				"relay": inputValue(InputHeadRelay),
+				"json":  "1",
 			},
 		}, true
 
@@ -970,8 +1169,20 @@ func startCommand(state *app, link tinyspawn.Duplex[proto.Envelope], seq *uint32
 	state.busy = true
 	state.inflight = *seq
 
-	setBusy(state, "running "+request.Command)
+	//
+	// Two kinds of command, two places to show them. Work the operator pressed for holds
+	// the page; housekeeping is reported in the bottom bar and blocks nothing, because a
+	// periodic read has no answer anyone is waiting on.
+	//
+	if backgroundCommand(request.Command) {
+		beginBackground(state, request.Command)
+	} else {
+		setBusy(state, "running "+request.Command)
+	}
+
+	state.busyCommand = request.Command
 	jsSetBodyAttr("data-last-command", request.Command)
+	jsSetBodyAttr("data-command", "busy")
 
 	// A bounded log of what this page has sent, for a check that needs to know which
 	// command produced a result. It carries command names, never arguments.
@@ -1014,15 +1225,34 @@ func finishCommand(
 	if err != nil {
 		state.busy = false
 		state.inflight = 0
+		state.busyCommand = ""
 		clearBusy(state)
 		showError(state, "", "the result could not be decoded: "+err.Error())
 
 		return
 	}
 
+	wasBackground := backgroundCommand(result.Command)
+
 	state.busy = false
 	state.inflight = 0
-	clearBusy(state)
+	state.busyCommand = ""
+	jsSetBodyAttr("data-command", "idle")
+
+	if wasBackground {
+		// The bar, and only the bar: a periodic read that finished must not repaint the
+		// veil or move anything the operator is looking at.
+		endBackground(state, result.Command, result.OK, shorten(result.Text))
+
+		// A press held while this read ran is now free to go, in the order it was made.
+		if state.pendingPress != "" {
+			held := state.pendingPress
+			state.pendingPress = ""
+			handleUI(state, link, seq, held, refresh)
+		}
+	} else {
+		clearBusy(state)
+	}
 
 	if !result.OK {
 		//
@@ -1030,6 +1260,54 @@ func finishCommand(
 		// would be worse than wasted work: a failed read of a swap that does not exist would
 		// queue another read of it, and the page would loop for as long as it stayed open.
 		//
+		// An automatic read that fails is a state, not an event: the page ran it, not the
+		// operator, and a red bar that appears on its own every reload is noise the
+		// operator has to dismiss. It is written to its own panel, where it stays and can
+		// be read, and it does not raise the alert. A command the operator asked for still
+		// raises it, because that is the one they are waiting on.
+		//
+		//
+		// A failed head build is the one refusal the operator is waiting on: they pressed
+		// Connect head and nothing happened. The reason belongs on the head panel, where
+		// the button is, with the command name in front of it.
+		//
+		if !result.OK && strings.HasPrefix(result.Command, "head.") {
+			//
+			// A build that rotated the chain to another gateway has already described the
+			// remedy, so the remedy is applied rather than printed: the retry is queued and
+			// the operator is told which attempt this is. Bounded, because a relay with no
+			// working gateway must end in a message, not a loop.
+			//
+			if result.Command == "head.sync" && state.headAttempts < 3 &&
+				strings.Contains(result.Error, "switched this chain to the next gateway") {
+				state.headAttempts++
+				routeText(ElementHeadOut, "switched gateway; trying again ("+
+					strconv.Itoa(state.headAttempts)+")", "warn")
+				state.queueOn(proto.Request{Command: "head.sync"})
+
+				return
+			}
+
+			routeText(ElementHeadOut, result.Command+": "+result.Error, "bad")
+			showError(state, result.Command, result.Error)
+
+			return
+		}
+
+		if !result.OK && isBackgroundState(result.Command, result.Error) {
+			// A deployment with no chain data source is not an error the operator caused
+			// or can dismiss; it is where the head panel says what to do.
+			routeText(ElementHeadOut, result.Error, "warn")
+
+			return
+		}
+
+		if isAutomaticRead(result.Command) {
+			routeText(panelFor(result.Command), stateText(result.Command, result.Error), "warn")
+
+			return
+		}
+
 		showError(state, result.Command, result.Error)
 		routeText(panelFor(result.Command), "ERROR: "+result.Error, "bad")
 
@@ -1063,6 +1341,12 @@ func finishCommand(
 		setView(state, ViewSwap)
 
 		queueCommand(refresh, state, link, seq, proto.Request{Command: "wallets.status"})
+	}
+
+	// A head that failed to build leaves the page where the button is, so the reason is
+	// next to it. The Swap view is for a working head.
+	if strings.HasPrefix(result.Command, "head.") && !result.OK {
+		setView(state, ViewSetup)
 	}
 
 	// The swap the person last opened is restored after a reload, which is the one thing
@@ -1252,12 +1536,29 @@ func applyResult(state *app, result proto.Result) {
 	case "head.fork":
 		applyHeadFork(state, result)
 
+	case "vault.reset":
+		// The panel says what happened and the warning closes: the vault that was there
+		// is gone, so leaving the confirm control open invites a second delete.
+		elementHidden(ElementVaultDeleteWarn, true)
+		jsSetBodyAttr("data-vault-open", "false")
+		routeText(ElementVault, result.Text, "warn")
+
 	case "vault.create", "vault.unlock":
 		setInputValue(InputPassphrase, "")
 		state.unlocked = true
 		markVaultOpen(true)
 		setVaultChip("unlocked", "ok")
 		routeText(panelFor(result.Command), result.Text, "ok")
+
+		//
+		// Unlock also reports whether a sealed head came back. It is the one fact
+		// that decides whether the next commands read the chains through gateways or
+		// ask a static host for /rpc/, and it belongs on the head panel where the
+		// operator can see it without opening the console.
+		//
+		if at := strings.Index(result.Text, "\nhead: "); at >= 0 {
+			routeText(ElementHeadOut, strings.TrimSpace(result.Text[at+1:]), "ok")
+		}
 
 	case "vault.lock":
 		setText(ElementBusy, "")
@@ -1309,24 +1610,44 @@ func applyResult(state *app, result proto.Result) {
 	case "proxy.default":
 		renderSettings(state)
 
-	case "wallets.status":
-		renderWallets(state, result)
-		renderSettings(state)
-
 	case "head.new-seed":
-		// The phrase is a secret: it goes into the masked fields, never into a
-		// visible panel. The operator presses Connect head when ready.
-		phrase := strings.TrimSpace(result.Text)
+		// Two phrases, one per chain, in that order: BTC first, BLAKE second. They are
+		// secrets, so they go into the masked fields and never into a visible panel.
+		parts := strings.Split(strings.TrimSpace(result.Text), "\n")
 
-		if phrase != "" {
-			setInputValue(InputHeadBTCPhrase, phrase)
-			setInputValue(InputHeadBlakePhrase, phrase)
-			routeText(ElementHeadOut, "new seed generated; press Connect head", "ok")
+		if len(parts) < 2 {
+			routeText(ElementHeadOut, "new seed: the worker returned one phrase for two chains", "bad")
+
+			break
 		}
 
+		setInputValue(InputHeadBTCPhrase, strings.TrimSpace(parts[0]))
+		setInputValue(InputHeadBlakePhrase, strings.TrimSpace(parts[1]))
+		routeText(ElementHeadOut, "two new seeds generated, one per chain; press Connect head", "ok")
+
 	case "head.saved":
-		jsSetBodyAttr("data-head-saved",
-			strconv.FormatBool(strings.Contains(result.Text, "available")))
+		//
+		// A vault that holds a head connects it without anyone pressing Connect head.
+		//
+		// The plan is restored by the unlock; building it is a chain verification of
+		// minutes, so it is queued here as a background command the operator is not waiting
+		// on. It goes through the page's queue like everything else, which is what keeps it
+		// from racing the command that is already in flight.
+		//
+		saved := strings.Contains(result.Text, "available")
+		jsSetBodyAttr("data-head-saved", strconv.FormatBool(saved))
+
+		if saved {
+			state.headAttempts = 0
+			jsSetBodyAttr("data-head-autoconnect", "running")
+			state.queueOn(proto.Request{Command: "head.sync"})
+
+			break
+		}
+
+		// No head: the wallet rows come from the node, which is the old arrangement and
+		// still the one on a deployment that serves JSON-RPC.
+		state.queueOn(proto.Request{Command: "wallets.status"})
 
 	case "head.configure":
 		// The seeds are sealed in the vault now; the page does not keep them.
@@ -1335,10 +1656,57 @@ func applyResult(state *app, result proto.Result) {
 		routeText(ElementHeadOut, result.Text, "ok")
 		mark("data-head-configured")
 
+	case "head.reveal-seed":
+		// The words are shown and nothing else happens: no log line, no attribute, no
+		// state that outlives the element they are printed in.
+		elementHidden(ElementHeadSeedReveal, false)
+		setText(ElementHeadSeedWords, result.Text)
+
+	case "head.discover":
+		renderGateways(result)
+
+	case "head.chain-reset":
+		// The chain store is gone, so nothing about the wallet's chain state is known
+		// any more: the card says what to do next rather than showing stale zeros.
+		jsSetBodyAttr("data-wallets-loaded", "false")
+		routeText(ElementHeadOut, result.Text, "warn")
+
 	case "head.sync":
 		renderWallets(state, result)
 		renderSettings(state)
-		routeText(ElementHeadOut, result.Text, "ok")
+
+		//
+		// When this read was the automatic connect after an unlock, its outcome has to be
+		// visible on the head card. An automatic connect that failed in the background and
+		// said nothing is indistinguishable from one that never started, which is how an
+		// operator ends up pressing Connect head without knowing why.
+		//
+		if bodyAttr("data-head-autoconnect") == "running" {
+			if result.OK {
+				jsSetBodyAttr("data-head-autoconnect", "ok")
+				routeText(ElementHeadOut, "connected automatically; "+result.Text, "ok")
+			} else {
+				jsSetBodyAttr("data-head-autoconnect", "failed")
+				routeText(ElementHeadOut, "the saved head did not connect on its own: "+
+					result.Error+"\npress Connect head to try again, or Clear chain data and re-verify", "bad")
+			}
+		} else {
+			routeText(ElementHeadOut, result.Text, "ok")
+		}
+
+	// A successful wallets.status IS the proof that a chain was read: it needs a built
+	// head and two live gateways, so it cannot succeed on a deployment that has neither.
+	// The marker used to be set only by head.sync, which nobody presses, so the page
+	// concluded it had no chain and re-ran the read forever.
+	case "wallets.status":
+		renderWallets(state, result)
+		renderSettings(state)
+
+		if result.OK {
+			jsSetBodyAttr("data-wallets-loaded", "true")
+		} else {
+			jsSetBodyAttr("data-wallets-loaded", "false")
+		}
 
 	case "wallets.create":
 		// Its own panel: the status read that follows replaces the wallets panel, and what
@@ -1726,4 +2094,45 @@ func describeActionText(action proto.ActionView) string {
 	}
 
 	return builder.String()
+}
+
+// stateText is how an automatic read's refusal is written into its panel: the command,
+// then the reason, without the word ERROR, because nothing was attempted by the operator
+// and nothing was lost.
+func stateText(command, err string) string {
+	return command + ": " + err
+}
+
+// isBackgroundState reports a refusal that describes the deployment rather than the
+// command: no node to reach, no proxy configured, a head that has not been connected.
+// None of these is something the operator did wrong in this moment, and none is fixed by
+// pressing the same button again.
+func isBackgroundState(command, err string) bool {
+	if !isAutomaticRead(command) {
+		return false
+	}
+
+	for _, phrase := range []string{
+		"no chain data source",
+		"no proxy address",
+		"a head is saved but not connected",
+	} {
+		if strings.Contains(err, phrase) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// queueOn queues a request from a result handler.
+//
+// applyResult has no link, seq or queue of its own; a result that implies a follow-up - a
+// saved head that should connect itself - asks the page, which does.
+func (s *app) queueOn(request proto.Request) {
+	if s.refresh == nil || s.link == nil || s.seq == nil {
+		return
+	}
+
+	queueCommand(s.refresh, s, *s.link, s.seq, request)
 }

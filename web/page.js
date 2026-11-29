@@ -24,6 +24,12 @@
   /*
    * ---------------------------------------------------------------- head ---
    *
+   * The chip reports whether this browser is following a two-chain head, and the
+   * label - "single" or the head's name - is the page's statement about which
+   * wallet it is showing. The head is configured in the page itself, so the
+   * server-injected label is only one of the two sources; the other is the
+   * worker's own answer that the head is built.
+   *
    * Two origins on one machine are two participants. The server injects the
    * label; this only displays it, so the operator can tell the panes apart and
    * a screenshot of one pane says which side it is.
@@ -39,15 +45,36 @@
 
   const head = (headConfig && headConfig.name ? String(headConfig.name) : "").trim();
 
-  if (head) {
+  const setHeadChip = (label) => {
     const chip = document.getElementById("head-chip");
 
-    if (chip) {
-      chip.textContent = head;
-      chip.className = "pill state-ok";
-    }
+    if (!chip) return;
 
-    document.title = "blake-swap · " + head;
+    chip.textContent = label;
+    chip.className = label === "single" ? "pill" : "pill state-ok";
+    document.title = "blake-swap · " + label;
+  };
+
+  if (head) setHeadChip(head);
+
+  /*
+   * A head configured in the page has no server-injected label, so the chip
+   * would say "single" forever while the two chain wallets were live. The
+   * worker marks data-head-configured when the build is done, and the chips
+   * already rely on those markers, so this watches the same one.
+   */
+  const headChipWatch = new MutationObserver(() => {
+    if (!document.body) return;
+    if (document.body.dataset.headConfigured !== "true") return;
+    if (document.body.dataset.headNamed === "true") return;
+
+    document.body.dataset.headNamed = "true";
+    setHeadChip(head || "head");
+    headChipWatch.disconnect();
+  });
+
+  if (document.body) {
+    headChipWatch.observe(document.body, { attributes: true, attributeFilter: ["data-head-configured"] });
   }
 
   /*
@@ -399,6 +426,50 @@
   });
 
   /*
+   * ------------------------------------------------------- stuck-command ---
+   *
+   * A command whose answer never arrives leaves the working veil up with nothing
+   * to lower it: the veil is raised for the document and only a result clears it.
+   * A spinner that cannot end is a lie, so after 30 seconds the veil says what it
+   * is waiting for and offers a way out, and the same sentence goes to the trace
+   * because a lost result is the fault worth fixing.
+   */
+  const STUCK_MS = 30000;
+
+  let stuckSince = 0;
+
+  const watchStuck = () => {
+    const body = document.body;
+    if (!body || body.dataset.working !== "true") return;
+
+    const command = body.dataset.workingCommand || "a command";
+    const text = document.getElementById("working-text");
+    if (text && !text.dataset.stuck) {
+      text.dataset.stuck = "true";
+      text.textContent = "still waiting for " + command;
+      trace("page: no answer for " + command + " after " + STUCK_MS + "ms");
+      console.warn("page: no answer for " + command + " after " + STUCK_MS + "ms");
+      stuckSince = Date.now();
+    }
+
+    // The veil covers the Cancel button, so a click on it is impossible; a spinner that
+    // can only be dismissed by a control it hides is a trap. After twice the timeout the
+    // page stops waiting on its own and says so.
+    if (stuckSince && Date.now() - stuckSince > STUCK_MS) {
+      console.warn("page: giving up on " + command + "; the page is idle again");
+      trace("page: gave up on " + command);
+      stuckSince = 0;
+
+      if (globalThis.__tinylink_ui) {
+        globalThis.__tinylink_ui("dismiss-busy");
+      }
+    }
+
+  };
+
+  setInterval(watchStuck, 2000);
+
+  /*
    * ?autoping=N clicks the button N times shortly after the app opens. It
    * exists so the headless check can exercise the UI command channel and a
    * second round trip without a browser driver.
@@ -558,18 +629,43 @@
     if (autoRefreshTimer !== null) return;
     if (new URLSearchParams(location.search).get("autorefresh") === "0") return;
 
+    /*
+     * A background read is only worth making when there is a chain to read. A head
+     * that has not connected its gateways answers these with a failure every time,
+     * so the refresh produced a command, a refusal and a veil flash every twenty
+     * seconds on a page that had nothing to sync. The state decides, not the tick:
+     * a configured head with its wallet cards filled, or a connected node.
+     */
+    /*
+     * The timer sends the read the visible pane actually uses, and nothing else.
+     *
+     * A read is now reported in the bottom bar and never takes the veil, so the cost of
+     * one is a round trip rather than a blocked page. What it must not do is send a read
+     * for a pane that is not open: the engine reads fail on a deployment with no node, and
+     * the market reads are irrelevant while looking at the setup card.
+     */
+    const refreshFor = (dataset) => {
+      if (dataset.busy === "true" || dataset.vaultOpen !== "true") return null;
+      if (dataset.headConfigured !== "true") return null;
+      if (dataset.walletsLoaded !== "true") return null;
+
+      if (dataset.view === "swap" || dataset.view === "swaps") {
+        return dataset.selectedSwap ? "swap-refresh" : "engine-dashboard";
+      }
+
+      if (dataset.view === "market") return "market-list";
+
+      // Setup, settings, activity, coordination and diagnostics all show the same two
+      // wallet cards, which is the read that can change without anyone pressing anything.
+      return "wallets-status";
+    };
+
     autoRefreshTimer = setInterval(() => {
-      const dataset = document.body.dataset;
+      if (!globalThis.__tinylink_ui) return;
 
-      if (dataset.busy === "true" || dataset.vaultOpen !== "true") return;
+      const command = refreshFor(document.body.dataset);
 
-      if (dataset.headConfigured === "true" && globalThis.__tinylink_ui) {
-        globalThis.__tinylink_ui("wallets-status");
-      }
-
-      if (dataset.selectedSwap && dataset.view === "swap" && globalThis.__tinylink_ui) {
-        globalThis.__tinylink_ui("swap-refresh");
-      }
+      if (command) globalThis.__tinylink_ui(command);
     }, 20000);
   };
 
@@ -599,7 +695,7 @@
    * starts: go.run() does not return while main() is alive, so a poll placed
    * after it would never run.
    */
-  setInterval(() => {
+setInterval(() => {
     if (!deliver && globalThis.__tinylink_deliver) {
       deliver = globalThis.__tinylink_deliver;
       trace("deliver hook connected, pending=" + pending.length);

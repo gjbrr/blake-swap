@@ -20,7 +20,7 @@
  * The version is bumped when the shell's shape changes. Activation deletes every
  * other cache, so a stale module cannot survive a version bump.
  */
-const VERSION = "blake-swap-shell-1";
+const VERSION = "blake-swap-shell-2";
 
 const SHELL = [
   "/",
@@ -57,9 +57,19 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+//
+// The two wasm modules are the one thing this worker must not touch. They are
+// build artifacts, they are fetched with instantiateStreaming, and a response
+// whose body this worker has taken over is aborted mid-stream the moment the
+// worker is torn down for an update - which is exactly what a deploy does. The
+// browser fetching them directly is both correct and the only path that can
+// finish.
+const isModule = (url) => url.pathname === "/page.wasm" || url.pathname === "/worker.wasm";
+
 const isShellRequest = (url) => {
   if (url.origin !== self.location.origin) return false;
   if (url.pathname.startsWith("/rpc/")) return false;
+  if (isModule(url)) return false;
 
   return true;
 };
@@ -71,6 +81,11 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
 
+  //
+  // A module request is passed through untouched. Returning without calling
+  // respondWith leaves the browser's own fetch in charge, so a 3 MB body
+  // streams, completes, and cannot be aborted by this worker going away.
+  //
   if (!isShellRequest(url)) return;
 
   event.respondWith(

@@ -79,11 +79,32 @@ func renderAck(e proto.Envelope) {
 	markVerified()
 }
 
-// setBusy names the command in flight.
+// setBusy names the command in flight and raises the working veil.
+//
+// The veil is the rule made physical: while a command runs the whole document is
+// covered by an inert layer, so a second tap cannot be made at all. That is better
+// than refusing one, because a refusal the operator did not see is a tap that
+// vanished.
 func setBusy(state *app, text string) {
 	jsSetBodyAttr(BusyAttribute, "true")
 	setText(ElementBusy, text)
 	toggle(ElementBusy, true)
+
+	//
+	// The veil is for work the operator started, and it holds the whole document,
+	// so raising it before the boot gate has lifted puts it over the gate: the
+	// page then shows a loading surface that covers the one that is actually
+	// loading. Until the boot is complete the gate is the only spinner.
+	//
+	if bodyAttr("data-boot-complete") != "true" {
+		return
+	}
+
+	setText(ElementWorkingText, text)
+	toggle(ElementWorking, true)
+	jsSetBodyAttr("data-working", "true")
+	bodySetAttr("data-working-command", strings.TrimPrefix(text, "running "))
+	consoleLog("veil up: " + text)
 }
 
 // clearBusy returns the page to idle.
@@ -91,6 +112,10 @@ func clearBusy(state *app) {
 	jsSetBodyAttr(BusyAttribute, "false")
 	setText(ElementBusy, "")
 	toggle(ElementBusy, false)
+	toggle(ElementWorking, false)
+	jsSetBodyAttr("data-working", "false")
+	bodySetAttr("data-working-command", "")
+	consoleLog("veil down")
 }
 
 // showError displays a refusal inline, where it stays until dismissed or retried.
@@ -600,6 +625,13 @@ func renderWallets(state *app, result proto.Result) {
 	fillInput(InputWalletBTC, wallets.BTC)
 	fillInput(InputWalletBlakeWatch, wallets.BlakeWatch)
 	fillInput(InputWalletBTCWatch, wallets.BTCWatch)
+
+	if signature := slotsSignature(wallets.Slots); signature == state.slotsSignature &&
+		state.walletNames["btc"] == wallets.BTC && state.walletNames["blake"] == wallets.Blake {
+		return
+	} else {
+		state.slotsSignature = signature
+	}
 
 	state.walletSlots = wallets.Slots
 
@@ -2024,4 +2056,19 @@ func findOffer(offers []proto.MarketOffer, eventID string) proto.MarketOffer {
 	}
 
 	return proto.MarketOffer{}
+}
+
+// slotsSignature is a cheap identity for a wallet read.
+//
+// The rows are rebuilt wholesale, so an answer identical to the last one would reset the
+// scroll position and any focus in the panel every twenty seconds. Only a change in a
+// value the rows show earns a rebuild.
+func slotsSignature(slots []proto.WalletSlotView) string {
+	parts := make([]string, 0, len(slots))
+
+	for _, slot := range slots {
+		parts = append(parts, slot.Slot+"|"+slot.State+"|"+slot.Balance+"|"+slot.Address+"|"+slot.Name)
+	}
+
+	return strings.Join(parts, "\n")
 }

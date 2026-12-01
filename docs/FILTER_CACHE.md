@@ -345,8 +345,8 @@ What exists, where, and what it does:
 | public policy | `/etc/torly/policy/swaprelay.json` on the forge | done, verified by publishing |
 | coverage at 2026-12-01 | `btc` 976,831..978,331, `xbt` 979,346..984,354 | following the tip |
 
-Deployed 2026-12-01 from commit `a753ef3` with TinyGo 0.43.0: `page.wasm` 2,176,259 bytes
-(`8fbc9c49`) and `worker.wasm` 10,413,690 (`a1c61447`). The same two files are served from both
+Deployed 2026-12-01 from blake-swap `db75e2a` and nostrino `f3155a9`, with TinyGo 0.43.0:
+`page.wasm` 2,176,259 bytes (`8fbc9c49`) and `worker.wasm` 10,413,699 (`677b2698`). The same two files are served from both
 origins, `blake-swap.smesh.lol` and `swaprelay.smesh.lol`, so an operator cannot end up on one
 build while reading the other.
 

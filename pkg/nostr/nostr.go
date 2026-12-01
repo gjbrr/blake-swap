@@ -739,13 +739,9 @@ func (c *Client) PublishPair(ctx context.Context, e event.Event, key *Key) (Repo
 func (c *Client) publishToRelay(ctx context.Context, relay string, e event.Event) RelayResult {
 	result := RelayResult{Relay: relay}
 
-	started := time.Now()
-
 	conn, err := c.dial(ctx, relay)
 
 	if err != nil {
-		println("nostr: publish dial", relay, time.Since(started).String(), err.Error())
-
 		result.Err = err
 
 		return result
@@ -779,9 +775,6 @@ func (c *Client) publishToRelay(ctx context.Context, relay string, e event.Event
 		raw, err := conn.Receive(attemptCtx)
 
 		if err != nil {
-			println("nostr: publish", relay, "after", time.Since(started).String(),
-				err.Error())
-
 			result.Err = err
 
 			return result
@@ -886,9 +879,6 @@ func (c *Client) publishToRelay(ctx context.Context, relay string, e event.Event
 
 				result.Accepted = accepted
 				result.Message = frame
-
-				println("nostr: publish", relay, "accepted", accepted, "in",
-					time.Since(started).String())
 
 				return result
 			}

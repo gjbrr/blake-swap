@@ -215,14 +215,40 @@ filter sidecar.
 - Its size is not a note's size. `cfevents.MaxContent` is 96 KiB and a batch may cover 200
   heights, which is why this relay's event ceiling is 131072 bytes rather than a few KiB.
 
-**Tunnel frames and gateway presence: kinds 23196, 23197, 30333.** The tunnel's frames and the
-gateway's presence record. The app never parses them as protocol messages; they are pinned by
-author because a gateway is the only thing that may speak for its own tunnel. If filters leave
-the tunnel (section 5), 23197 stops carrying them, which is the only change these kinds see.
+**Chain-access discovery: kind 30333.** The gateway's presence record, and the answer to "which
+relay can reach a node that has the chain data". It is the one event here that a client reads
+before it has any connection at all, so its liveness rules matter more than its shape.
+
+- Addressable, with `d` = the gateway's public key, so a renewal replaces the previous record
+  instead of accumulating one per heartbeat.
+- Tags: `t` per chain the gateway serves, so a client asks for a chain rather than pulling every
+  gateway on the relay; `relay` per relay the gateway publishes to, which is also where its
+  tunnel frames travel; `expiration`, two hours from publication.
+- Content: version, the connection URI, the chain list, the relay list, the verified tip per
+  chain, and the same expiry the tag carries. Two copies of one value, not two sources: a reader
+  that finds them disagreeing has a stale payload.
+- **It expires because it is a presence record, not a fact.** A gateway that stops renewing is
+  gone, and a client that connects to a gone gateway waits for a tunnel that never opens. The
+  relay refuses and purges an expired one; `registry.Discover` checks it again locally, because a
+  relay that ignores NIP-40 would otherwise serve a dead gateway for ever. The bridge renews every
+  five minutes, so the two-hour record survives twenty-four missed publishes before it lapses.
+- **The relay binding is the point.** An announcement is served by a relay the gateway publishes
+  to, so a client that asks the relay it is already connected to learns exactly the gateways whose
+  tunnel frames travel that path. Discovery prefers an announcement whose relay list names the
+  relay it was served from, then the gateway with more chains, then the newer record.
+  `registry.Info.On` compares relay URLs by host and port, not by spelling.
+
+Replication makes this the discovery mechanism rather than a directory: an announcement is an
+ordinary event, so any relay that carries it introduces the gateway to every client reading that
+relay, and the `relay` tags tell a client where else the same gateway can be reached.
+
+**Tunnel frames: kinds 23196, 23197.** The tunnel's own frames, published by the client and the
+gateway respectively. The app never parses them as protocol messages; they are pinned by author
+because a gateway is the only thing that may speak for its own tunnel.
 
 So the policy has four groups rather than one: deal messages by kind, chain data by kind and
-author, transport by kind and author, and deletions. After the migration none of them needs a tag
-predicate on kind 1, which is the point of the change.
+author, discovery and transport by kind and author, and deletions. After the migration none of
+them needs a tag predicate on kind 1, which is the point of the change.
 
 
 ## 4. What the client does differently
@@ -416,6 +442,11 @@ Client, in this repository:
 
 Relay: nothing was built. Addressable replacement and NIP-40 refusal were already there and are
 now covered by `internal/relaycheck`.
+
+Discovery, in `nostrino`: the gateway announcement (kind 30333) now carries a two-hour expiration
+and names the relays it is reachable through, `Discover` refuses an expired one and records which
+relay served it, and the selection prefers a gateway that names the relay being asked
+(`nostrino/pkg/registry`, `nostrino/pkg/discovery`, commit `7c6570f`).
 
 Backend split (section 5): the chain-data half is running (filter-indexed nodes, sidecars
 publishing, relay carrying 3050, client verifying). The tunnel is unchanged by all of this, as

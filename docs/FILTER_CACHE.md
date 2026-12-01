@@ -345,9 +345,18 @@ What exists, where, and what it does:
 | public policy | `/etc/torly/policy/swaprelay.json` on the forge | done, verified by publishing |
 | coverage at 2026-12-01 | `btc` 976,831..978,331, `xbt` 979,346..984,354 | following the tip |
 
-Deployed 2026-12-01: `web/page.wasm` 2,176,259 bytes and `web/worker.wasm` 10,413,891 bytes, both
-built from commit `5019585` with TinyGo 0.43.0. The worker carries the lazy peer dial, so a
-wallet whose range the cache covers in full never opens a gateway session for the filters. The artifacts they replaced were 3,229,301 and
+Deployed 2026-12-01 from commit `a753ef3` with TinyGo 0.43.0: `page.wasm` 2,176,259 bytes
+(`8fbc9c49`) and `worker.wasm` 10,413,690 (`a1c61447`). The same two files are served from both
+origins, `blake-swap.smesh.lol` and `swaprelay.smesh.lol`, so an operator cannot end up on one
+build while reading the other.
+
+The relay origin serves the application itself: `TORLY_STATIC_DIR=/var/www/swaprelay` in
+`/etc/torly/swaprelay.env`, so the page, its worker, the relay it publishes to and the filter
+cache it reads are one host and one origin. That is the deployment the cache was designed for and
+the one to test on.
+
+The worker carries the lazy peer dial, so a wallet whose range the cache covers in full never
+opens a gateway session for the filters. The artifacts they replaced were 3,229,301 and
 11,576,454 bytes, and a clean build of the commit they were served alongside produces 2,176,237
 bytes, so those files did not correspond to any commit in the repository: about four thousand
 symbols of code that is not in git were being served. Both new modules instantiate and start

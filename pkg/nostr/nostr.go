@@ -601,6 +601,13 @@ type Client struct {
 	Relays []string
 	// Timeout bounds each connection and read. Zero means DefaultTimeout.
 	Timeout time.Duration
+	// DialTimeout bounds the connect alone. Zero means Timeout.
+	//
+	// It is separate because a connect has a different failure mode from a read: it
+	// completes in milliseconds or not at all, and on a single-threaded runtime it can be
+	// held up by work that is not network at all. A client that shares its thread with a
+	// chain sync needs the larger budget; a headless client does not.
+	DialTimeout time.Duration
 	// Cache keeps our own signed events before any relay sees them. It is
 	// optional.
 	Cache Cache
@@ -976,6 +983,10 @@ type FetchReport struct {
 	Relays   int
 	// Locations is every relay that served one event, by event id.
 	Locations map[string][]string
+	// Errors is why a relay did not answer, by relay URL. "No relay answered" is a
+	// report; this is the reason, and without it a caller can only tell the operator
+	// that something failed somewhere between here and the relay.
+	Errors map[string]string
 }
 
 // FetchReport queries every relay for several filters and reports the union.
@@ -990,12 +1001,15 @@ func (c *Client) FetchReport(ctx context.Context, filters ...Filter) (FetchRepor
 
 	byID := map[string]event.Event{}
 	locations := map[string][]string{}
+	failures := map[string]string{}
 	answered := 0
 
 	for _, relay := range c.Relays {
 		events, err := c.fetchFromRelay(ctx, relay, filters...)
 
 		if err != nil {
+			failures[relay] = err.Error()
+
 			continue
 		}
 
@@ -1026,7 +1040,8 @@ func (c *Client) FetchReport(ctx context.Context, filters ...Filter) (FetchRepor
 	}
 
 	if answered == 0 {
-		return FetchReport{}, fmt.Errorf("Could not query any configured Nostr relay")
+		return FetchReport{}, fmt.Errorf("Could not query any configured Nostr relay: %s",
+			failureText(failures))
 	}
 
 	events := make([]event.Event, 0, len(byID))
@@ -1048,7 +1063,34 @@ func (c *Client) FetchReport(ctx context.Context, filters ...Filter) (FetchRepor
 
 	return FetchReport{
 		Events: events, Answered: answered, Relays: len(c.Relays), Locations: locations,
+		Errors: failures,
 	}, nil
+}
+
+// failureText renders the relay errors as one deterministic sentence.
+//
+// Deterministic matters: the map is unordered, and an error that varies between two runs
+// of the same failure is an error a person has to read twice.
+func failureText(failures map[string]string) string {
+	if len(failures) == 0 {
+		return "no relay was asked"
+	}
+
+	urls := make([]string, 0, len(failures))
+
+	for url := range failures {
+		urls = append(urls, url)
+	}
+
+	sort.Strings(urls)
+
+	parts := make([]string, 0, len(urls))
+
+	for _, url := range urls {
+		parts = append(parts, url+": "+failures[url])
+	}
+
+	return strings.Join(parts, "; ")
 }
 
 // hasRelay reports whether a relay is already listed as a source.
@@ -1127,11 +1169,32 @@ func (c *Client) fetchFromRelay(ctx context.Context, relay string, filters ...Fi
 			continue
 		}
 
+		//
+		// A relay that will not answer has two ways to say so, and both read as an empty
+		// result to a client that only listens for its own subscription: a NOTICE with the
+		// reason, and a CLOSED naming the subscription. Swallowing either turns a policy
+		// refusal into a fifteen second timeout, which is the one answer nobody can act on.
+		//
+		if len(frame) >= 2 && frame[0] == "NOTICE" {
+			if text, ok := frame[1].(string); ok {
+				return events, fmt.Errorf("relay notice: %s", text)
+			}
+		}
+
 		if len(frame) < 2 || frame[1] != subscription {
 			continue
 		}
 
 		switch frame[0] {
+		case "CLOSED":
+			if len(frame) >= 3 {
+				if reason, ok := frame[2].(string); ok {
+					return events, fmt.Errorf("relay closed the subscription: %s", reason)
+				}
+			}
+
+			return events, fmt.Errorf("relay closed the subscription")
+
 		case "EVENT":
 			if len(frame) < 3 {
 				continue
@@ -1158,19 +1221,23 @@ func (c *Client) fetchFromRelay(ctx context.Context, relay string, filters ...Fi
 			}
 
 			return events, nil
-		case "CLOSED":
-			return events, fmt.Errorf("the relay closed the subscription")
 		}
 	}
 }
 
-// dial opens a connection with the client's timeout.
+// dial opens a connection with the client's dial budget.
 func (c *Client) dial(ctx context.Context, relay string) (Conn, error) {
 	if c.Dialer == nil {
 		return nil, fmt.Errorf("no relay dialer configured")
 	}
 
-	dialCtx, cancel := context.WithTimeout(ctx, c.timeout())
+	budget := c.DialTimeout
+
+	if budget <= 0 {
+		budget = c.timeout()
+	}
+
+	dialCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 
 	return c.Dialer(dialCtx, relay)

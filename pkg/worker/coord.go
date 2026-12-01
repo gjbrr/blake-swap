@@ -571,6 +571,7 @@ func (d *coordDomain) client(ctx context.Context) (*nostr.Client, error) {
 	}
 
 	return &nostr.Client{
+		Timeout: relayTimeout, DialTimeout: relayDialTimeout,
 		Dialer: d.dialer,
 		Relays: relays,
 		Cache:  nostr.NewMemoryCache(),

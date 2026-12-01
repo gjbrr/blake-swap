@@ -268,3 +268,55 @@ func TestFilterETagsRendersAsReferencedEvents(t *testing.T) {
 		t.Fatalf("filter = %+v, want a #e filter", relay.requests[0][0])
 	}
 }
+
+// TestFetchReportNamesTheRelayThatFailed: a read that reached one relay and not another
+// reports both, and a read that reached none says which relay and why. The page shows this
+// text when a market command refuses, so a message that only says "no relay" sends the
+// reader looking in the wrong place.
+func TestFetchReportNamesTheRelayThatFailed(t *testing.T) {
+	relay := &topicRelay{byTopic: map[string][]event.Event{}}
+
+	dial := func(_ context.Context, url string) (Conn, error) {
+		if url == "wss://broken" {
+			return nil, fmt.Errorf("dial tcp: connection refused")
+		}
+
+		return relay.dial(context.Background(), url)
+	}
+
+	client := &Client{Dialer: dial, Relays: []string{"wss://broken", "wss://good"},
+		Now: func() time.Time { return time.Unix(1_700_000_000, 0) }}
+
+	report, err := client.FetchReport(context.Background(), Filter{Kinds: []int{1}})
+
+	if err != nil {
+		t.Fatalf("a read with one working relay failed: %v", err)
+	}
+
+	if report.Answered != 1 {
+		t.Fatalf("answered = %d, want 1", report.Answered)
+	}
+
+	if got := report.Errors["wss://broken"]; !strings.Contains(got, "connection refused") {
+		t.Fatalf("broken relay error = %q, want the dial failure", got)
+	}
+
+	if _, ok := report.Errors["wss://good"]; ok {
+		t.Fatalf("the working relay was reported as failed: %v", report.Errors)
+	}
+
+	only := &Client{Dialer: dial, Relays: []string{"wss://broken"},
+		Now: func() time.Time { return time.Unix(1_700_000_000, 0) }}
+
+	_, err = only.FetchReport(context.Background(), Filter{Kinds: []int{1}})
+
+	if err == nil {
+		t.Fatal("a read that reached no relay succeeded")
+	}
+
+	for _, want := range []string{"wss://broken", "connection refused"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want it to contain %q", err, want)
+		}
+	}
+}

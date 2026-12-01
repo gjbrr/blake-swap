@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	twdomain "git.smesh.lol/tinywallet/pkg/domain"
@@ -99,6 +100,9 @@ type engineDomain struct {
 	headMu sync.Mutex
 	// headLoop is whether the background chain service has been started.
 	headLoop bool
+	// commanding counts the commands in flight. The head service skips a pass while one
+	// is running, because both share this thread.
+	commanding int32
 
 	// headShutdown closes the built head's chain clients and stores, in the
 	// reverse order they were opened. It is a list of funcs rather than a
@@ -146,8 +150,28 @@ func newEngineDomain(vault *vaultDomain, dialer nostr.Dialer) *engineDomain {
 	return &engineDomain{vault: vault, dialer: dialer}
 }
 
+// The worker's relay budgets are larger than a headless client's.
+//
+// The worker is one thread, and the head's background service shares it: a chain pass the
+// service is running keeps the JavaScript event loop from delivering a socket's open
+// callback, so a connect that takes milliseconds waits for the pass to yield. Fifteen
+// seconds is longer than any connect and shorter than a chain pass, which is how a click
+// fails with "could not query any configured relay" minutes after the same read worked.
+// The read budget is raised with it, because a read that starts as a pass begins has the
+// same problem for the same reason.
+const (
+	relayTimeout     = 45 * time.Second
+	relayDialTimeout = 90 * time.Second
+)
+
 // Handle runs one engine command.
 func (d *engineDomain) Handle(ctx context.Context, request proto.Request) proto.Result {
+	// A background chain pass must not start while a command is in flight: both run on
+	// this one thread, and the pass would hold the command's relay reads past their
+	// budget. The pass is a periodic refresh, so skipping a tick costs nothing.
+	atomic.AddInt32(&d.commanding, 1)
+	defer atomic.AddInt32(&d.commanding, -1)
+
 	//
 	// The wallet status is the one engine command that does not need the engine: it asks
 	// the node which of this participant's wallets it can see, which is the question an
@@ -1259,6 +1283,7 @@ func (d *engineDomain) build(ctx context.Context) (*swap.Engine, error) {
 	engine.Transport = &coord.NostrTransport{
 		Client: &nostr.Client{
 			Dialer: d.dialer, Relays: relays, Cache: nostr.NewMemoryCache(), AuthKey: identity,
+			Timeout: relayTimeout, DialTimeout: relayDialTimeout,
 		},
 		Identity: identity,
 	}

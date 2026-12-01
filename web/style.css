@@ -85,6 +85,9 @@ dd { margin: 0; font-size: 0.9rem; }
 
 .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.85rem; }
 
+/* A value copied as a whole: one click selects the address, not a word of it. */
+.selectable { user-select: all; }
+
 button {
   font: inherit;
   font-size: 0.9rem;

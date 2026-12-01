@@ -144,6 +144,7 @@ const (
 	cmdMarketAcceptOffer = "market-accept-reverse-offer:"
 	cmdMarketIgnoreMatch = "market-ignore-match:"
 	cmdWalletCreate      = "wallet-create:"
+	cmdWalletCopy        = "wallet-copy:"
 	cmdMarketTakes       = "market-takes:"
 	cmdOpenSwap          = "open-swap:"
 	cmdCoordSend         = "coord-send:"
@@ -173,6 +174,12 @@ const (
 	ElementWalletSlots     = "wallet-slots"
 	ElementWalletCards     = "wallet-cards"
 	ElementWalletCardEmpty = "wallet-cards-empty"
+	// The per-chain address, balance and copy control are built by renderWalletCards,
+	// not by index.html, so their ids are the suffix an id is made from: the swap view's
+	// card for "btc" carries wallet-address-btc and wallet-balance-btc.
+	ElementWalletAddress = "wallet-address-"
+	ElementWalletBalance = "wallet-balance-"
+	ElementWalletCopy    = "wallet-copy-"
 	ElementWalletSlotEmpty = "wallet-slots-empty"
 	ElementWalletAction    = "wallets-action-out"
 	ElementActivityRows    = "activity-rows"
@@ -821,6 +828,12 @@ func handleUI(state *app, link tinyspawn.Duplex[proto.Envelope], seq *uint32, cm
 
 	if kind, found := strings.CutPrefix(cmd, cmdCoordReceive); found {
 		beginCoord(state, kind, "receive")
+
+		return
+	}
+
+	if slot, found := strings.CutPrefix(cmd, cmdWalletCopy); found {
+		copyWalletAddress(slot)
 
 		return
 	}
@@ -1683,7 +1696,14 @@ func applyResult(state *app, result proto.Result) {
 		routeText(ElementHeadOut, result.Text, "warn")
 
 	case "head.sync":
-		renderWallets(state, result)
+		// The view a head sync returns is the head's own, so the marker follows it: a
+		// sync that returned is a sync whose two chains were built and read.
+		if renderWallets(state, result) {
+			jsSetBodyAttr("data-wallets-loaded", "true")
+		} else {
+			jsSetBodyAttr("data-wallets-loaded", "false")
+		}
+
 		renderSettings(state)
 
 		//
@@ -1705,15 +1725,16 @@ func applyResult(state *app, result proto.Result) {
 			routeText(ElementHeadOut, result.Text, "ok")
 		}
 
-	// A successful wallets.status IS the proof that a chain was read: it needs a built
-	// head and two live gateways, so it cannot succeed on a deployment that has neither.
-	// The marker used to be set only by head.sync, which nobody presses, so the page
-	// concluded it had no chain and re-ran the read forever.
+	// A wallet read is the proof that a chain was read only when it came from a head: that
+	// read needs a built head and two live gateways, while a node read succeeds as soon as
+	// a wallet with the right name exists. The marker says which one happened, so a
+	// deployment with no head never claims a verified chain, and a head's cards are not
+	// reported as loaded before its chains are.
 	case "wallets.status":
-		renderWallets(state, result)
+		loaded := renderWallets(state, result)
 		renderSettings(state)
 
-		if result.OK {
+		if loaded {
 			jsSetBodyAttr("data-wallets-loaded", "true")
 		} else {
 			jsSetBodyAttr("data-wallets-loaded", "false")

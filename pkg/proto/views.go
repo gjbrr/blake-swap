@@ -57,6 +57,12 @@ type WalletView struct {
 	// Slots is the four rows the Settings view shows: the name, whether the node lists it,
 	// and whether it is the kind of wallet the slot needs.
 	Slots []WalletSlotView `json:"slots,omitempty"`
+	// Head reports that the view came from a head's own two chains rather than from a
+	// node's named wallets. The two reads look alike from here and prove different
+	// things: a node read says a wallet exists, while a head read cannot succeed unless
+	// both chains were built and synced through their gateways. Anything treating a
+	// wallet read as evidence that a chain was read has to check this.
+	Head bool `json:"head,omitempty"`
 }
 
 // ActivityEntry is one recorded command.

@@ -882,6 +882,7 @@ func (d *engineDomain) headWalletStatus(ctx context.Context, request proto.Reque
 		Blake: "blake", BTC: "btc",
 		Visible: map[string]bool{"blake": true, "btc": true},
 		Slots:   slots,
+		Head:    true,
 	}
 
 	return withView(proto.Result{

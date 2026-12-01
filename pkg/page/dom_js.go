@@ -4,6 +4,7 @@ package page
 
 import (
 	"fmt"
+	"strings"
 	"syscall/js"
 )
 
@@ -31,6 +32,27 @@ func setText(id, text string) {
 	}
 
 	el.Set("textContent", text)
+}
+
+// elementText reads an element's text, empty when the element is absent or empty.
+//
+// It is the read side of the render helpers: a control whose whole job is to hand an
+// existing value to the clipboard must take the value from the document, not from a
+// copy kept in the page's state, because the two can disagree after a re-render.
+func elementText(id string) string {
+	el := element(id)
+
+	if el.IsUndefined() {
+		return ""
+	}
+
+	text := el.Get("textContent")
+
+	if text.Type() != js.TypeString {
+		return ""
+	}
+
+	return strings.TrimSpace(text.String())
 }
 
 // setPageStatus renders the page instance's own state.
@@ -406,6 +428,40 @@ func focusCommand(command string) {
 }
 
 // ------------------------------------------------------------- files and data ---
+
+// copyText puts text on the clipboard, reporting whether the document did it.
+//
+// navigator.clipboard is the modern route and it is not used here: it exists only in a
+// secure context, and this page is served over plain http on a rig and over a loopback
+// port from the installed app. Worse, its failure is a rejected promise, so an insecure
+// page would raise a click handler that reported nothing. The document's own copy command
+// is synchronous, needs no permission prompt, and returns the answer, which is what a
+// button that says "copied" has to have.
+//
+// The textarea is off-screen rather than hidden: a display:none element has no selection,
+// and "copy" copies the selection.
+func copyText(text string) bool {
+	if text == "" {
+		return false
+	}
+
+	document := js.Global().Get("document")
+	area := document.Call("createElement", "textarea")
+
+	area.Set("value", text)
+	area.Set("readOnly", true)
+	area.Call("setAttribute", "style", "position:fixed;top:-1000px;left:-1000px")
+
+	document.Get("body").Call("appendChild", area)
+	area.Call("select")
+	area.Call("setSelectionRange", 0, len(text))
+
+	ok := document.Call("execCommand", "copy").Bool()
+
+	document.Get("body").Call("removeChild", area)
+
+	return ok
+}
 
 // downloadText saves one text file through a Blob and a temporary object URL.
 //

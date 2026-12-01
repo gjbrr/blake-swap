@@ -604,14 +604,33 @@ func renderSettings(state *app) {
 	put(ElementSettings, facts)
 }
 
-// renderWallets records and renders the wallet status.
-func renderWallets(state *app, result proto.Result) {
+// renderWallets records and renders the wallet status, reporting whether the view it
+// carried came from a head.
+//
+// The report is not decoration: the caller marks the document with it, and a head read is
+// the only one that proves both chains were built and synced, while a node read proves
+// only that a wallet with that name exists.
+func renderWallets(state *app, result proto.Result) bool {
 	var wallets proto.WalletView
 
 	if err := proto.DecodeData(result, &wallets); err != nil {
-		routeText(ElementWallets, result.Text, "ok")
+		// A failed read is cleared out of the cards rather than left beside them: an
+		// address from a previous head still on screen is worse than none, because it
+		// looks fundable. The reason goes where the address would have been, which is
+		// where a person funding a swap is looking.
+		failure := result.Error
 
-		return
+		if strings.TrimSpace(failure) == "" {
+			failure = result.Text
+		}
+
+		clear(ElementWalletCards)
+		toggle(ElementWalletCardEmpty, false)
+		appendTo(ElementWalletCards, elem("p").class("hint").text("wallets: "+failure))
+
+		routeText(ElementWallets, failure, "bad")
+
+		return false
 	}
 
 	state.walletNames = map[string]string{
@@ -628,7 +647,7 @@ func renderWallets(state *app, result proto.Result) {
 
 	if signature := slotsSignature(wallets.Slots); signature == state.slotsSignature &&
 		state.walletNames["btc"] == wallets.BTC && state.walletNames["blake"] == wallets.Blake {
-		return
+		return wallets.Head
 	} else {
 		state.slotsSignature = signature
 	}
@@ -639,6 +658,8 @@ func renderWallets(state *app, result proto.Result) {
 	renderWalletCards(state)
 
 	routeText(ElementWallets, result.Text, "ok")
+
+	return wallets.Head
 }
 
 // renderWalletSlots renders the four wallet rows of the Settings view.
@@ -715,15 +736,54 @@ func renderWalletCards(state *app) {
 	toggle(ElementWalletCardEmpty, false)
 
 	for _, slot := range cards {
+		address := elem("dd").class("mono").
+			attr("id", ElementWalletAddress+slot.Slot).
+			text(orDash(slot.Address))
+
+		if slot.Address != "" {
+			// A whole address is the unit a person copies, so a click on it selects the
+			// whole thing rather than a word of it.
+			address = address.class("selectable")
+		}
+
 		facts := elem("dl").class("facts")
 		facts = facts.child(elem("dt").text("state")).child(elem("dd").text(orDash(slot.State)))
-		facts = facts.child(elem("dt").text("balance")).child(elem("dd").text(orDash(slot.Balance)))
-		facts = facts.child(elem("dt").text("address")).
-			child(elem("dd").class("mono").text(orDash(slot.Address)))
+		facts = facts.child(elem("dt").text("balance")).
+			child(elem("dd").attr("id", ElementWalletBalance+slot.Slot).text(orDash(slot.Balance)))
+		facts = facts.child(elem("dt").text("address")).child(address)
 
-		appendTo(ElementWalletCards, elem("section").class("card").class("wallet-card").
+		card := elem("section").class("card").class("wallet-card").
 			child(elem("h3").text(slot.Label)).
-			child(facts))
+			child(facts)
+
+		if slot.Address != "" {
+			card = card.child(elem("button").
+				attr("type", "button").
+				attr("id", ElementWalletCopy+slot.Slot).
+				onCmd(cmdWalletCopy + slot.Slot).
+				text("Copy address"))
+		}
+
+		appendTo(ElementWalletCards, card)
+	}
+}
+
+// copyWalletAddress hands one card's address to the clipboard and says so on the button.
+//
+// The card exists so a person can fund the wallet from somewhere else, and a bech32
+// address retyped from a screen is how coins are sent to the wrong place. The button
+// reports its own outcome because a copy has no panel and no log line: silence after the
+// click would be indistinguishable from a click that missed.
+func copyWalletAddress(slot string) {
+	button := ElementWalletCopy + slot
+
+	switch address := elementText(ElementWalletAddress + slot); {
+	case address == "":
+		setText(button, "no address yet")
+	case copyText(address):
+		setText(button, "copied")
+	default:
+		setText(button, "select it by hand")
 	}
 }
 

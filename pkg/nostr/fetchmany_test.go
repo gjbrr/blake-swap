@@ -320,3 +320,23 @@ func TestFetchReportNamesTheRelayThatFailed(t *testing.T) {
 		}
 	}
 }
+
+// TestFilterWithoutKindsOmitsTheField: a filter that names only ids or tags must not carry
+// "kinds": null, which a relay refuses as malformed. The field is optional in NIP-01.
+func TestFilterWithoutKindsOmitsTheField(t *testing.T) {
+	rendered := Filter{Ids: []string{"abc"}}.request()
+
+	if _, present := rendered["kinds"]; present {
+		t.Fatalf("a filter with no kinds rendered kinds: %v", rendered["kinds"])
+	}
+
+	if rendered["ids"] == nil {
+		t.Fatalf("the ids were dropped: %v", rendered)
+	}
+
+	withKinds := Filter{Kinds: []int{1, 30340}}.request()
+
+	if withKinds["kinds"] == nil {
+		t.Fatalf("a filter with kinds lost them: %v", withKinds)
+	}
+}

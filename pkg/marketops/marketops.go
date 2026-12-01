@@ -384,6 +384,11 @@ func FetchEvent(ctx context.Context, env *Env, id string) (*event.Event, error) 
 	report, err := env.Client.FetchReport(ctx,
 		nostr.Filter{Kinds: event.ReadKinds(), Ids: []string{id}})
 
+	// A relay that did not answer is not a relay that did not have the event. The two are
+	// reported apart: an operator reading "not found" looks for the event, while the
+	// truth is that nothing was asked successfully.
+	readErr := err
+
 	if err == nil {
 		for index := range report.Events {
 			if report.Events[index].ID != id {
@@ -414,6 +419,10 @@ func FetchEvent(ctx context.Context, env *Env, id string) (*event.Event, error) 
 				return &cached, nil
 			}
 		}
+	}
+
+	if readErr != nil {
+		return nil, fmt.Errorf("could not read the event from any configured relay: %w", readErr)
 	}
 
 	return nil, fmt.Errorf(

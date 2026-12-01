@@ -527,8 +527,12 @@ func (f Filter) matchesTag(selection []string, e event.Event, tag string) bool {
 
 // request renders the filter as a subscription object.
 func (f Filter) request() map[string]any {
-	object := map[string]any{
-		"kinds": f.Kinds,
+	object := map[string]any{}
+
+	// A filter with no kinds is a filter on ids or tags alone, which is legal, but only if
+	// the field is absent: "kinds": null is malformed and a relay is right to refuse it.
+	if len(f.Kinds) > 0 {
+		object["kinds"] = f.Kinds
 	}
 
 	if len(f.Authors) > 0 {
@@ -735,9 +739,13 @@ func (c *Client) PublishPair(ctx context.Context, e event.Event, key *Key) (Repo
 func (c *Client) publishToRelay(ctx context.Context, relay string, e event.Event) RelayResult {
 	result := RelayResult{Relay: relay}
 
+	started := time.Now()
+
 	conn, err := c.dial(ctx, relay)
 
 	if err != nil {
+		println("nostr: publish dial", relay, time.Since(started).String(), err.Error())
+
 		result.Err = err
 
 		return result
@@ -771,6 +779,9 @@ func (c *Client) publishToRelay(ctx context.Context, relay string, e event.Event
 		raw, err := conn.Receive(attemptCtx)
 
 		if err != nil {
+			println("nostr: publish", relay, "after", time.Since(started).String(),
+				err.Error())
+
 			result.Err = err
 
 			return result

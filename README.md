@@ -358,6 +358,7 @@ silently omitting them.
 | `docs/KEY_RECOVERY.md` | recovering an HTLC after a wallet key loss: the recovery plan, the descriptor-import traps, and how to spend each branch |
 | `docs/TWO_HEAD_DEMO.md` | one command for the two-head browser demo, what to click, and the proofs |
 | `docs/PROTOCOL_V2.md` | the plan for expiring addressable message kinds and a backend that serves only filters: kinds, expiry, policy, migration |
+| `docs/INTEROP.md` | what a second client has to implement to trade with this one: the five layers, the field lists, and the vector file that would prove it |
 | `docs/FILTER_CACHE.md` | publishing a chain's compact filters to the relay so a wallet can read them instead of asking the gateway block by block: measurements, wire format, sidecar, policy |
 | `docs/FORK_SPLIT.md` | splitting one pre-fork coin into a Bitcoin coin and an XBT coin, so a tester funds both legs of a swap from one deposit |
 | `docs/CHAIN_SNAPSHOTS.md` | per-chain snapshots, the wallet store in the vault backup, OPFS for the installed app, and the installable PWA |

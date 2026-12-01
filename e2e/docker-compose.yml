@@ -159,11 +159,17 @@ services:
   # The browser. It is the only thing that talks to the app, and it talks to it over
   # the compose network, so the app's own origin is http://relay:3337.
   playwright:
-    image: mcr.microsoft.com/playwright:v1.49.1-jammy
+    # Playwright's image plus the npm package: the image carries the browser build, the
+    # package is this project's dependency, and the two are pinned to one version.
+    build:
+      context: ./browser
+      dockerfile: Dockerfile
     container_name: blake-swap-e2e-browser
     profiles: ["browser"]
-    working_dir: /tests
-    command: ["node", "/tests/flow.js"]
+    # The script is mounted beside the image's node_modules, not over them: mounting
+    # over /tests hides the playwright package the image installed there.
+    working_dir: /tests-src
+    command: ["node", "/tests-src/flow.js"]
     environment:
       APP_URL: http://relay:3337/
       RELAY_URL: ws://relay:3337
@@ -171,7 +177,7 @@ services:
       GATEWAY_DATA: /gateway
       BLOCK_TIME: "1"
     volumes:
-      - ./playwright:/tests:ro
+      - ./playwright:/tests-src:ro
       - gateway-data:/gateway:ro
       - ./artifacts:/artifacts
     depends_on:

@@ -54,10 +54,31 @@ Proven against this stack on 2026-12-01:
   kind 30333 that lists both chains and their tips (`tips: {blake: 110, btc: 110}`);
 - the relay carries the announcement and serves the app's files;
 - the page boots: `body[data-hello-verified="true"]` is set, which means the worker started
-  and answered.
+  and answered;
+- the vault is created, the participant identity generated, and the market pointed at the
+  test relay;
+- discovery finds the gateway through its expiring announcement, and the page configures
+  the head for `regtest` with both chains, each through the gateway it found;
+- the head is configured for both chains through the gateway it found, and starts verifying
+  from the checkpoint: the log shows `head: headers btc at 110 (0 filters)` and the same for
+  blake, in the run of 2026-12-01.
 
-Not yet: the vault, the gateway selection, and the swap. Those steps need the page's
-identifiers, which the probe reports, and they are the next commit.
+The assertion in the flow is on the configuration acknowledgement, which is what the page
+writes when the head exists; the verification that follows is visible in the log and is
+where a longer run would assert a wallet balance.
+
+The flow stops there. The swap itself, from funding to claim and refund, is the next
+section of `playwright/flow.js`: the page's identifiers are in `e2e/artifacts/probe.json`
+and the buttons are named by what they do (`Fund BLAKE`, `Fund BTC`, `Claim BTC`, ...).
+
+Two findings from building this, both real:
+
+- the page configures the head itself once a gateway has been chosen, so a script that
+  clicks "Connect head" races the command the page has already sent;
+- `head.configure` hangs, visibly and silently, when the head has no seed: with the seed
+  fields empty it never reaches `head: building`, and the page shows a veil rather than a
+  refusal. The test now clicks "New seed" first, which is what a person would do, but the
+  hang is worth a refusal in the app.
 
 ## Cleanup
 

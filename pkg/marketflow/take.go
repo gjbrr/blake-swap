@@ -3,6 +3,7 @@ package marketflow
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/gjbrr/blake-swap/pkg/amount"
@@ -18,10 +19,27 @@ const (
 	TakeTag   = "blake-swap-market-take"
 )
 
+// ActGraceSeconds is how long a take, a cancellation or a match stays readable
+// past the offer's own expiry.
+//
+// A take can only be accepted while the offer is live, and a match can only be
+// made while it is live, so the grace covers a reader that is minutes behind and
+// a relay that is slow to answer, not a counterparty who is away for a day. A
+// cancellation of an expired offer is history, and the local cache keeps it.
+const ActGraceSeconds = 3600
+
 // BuildCancelOptions is what a maker decides when withdrawing an offer.
 type BuildCancelOptions struct {
 	// OfferID is the event id of the offer being withdrawn.
 	OfferID string
+	// DealID is the offer's addressable slot, so the cancellation lands in the
+	// same deal as the listing. Empty means the offer was not in hand: the slot
+	// falls back to the offer's event id, which is still unique per offer.
+	DealID string
+	// ExpiresAt is the offer's own expiry. It is what the cancellation's
+	// lifetime is derived from, because a cancellation has to live as long as
+	// the advertisement it withdraws. Zero falls back to the act grace.
+	ExpiresAt int64
 	// CreatedAt pins the event time. Zero means now.
 	CreatedAt int64
 }
@@ -48,6 +66,18 @@ func BuildCancel(key *nostr.Key, opts BuildCancelOptions) (event.Event, market.C
 		createdAt = time.Now().Unix()
 	}
 
+	slot := opts.DealID
+
+	if slot == "" {
+		slot = opts.OfferID
+	}
+
+	expiry := opts.ExpiresAt
+
+	if expiry <= 0 {
+		expiry = createdAt + ActGraceSeconds
+	}
+
 	message := map[string]any{
 		"type":       "market-cancel",
 		"version":    1,
@@ -62,11 +92,12 @@ func BuildCancel(key *nostr.Key, opts BuildCancelOptions) (event.Event, market.C
 	}
 
 	tags := [][]string{
-		{"t", CancelTag},
+		{"d", slot},
 		{"e", opts.OfferID},
+		{"expiration", strconv.FormatInt(expiry, 10)},
 	}
 
-	built, err := signEvent(key, canonical, tags, createdAt)
+	built, err := signEvent(key, canonical, tags, createdAt, event.KindMarketCancel)
 
 	if err != nil {
 		return event.Event{}, market.Cancel{}, err
@@ -81,12 +112,8 @@ func ParseCancel(e event.Event, now time.Time) (*market.Cancel, error) {
 		return nil, err
 	}
 
-	if e.Kind != event.KindTextNote {
-		return nil, fmt.Errorf("market cancel Nostr kind is not 1")
-	}
-
-	if !e.HasTag("t", CancelTag) {
-		return nil, fmt.Errorf("market cancel is missing expected Nostr cancel tag")
+	if _, err := marketEventSlot(e, event.KindMarketCancel, CancelTag); err != nil {
+		return nil, fmt.Errorf("market cancel: %w", err)
 	}
 
 	var message map[string]any
@@ -190,10 +217,19 @@ func BuildTake(key *nostr.Key, opts BuildTakeOptions) (event.Event, market.Take,
 		"nonce":        nonce,
 	}
 
+	slot := opts.Offer.DealID
+
+	if slot == "" {
+		slot = opts.Offer.EventID
+	}
+
+	expiry := opts.Offer.ExpiresAt + ActGraceSeconds
+
 	tags := [][]string{
-		{"t", TakeTag},
+		{"d", slot},
 		{"e", opts.Offer.EventID},
 		{"p", opts.Offer.Maker},
+		{"expiration", strconv.FormatInt(expiry, 10)},
 	}
 
 	if opts.Offer.Version == 2 {
@@ -215,7 +251,7 @@ func BuildTake(key *nostr.Key, opts BuildTakeOptions) (event.Event, market.Take,
 		return event.Event{}, market.Take{}, err
 	}
 
-	built, err := signEvent(key, canonical, tags, createdAt)
+	built, err := signEvent(key, canonical, tags, createdAt, event.KindMarketTake)
 
 	if err != nil {
 		return event.Event{}, market.Take{}, err
@@ -230,12 +266,8 @@ func ParseTake(e event.Event, now time.Time) (*market.Take, error) {
 		return nil, err
 	}
 
-	if e.Kind != event.KindTextNote {
-		return nil, fmt.Errorf("market take Nostr kind is not 1")
-	}
-
-	if !e.HasTag("t", TakeTag) {
-		return nil, fmt.Errorf("market take is missing expected Nostr take tag")
+	if _, err := marketEventSlot(e, event.KindMarketTake, TakeTag); err != nil {
+		return nil, fmt.Errorf("market take: %w", err)
 	}
 
 	var message map[string]any
@@ -298,9 +330,10 @@ func ParseTake(e event.Event, now time.Time) (*market.Take, error) {
 
 // signEvent sets the time, signs and bounds a coordination-shaped event.
 func signEvent(
-	key *nostr.Key, content []byte, tags [][]string, createdAt int64,
+	key *nostr.Key, content []byte, tags [][]string, createdAt int64, kind uint16,
 ) (event.Event, error) {
-	built, err := event.Build(key.Public, event.WithContent(content), event.WithTags(tags))
+	built, err := event.Build(key.Public,
+		event.WithContent(content), event.WithTags(tags), event.WithKind(kind))
 
 	if err != nil {
 		return event.Event{}, err

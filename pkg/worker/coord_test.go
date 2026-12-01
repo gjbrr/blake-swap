@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/gjbrr/blake-swap/pkg/coord"
+	"github.com/gjbrr/blake-swap/pkg/event"
 	"github.com/gjbrr/blake-swap/pkg/nostr"
 	"github.com/gjbrr/blake-swap/pkg/platform"
 	"github.com/gjbrr/blake-swap/pkg/proto"
@@ -97,7 +98,8 @@ func publishAs(
 	t.Helper()
 
 	built, err := nostr.BuildCoordinationEvent(key, swapID, kind, body, nostr.BuildOptions{
-		Mode: mode, PeerPubkey: peer, CreatedAt: domain.now().Unix(),
+		Expiration: 4000000000,
+		Mode:       mode, PeerPubkey: peer, CreatedAt: domain.now().Unix(),
 	})
 
 	if err != nil {
@@ -157,8 +159,34 @@ func TestCoordDomainPublishesAnOffer(t *testing.T) {
 
 	events := stub.Events()
 
-	if len(events) != 1 {
+	//
+	// Two events, because the migration's dual write is on: the addressable offer
+	// and the kind-1 twin a pre-v2 participant reads. The addressable one is
+	// published first and is the message; the twin is the same bytes in the old
+	// envelope.
+	//
+	if len(events) != 2 {
 		t.Fatalf("published %d event(s)", len(events))
+	}
+
+	if events[0].Kind != event.KindSettlementOffer || events[1].Kind != event.KindTextNote {
+		t.Fatalf("kinds = %d, %d", events[0].Kind, events[1].Kind)
+	}
+
+	if events[0].Content != events[1].Content {
+		t.Fatal("the twin does not carry the same content")
+	}
+
+	if events[1].HasTag("t", "blake-swap") != true {
+		t.Fatal("the twin does not carry the pre-v2 topic tag")
+	}
+
+	if _, ok := events[0].TagValue("expiration"); !ok {
+		t.Fatal("the addressable offer carries no expiration")
+	}
+
+	if _, ok := events[1].TagValue("expiration"); ok {
+		t.Fatal("the twin carries an expiration the old build never read")
 	}
 
 	declared, ok := nostr.EventMessageType(events[0])

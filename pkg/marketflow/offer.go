@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -41,6 +42,11 @@ type BuildOfferOptions struct {
 	CreatedAt int64
 	// Nonce is 8 random bytes as 16 hex characters. Empty means generated.
 	Nonce string
+	// DealID is the 12-hex deal identifier this listing occupies. Empty means
+	// generated. It is the addressable slot (`d`) and the identifier the whole
+	// deal is addressed by, so a maker republishing the same trade keeps it and a
+	// maker advertising a different trade does not.
+	DealID string
 }
 
 // BuildOffer builds and signs a version 2 market offer event.
@@ -89,6 +95,24 @@ func BuildOffer(key *nostr.Key, opts BuildOfferOptions) (event.Event, market.Off
 		nonce = generated
 	}
 
+	dealID := opts.DealID
+
+	if dealID == "" {
+		generated, err := randomDealID()
+
+		if err != nil {
+			return event.Event{}, market.Offer{}, err
+		}
+
+		dealID = generated
+	}
+
+	if !dealIDPattern.MatchString(dealID) {
+		return event.Event{}, market.Offer{}, fmt.Errorf(
+			"deal id must be 12 lowercase hex characters",
+		)
+	}
+
 	message := map[string]any{
 		"type":         "market-offer",
 		"version":      2,
@@ -109,7 +133,10 @@ func BuildOffer(key *nostr.Key, opts BuildOfferOptions) (event.Event, market.Off
 	}
 
 	tags := [][]string{
-		{"t", MarketTag},
+		// The addressable slot. One listing per (maker, deal id), replaced by a newer
+		// one instead of appended to: a market is a set of slots, not a log with a
+		// tie-break rule.
+		{"d", dealID},
 		{"base", "BLAKE"},
 		{"quote", "BTC"},
 		{"direction", string(opts.Direction)},
@@ -120,7 +147,8 @@ func BuildOffer(key *nostr.Key, opts BuildOfferOptions) (event.Event, market.Off
 		{"expiration", strconv.FormatInt(expiresAt, 10)},
 	}
 
-	built, err := event.Build(key.Public, event.WithContent(canonical), event.WithTags(tags))
+	built, err := event.Build(key.Public,
+		event.WithContent(canonical), event.WithTags(tags), event.WithKind(event.KindMarketOffer))
 
 	if err != nil {
 		return event.Event{}, market.Offer{}, err
@@ -171,6 +199,9 @@ type ListedOffer struct {
 	// MakerRole and TakerRole are the protocol roles the direction implies.
 	MakerRole string
 	TakerRole string
+	// DealID is the addressable slot the listing occupies, from the signed `d`
+	// tag. It is empty for a pre-v2 listing, which had no slot.
+	DealID string
 }
 
 // Expired reports whether the offer's lifetime has passed.
@@ -188,12 +219,14 @@ func ParseOffer(e event.Event, now time.Time) (*ListedOffer, error) {
 		return nil, err
 	}
 
-	if e.Kind != event.KindTextNote {
-		return nil, fmt.Errorf("market offer Nostr kind is not 1")
+	dealID, err := marketEventSlot(e, event.KindMarketOffer, MarketTag)
+
+	if err != nil {
+		return nil, fmt.Errorf("market offer: %w", err)
 	}
 
-	if !e.HasTag("t", MarketTag) {
-		return nil, fmt.Errorf("market offer is missing expected Nostr market tag")
+	if e.Kind == event.KindMarketOffer && !dealIDPattern.MatchString(dealID) {
+		return nil, fmt.Errorf("market offer deal id must be 12 lowercase hex characters")
 	}
 
 	var message map[string]any
@@ -240,7 +273,70 @@ func ParseOffer(e event.Event, now time.Time) (*ListedOffer, error) {
 		Maker:     e.Pubkey,
 		MakerRole: maker,
 		TakerRole: taker,
+		DealID:    dealID,
 	}, nil
+}
+
+// marketEventSlot recognises a market event in either shape and returns its
+// addressable slot.
+//
+// A v2 event is recognised by its kind and must carry a 12-hex `d` and an
+// expiration: those are what make it addressable and forgettable. A pre-v2 event
+// is a kind-1 note selected by its topic tag and has no slot.
+func marketEventSlot(e event.Event, kind uint16, topic string) (string, error) {
+	if e.Kind == kind {
+		slot, ok := e.TagValue("d")
+
+		if !ok || slot == "" {
+			return "", fmt.Errorf("addressable event has no deal id")
+		}
+
+		if err := event.RequireExpiration(e); err != nil {
+			return "", err
+		}
+
+		return slot, nil
+	}
+
+	if e.Kind == event.KindTextNote && e.HasTag("t", topic) {
+		//
+		// A migration twin carries the addressable slot it was derived from, which is
+		// how a book merges the two shapes into one entry. A genuine pre-v2 event has
+		// no `d` tag and no slot at all.
+		//
+		if slot, present := e.TagValue("d"); present && dealIDPattern.MatchString(slot) {
+			return slot, nil
+		}
+
+		return "", nil
+	}
+
+	return "", fmt.Errorf("Nostr kind %d is not this message type", e.Kind)
+}
+
+// randomDealID returns 6 random bytes as 12 lowercase hex characters.
+func randomDealID() (string, error) {
+	var buffer [6]byte
+
+	if _, err := rand.Read(buffer[:]); err != nil {
+		return "", err
+	}
+
+	return hex.EncodeToString(buffer[:]), nil
+}
+
+// dealIDPattern is the deal identifier the whole protocol uses: the listing's
+// slot, the settlement swap id and the refund's subject.
+var dealIDPattern = regexp.MustCompile(`^[0-9a-f]{12}$`)
+
+// slotConflicts reports whether two addressable slots name different deals.
+//
+// Only a 12-hex slot is a deal id. A market act whose slot is a 64-hex offer id is
+// the legacy fallback for an act signed without the listing in hand, and it is not
+// evidence that the act is about a different deal: its `e` tag and content already
+// bind it to one offer.
+func slotConflicts(a, b string) bool {
+	return dealIDPattern.MatchString(a) && dealIDPattern.MatchString(b) && a != b
 }
 
 // randomNonce returns 8 random bytes as hex.

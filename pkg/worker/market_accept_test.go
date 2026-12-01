@@ -292,6 +292,7 @@ func newWorkerMatch(t *testing.T) *workerMatch {
 		SwapID:      "aaaa00000001",
 		BlakeAmount: listed.BlakeAmount,
 		BTCSats:     listed.BTCSats,
+		Expiration:  listed.ExpiresAt,
 		CreatedAt:   now,
 	})
 

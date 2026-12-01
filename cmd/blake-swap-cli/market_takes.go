@@ -91,10 +91,9 @@ func runMarketTakes(ctx context.Context, engine *swap.Engine, args []string) err
 	}
 
 	takeReport, err := client.FetchReport(ctx, nostr.Filter{
-		Kinds:  []int{1},
-		Topics: []string{marketflow.TakeTag},
-		ETags:  []string{offerID},
-		Limit:  *limit,
+		Kinds: event.ReadingKinds(event.TypeMarketTake),
+		ETags: []string{offerID},
+		Limit: *limit,
 	})
 
 	if err != nil {
@@ -158,7 +157,8 @@ func runMarketTakes(ctx context.Context, engine *swap.Engine, args []string) err
 // that has forgotten it: the event's signature is its own proof, so a cached copy is as
 // good as a fresh one, and an operator is told which of the two they got.
 func fetchEventByID(ctx context.Context, client *nostr.Client, id string) (*event.Event, error) {
-	report, err := client.FetchReport(ctx, nostr.Filter{Kinds: []int{1}, Ids: []string{id}})
+	report, err := client.FetchReport(ctx,
+		nostr.Filter{Kinds: event.ReadKinds(), Ids: []string{id}})
 
 	if err == nil {
 		for index := range report.Events {

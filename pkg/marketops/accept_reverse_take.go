@@ -124,6 +124,14 @@ func acceptReverseTake(
 		}
 	}
 
+	//
+	// In the reverse direction the maker is Bob, and the settlement timeouts arrive
+	// with Alice's offer later: at match time there is no deal deadline to derive an
+	// expiry from, so the match lives as long as the listing it seals, plus the act
+	// grace.
+	//
+	publishedAt := env.now().Unix()
+
 	built, _, err := marketflow.BuildMatch(env.Identity, marketflow.BuildMatchOptions{
 		Offer:       *terms,
 		OfferEvent:  *evidence.Offer,
@@ -132,7 +140,8 @@ func acceptReverseTake(
 		SwapID:      swapID,
 		BlakeAmount: terms.BlakeAmount,
 		BTCSats:     terms.BTCSats,
-		CreatedAt:   env.now().Unix(),
+		Expiration:  terms.ExpiresAt + marketflow.ActGraceSeconds,
+		CreatedAt:   publishedAt,
 	})
 
 	if err != nil {
@@ -143,7 +152,7 @@ func acceptReverseTake(
 		hooks.BeforeMatchPublish(acceptance)
 	}
 
-	report, err := env.Client.Publish(ctx, built)
+	report, err := env.Client.PublishPair(ctx, built, env.Identity)
 
 	if err != nil {
 		return nil, err

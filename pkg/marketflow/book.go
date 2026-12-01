@@ -64,18 +64,49 @@ func Book(events []event.Event, now time.Time) ([]Entry, error) {
 		verified = append(verified, e)
 	}
 
-	entries := make([]Entry, 0, len(verified))
+	//
+	// Only a canonical, protocol-valid offer becomes a candidate, and one slot
+	// holds one candidate: during the migration a listing arrives in both shapes,
+	// and an addressable slot is supposed to hold the newest fact, not two copies
+	// of it.
+	//
+	type candidate struct {
+		event event.Event
+		offer *ListedOffer
+	}
+
+	slots := make(map[string]candidate, len(verified))
+	order := make([]string, 0, len(verified))
 
 	for _, e := range verified {
-		//
-		// Only a canonical, protocol-valid offer becomes a candidate. Everything
-		// else in the set is evidence *about* offers, not an offer itself.
-		//
-		if _, err := ParseOffer(e, now); err != nil {
+		listed, err := ParseOffer(e, now)
+
+		if err != nil {
 			continue
 		}
 
-		derived, err := DeriveState(e, verified, now.Unix())
+		key := offerSlot(e, listed)
+
+		current, present := slots[key]
+
+		if !present {
+			slots[key] = candidate{event: e, offer: listed}
+			order = append(order, key)
+
+			continue
+		}
+
+		if supersedes(e, current.event) {
+			slots[key] = candidate{event: e, offer: listed}
+		}
+	}
+
+	entries := make([]Entry, 0, len(order))
+
+	for _, key := range order {
+		winner := slots[key]
+
+		derived, err := DeriveState(winner.event, verified, now.Unix())
 
 		if err != nil {
 			continue
@@ -102,6 +133,36 @@ func Book(events []event.Event, now time.Time) ([]Entry, error) {
 	})
 
 	return entries, nil
+}
+
+// offerSlot is the addressable slot one listing occupies.
+//
+// A v2 listing names it in `d`. A pre-v2 listing had no slot, so its event id is
+// the closest thing to an identity it has.
+func offerSlot(e event.Event, listed *ListedOffer) string {
+	if listed.DealID != "" {
+		return e.Pubkey + "|" + listed.DealID
+	}
+
+	return e.Pubkey + "|e:" + e.ID
+}
+
+// supersedes reports whether a replaces b for the same slot.
+//
+// The addressable kind wins over the legacy kind, because during the migration the
+// two events are the same fact and the v2 one is authoritative. Within one shape,
+// the newer event wins, and the event id breaks a tie so that two clients that saw
+// the same events choose the same winner.
+func supersedes(a, b event.Event) bool {
+	if (a.Kind == event.KindTextNote) != (b.Kind == event.KindTextNote) {
+		return a.Kind != event.KindTextNote
+	}
+
+	if a.CreatedAt != b.CreatedAt {
+		return a.CreatedAt > b.CreatedAt
+	}
+
+	return a.ID > b.ID
 }
 
 // OpenOffers returns the entries that are open now, in book order.
@@ -138,11 +199,21 @@ func MarketFilters(limit int) []nostr.Filter {
 		evidence = 100
 	}
 
-	return []nostr.Filter{
-		{Kinds: []int{1}, Topics: []string{MarketTag}, Limit: limit},
-		{Kinds: []int{1}, Topics: []string{CancelTag}, Limit: evidence},
-		{Kinds: []int{1}, Topics: []string{MatchTag}, Limit: evidence},
+	filters := []nostr.Filter{
+		{Kinds: []int{int(event.KindMarketOffer)}, Limit: limit},
+		{Kinds: []int{int(event.KindMarketCancel)}, Limit: evidence},
+		{Kinds: []int{int(event.KindMarketMatch)}, Limit: evidence},
 	}
+
+	if event.DualRead {
+		filters = append(filters,
+			nostr.Filter{Kinds: []int{int(event.KindTextNote)}, Topics: []string{MarketTag}, Limit: limit},
+			nostr.Filter{Kinds: []int{int(event.KindTextNote)}, Topics: []string{CancelTag}, Limit: evidence},
+			nostr.Filter{Kinds: []int{int(event.KindTextNote)}, Topics: []string{MatchTag}, Limit: evidence},
+		)
+	}
+
+	return filters
 }
 
 // TakeEntry is one valid take of an offer.
@@ -175,8 +246,15 @@ func TakesFor(offer *ListedOffer, evidence []event.Event, now time.Time) []TakeE
 	seen := map[string]bool{}
 	entries := make([]TakeEntry, 0, len(evidence))
 
+	byTake := map[string]TakeEntry{}
+	takeOrder := make([]string, 0, len(evidence))
+
 	for _, e := range evidence {
 		if e.ID == "" || seen[e.ID] {
+			continue
+		}
+
+		if !event.MessageKind(e, event.TypeMarketTake) {
 			continue
 		}
 
@@ -194,14 +272,39 @@ func TakesFor(offer *ListedOffer, evidence []event.Event, now time.Time) []TakeE
 			continue
 		}
 
-		seen[e.ID] = true
+		if slot, ok := e.TagValue("d"); ok && slotConflicts(slot, offer.DealID) {
+			continue
+		}
 
-		entries = append(entries, TakeEntry{
-			Event:   e,
-			Take:    *take,
-			EventID: e.ID,
-			Taker:   e.Pubkey,
-		})
+		//
+		// During the migration the same take arrives twice. The nonce is the
+		// taker's own unique value for one take, so it identifies the fact across
+		// both shapes; the addressable event wins when both are present.
+		//
+		key := e.Pubkey + "|" + take.Nonce
+
+		if take.Nonce == "" {
+			key = "id|" + e.ID
+		}
+
+		entry := TakeEntry{Event: e, Take: *take, EventID: e.ID, Taker: e.Pubkey}
+
+		current, present := byTake[key]
+
+		if !present {
+			byTake[key] = entry
+			takeOrder = append(takeOrder, key)
+
+			continue
+		}
+
+		if supersedes(e, current.Event) {
+			byTake[key] = entry
+		}
+	}
+
+	for _, key := range takeOrder {
+		entries = append(entries, byTake[key])
 	}
 
 	// Newest first, which is the order the reference lists them in: the take a maker
@@ -256,6 +359,8 @@ func MatchesFor(participant string, evidence []event.Event, now time.Time) []Mat
 	}
 
 	seen := map[string]bool{}
+	byMatch := map[string]MatchEntry{}
+	matchOrder := make([]string, 0, len(evidence))
 	entries := make([]MatchEntry, 0, len(evidence))
 
 	for _, candidate := range evidence {
@@ -263,7 +368,7 @@ func MatchesFor(participant string, evidence []event.Event, now time.Time) []Mat
 			continue
 		}
 
-		if !candidate.HasTag("t", MatchTag) {
+		if !event.MessageKind(candidate, event.TypeMarketMatch) {
 			continue
 		}
 
@@ -298,14 +403,30 @@ func MatchesFor(participant string, evidence []event.Event, now time.Time) []Mat
 			continue
 		}
 
-		seen[candidate.ID] = true
+		key := "id|" + candidate.ID
 
-		entries = append(entries, MatchEntry{
-			Event: candidate,
-			Match: *parsed,
-			Offer: offerEvent,
-			Take:  takeEvent,
-		})
+		if parsed.SwapID != "" {
+			key = parsed.Maker + "|" + parsed.SwapID + "|" + parsed.OfferID + "|" + parsed.TakeID
+		}
+
+		entry := MatchEntry{Event: candidate, Match: *parsed, Offer: offerEvent, Take: takeEvent}
+
+		current, present := byMatch[key]
+
+		if !present {
+			byMatch[key] = entry
+			matchOrder = append(matchOrder, key)
+
+			continue
+		}
+
+		if supersedes(candidate, current.Event) {
+			byMatch[key] = entry
+		}
+	}
+
+	for _, key := range matchOrder {
+		entries = append(entries, byMatch[key])
 	}
 
 	sort.SliceStable(entries, func(i, j int) bool {

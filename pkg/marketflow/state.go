@@ -34,16 +34,23 @@ type StateResult struct {
 // marketplace is a stream of events from many offers, and "this one is not about
 // that offer" is the normal case, not a failure. Authenticity is still required —
 // an unverifiable event is not evidence of anything.
-func CancellationApplies(e event.Event, offerID, maker string, now time.Time) bool {
+func CancellationApplies(e event.Event, offerID, maker, dealID string, now time.Time) bool {
 	if err := event.Verify(e, now); err != nil {
 		return false
 	}
 
-	if e.Kind != event.KindTextNote {
+	slot, err := marketEventSlot(e, event.KindMarketCancel, CancelTag)
+
+	if err != nil {
 		return false
 	}
 
-	if !e.HasTag("t", CancelTag) {
+	//
+	// A v2 cancellation names the deal's slot. When both sides know the slot and
+	// disagree, the cancellation is about a different advertisement: an `e` tag is
+	// not enough on its own if the event claims a different deal.
+	//
+	if slotConflicts(slot, dealID) {
 		return false
 	}
 
@@ -83,6 +90,7 @@ func CancellationApplies(e event.Event, offerID, maker string, now time.Time) bo
 // terminal is one candidate terminal event.
 type terminal struct {
 	createdAt int64
+	kind      uint16
 	id        string
 	state     OfferState
 	matchID   string
@@ -126,9 +134,10 @@ func DeriveState(
 			continue
 		}
 
-		if CancellationApplies(e, offer.EventID, offer.Maker, asOf) {
+		if CancellationApplies(e, offer.EventID, offer.Maker, offer.DealID, asOf) {
 			terminalEvents = append(terminalEvents, terminal{
 				createdAt: e.CreatedAt,
+				kind:      e.Kind,
 				id:        e.ID,
 				state:     StateCancelled,
 				cancelID:  e.ID,
@@ -161,6 +170,7 @@ func DeriveState(
 
 		terminalEvents = append(terminalEvents, terminal{
 			createdAt: e.CreatedAt,
+			kind:      e.Kind,
 			id:        e.ID,
 			state:     StateMatched,
 			matchID:   e.ID,
@@ -176,6 +186,17 @@ func DeriveState(
 		sort.Slice(terminalEvents, func(i, j int) bool {
 			if terminalEvents[i].createdAt != terminalEvents[j].createdAt {
 				return terminalEvents[i].createdAt < terminalEvents[j].createdAt
+			}
+
+			// During the migration the same fact arrives in both shapes. The
+			// addressable event is authoritative, so it wins the tie whatever the
+			// two event ids happen to sort like. Between two addressable kinds the
+			// ids decide, as they always did: the order has to be total.
+			leftLegacy := terminalEvents[i].kind == event.KindTextNote
+			rightLegacy := terminalEvents[j].kind == event.KindTextNote
+
+			if leftLegacy != rightLegacy {
+				return !leftLegacy
 			}
 
 			return terminalEvents[i].id < terminalEvents[j].id

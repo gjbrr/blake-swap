@@ -68,7 +68,7 @@ func missingReferences(evidence []event.Event) []string {
 	var missing []string
 
 	for _, e := range evidence {
-		if !e.HasTag("t", marketflow.MatchTag) {
+		if !event.MessageKind(e, event.TypeMarketMatch) {
 			continue
 		}
 
@@ -156,10 +156,9 @@ func fetchMatches(
 	client := marketClient()
 
 	report, err := client.FetchReport(ctx, nostr.Filter{
-		Kinds:  []int{1},
-		Topics: []string{marketflow.MatchTag},
-		PTags:  []string{me},
-		Limit:  limit,
+		Kinds: event.ReadingKinds(event.TypeMarketMatch),
+		PTags: []string{me},
+		Limit: limit,
 	})
 
 	if err != nil {
@@ -180,7 +179,8 @@ func fetchMatches(
 	missing := missingReferences(evidence)
 
 	if len(missing) > 0 {
-		dependencies, err := client.FetchMany(ctx, nostr.Filter{Kinds: []int{1}, Ids: missing})
+		dependencies, err := client.FetchMany(ctx,
+			nostr.Filter{Kinds: event.ReadKinds(), Ids: missing})
 
 		if err != nil {
 			return nil, err

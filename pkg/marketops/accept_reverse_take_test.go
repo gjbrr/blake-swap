@@ -326,7 +326,9 @@ func matchesOn(events []event.Event) []event.Event {
 	var found []event.Event
 
 	for _, candidate := range events {
-		if candidate.HasTag("t", marketflow.MatchTag) {
+		// The addressable match, not the kind-1 twin the migration publishes beside
+		// it: one fact, one event that carries the slot.
+		if candidate.Kind == event.KindMarketMatch {
 			found = append(found, candidate)
 		}
 	}

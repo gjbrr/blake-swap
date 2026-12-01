@@ -283,6 +283,7 @@ func TestGoMatchIsReadableByPython(t *testing.T) {
 	}
 
 	matchEvent, _, err := marketflow.BuildMatch(makerKey, marketflow.BuildMatchOptions{
+		Expiration:  4000000000,
 		Offer:       *offer,
 		OfferEvent:  offerEvent,
 		TakeEvent:   takeEvent,

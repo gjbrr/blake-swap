@@ -55,10 +55,9 @@ func readTakes(t *testing.T, client *nostr.Client, offerID string) []event.Event
 	t.Helper()
 
 	report, err := client.FetchReport(context.Background(), nostr.Filter{
-		Kinds:  []int{event.KindTextNote},
-		Topics: []string{TakeTag},
-		ETags:  []string{offerID},
-		Limit:  200,
+		Kinds: event.ReadingKinds(event.TypeMarketTake),
+		ETags: []string{offerID},
+		Limit: 200,
 	})
 
 	if err != nil {

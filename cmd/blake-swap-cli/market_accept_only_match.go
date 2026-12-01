@@ -222,7 +222,7 @@ func completeMatchEvidence(
 	seen := map[string]bool{}
 
 	for _, candidate := range events {
-		if !candidate.HasTag("t", marketflow.MatchTag) {
+		if !event.MessageKind(candidate, event.TypeMarketMatch) {
 			continue
 		}
 

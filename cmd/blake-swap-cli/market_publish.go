@@ -95,7 +95,7 @@ func runPublishMarketOffer(ctx context.Context, engine *swap.Engine, args []stri
 		return err
 	}
 
-	report, err := marketClient().Publish(ctx, built)
+	report, err := marketClient().PublishPair(ctx, built, key)
 
 	if err != nil {
 		return err
@@ -157,7 +157,7 @@ func runCancelMarketOffer(ctx context.Context, engine *swap.Engine, args []strin
 		return err
 	}
 
-	report, err := client.Publish(ctx, built)
+	report, err := client.PublishPair(ctx, built, key)
 
 	if err != nil {
 		return err

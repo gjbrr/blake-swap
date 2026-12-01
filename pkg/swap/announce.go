@@ -403,12 +403,21 @@ func (e *Engine) send(
 		return "", err
 	}
 
+	publishedAt := e.now().Unix()
+
+	expiration, err := swap.MessageExpiry(kind, publishedAt)
+
+	if err != nil {
+		return "", err
+	}
+
 	return e.Transport.Send(ctx, swap.SwapID, kind, body, coord.SendOptions{
 		LocalRole:    role,
 		ExpectedRole: role,
 		PeerPubkey:   peer,
 		Mode:         e.Mode,
-		CreatedAt:    e.now().Unix(),
+		CreatedAt:    publishedAt,
+		Expiration:   expiration,
 	})
 }
 

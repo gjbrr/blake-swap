@@ -63,6 +63,7 @@ func matchFor(t *testing.T, f stateFixture) event.Event {
 	t.Helper()
 
 	built, _, err := BuildMatch(maker(t), BuildMatchOptions{
+		Expiration:  4000000000,
 		Offer:       f.offer,
 		OfferEvent:  f.offerEvent,
 		TakeEvent:   f.takeEvent,

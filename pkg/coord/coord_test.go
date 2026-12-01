@@ -263,6 +263,7 @@ func TestNostrTransportReceivesOnlyFromThePinnedAuthor(t *testing.T) {
 	alice, bob := identities(t)
 
 	encrypted, err := nostr.BuildCoordinationEvent(bob, swapID, "accept", acceptMessage(), nostr.BuildOptions{
+		Expiration: 4000000000,
 		Mode:       nostr.ModeNIP44,
 		PeerPubkey: alice.Public,
 		CreatedAt:  1_700_000_000,
@@ -312,7 +313,8 @@ func TestNostrTransportRefusesADowngrade(t *testing.T) {
 	alice, bob := identities(t)
 
 	plaintext, err := nostr.BuildCoordinationEvent(bob, swapID, "accept", acceptMessage(), nostr.BuildOptions{
-		Mode: nostr.ModeOff, CreatedAt: 1_700_000_000,
+		Expiration: 4000000000,
+		Mode:       nostr.ModeOff, CreatedAt: 1_700_000_000,
 	})
 
 	if err != nil {

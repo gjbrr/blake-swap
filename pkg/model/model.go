@@ -535,3 +535,57 @@ func mustHex(s string) []byte {
 
 	return raw
 }
+
+// ClaimMessageSeconds is how long a claim or refund announcement stays readable.
+//
+// The chain is the authority for settlement and the local record keeps the
+// result, so the message is a courtesy to a counterparty who may be offline. It
+// lives long enough to cover a weekend plus a restart, and no longer: a stay
+// bits message that outlives its own settlement is only a leak.
+const ClaimMessageSeconds = 7 * 24 * 60 * 60
+
+// MessageExpiry is the unix second at which a settlement message of this type
+// stops mattering.
+//
+// The rule is derived from the deal, never from a constant, except for the two
+// kinds that report a settled deal. The messages that describe a live deal expire
+// at the deal's last timeout, because after that the only remaining move is a
+// refund: the funded and accepted facts cannot change what a participant can do.
+// Claims and refunds expire on a fixed courtesy window, because the deal they
+// report is already over.
+//
+// `publishedAt` is the moment the publisher is about to sign. A message whose
+// expiry would already have passed is refused rather than published short: a
+// relay that honours NIP-40 would drop it at ingest, and a counterparty would
+// never see it.
+func (s Swap) MessageExpiry(messageType string, publishedAt int64) (int64, error) {
+	switch messageType {
+	case "offer", "accept", "blake-funded", "btc-funded", "market-match":
+		if s.BlakeTimeoutWindowSeconds == nil || *s.BlakeTimeoutWindowSeconds <= 0 {
+			//
+			// A record from before the timeout policy carried its own windows. The
+			// deal's deadline is not derivable from the record, and refusing to
+			// publish would strand a swap that is otherwise fine, so the message
+			// lives the bounded courtesy window instead. It is longer than such a
+			// deal can matter, which is a leak of days, not a funding risk.
+			//
+			return publishedAt + ClaimMessageSeconds, nil
+		}
+
+		expiry := s.CreatedAt + *s.BlakeTimeoutWindowSeconds
+
+		if expiry <= publishedAt {
+			return 0, fmt.Errorf(
+				"the swap's last timeout has passed; a %s message would expire before any "+
+					"counterparty could read it", messageType,
+			)
+		}
+
+		return expiry, nil
+
+	case "btc-claimed", "blake-claimed", "btc-refunded":
+		return publishedAt + ClaimMessageSeconds, nil
+	}
+
+	return 0, fmt.Errorf("no expiry policy for coordination message type %q", messageType)
+}

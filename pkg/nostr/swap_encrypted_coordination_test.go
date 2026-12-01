@@ -58,7 +58,8 @@ func TestSwapEncryptedCoordinationFirstContactStaysPlaintext(t *testing.T) {
 			"type": "offer", "swap_id": "0123456789ab",
 			"blake_amount": "10", "btc_sats": int64(25000),
 			"secret_hash": strings.Repeat("33", 32),
-		}, BuildOptions{Mode: ModeNIP44})
+		}, BuildOptions{
+			Expiration: 4000000000, Mode: ModeNIP44})
 
 	if err != nil {
 		t.Fatalf("the offer was refused: %v", err)
@@ -87,7 +88,8 @@ func TestSwapEncryptedCoordinationSettlementIsOpaque(t *testing.T) {
 	swapID := "0123456789ab"
 
 	built, err := BuildCoordinationEvent(bob, swapID, "accept", acceptMessage(swapID),
-		BuildOptions{Mode: ModeNIP44, PeerPubkey: alice.Public})
+		BuildOptions{
+			Expiration: 4000000000, Mode: ModeNIP44, PeerPubkey: alice.Public})
 
 	if err != nil {
 		t.Fatalf("the accept was refused: %v", err)
@@ -134,7 +136,8 @@ func TestSwapEncryptedCoordinationPlaintextPeerRefusesEncrypted(t *testing.T) {
 	swapID := "0123456789ab"
 
 	built, err := BuildCoordinationEvent(bob, swapID, "accept", acceptMessage(swapID),
-		BuildOptions{Mode: ModeNIP44, PeerPubkey: alice.Public})
+		BuildOptions{
+			Expiration: 4000000000, Mode: ModeNIP44, PeerPubkey: alice.Public})
 
 	if err != nil {
 		t.Fatal(err)
@@ -155,7 +158,8 @@ func TestSwapEncryptedCoordinationEncryptedPeerRefusesPlaintext(t *testing.T) {
 	swapID := "0123456789ab"
 
 	built, err := BuildCoordinationEvent(bob, swapID, "accept", acceptMessage(swapID),
-		BuildOptions{Mode: ModeOff})
+		BuildOptions{
+			Expiration: 4000000000, Mode: ModeOff})
 
 	if err != nil {
 		t.Fatal(err)
@@ -179,7 +183,8 @@ func TestSwapEncryptedCoordinationUntaggedPayloadIsRefused(t *testing.T) {
 	swapID := "0123456789ab"
 
 	built, err := BuildCoordinationEvent(bob, swapID, "accept", acceptMessage(swapID),
-		BuildOptions{Mode: ModeNIP44, PeerPubkey: alice.Public})
+		BuildOptions{
+			Expiration: 4000000000, Mode: ModeNIP44, PeerPubkey: alice.Public})
 
 	if err != nil {
 		t.Fatal(err)
@@ -210,7 +215,8 @@ func TestSwapEncryptedCoordinationPlaintextParsesWhenOff(t *testing.T) {
 	swapID := "0123456789ab"
 
 	built, err := BuildCoordinationEvent(bob, swapID, "accept", acceptMessage(swapID),
-		BuildOptions{Mode: ModeOff})
+		BuildOptions{
+			Expiration: 4000000000, Mode: ModeOff})
 
 	if err != nil {
 		t.Fatal(err)
@@ -247,7 +253,8 @@ func TestSwapEncryptedCoordinationBadModeIsRefused(t *testing.T) {
 	swapID := "0123456789ab"
 
 	built, err := BuildCoordinationEvent(bob, swapID, "accept", acceptMessage(swapID),
-		BuildOptions{Mode: ModeOff, CreatedAt: 1})
+		BuildOptions{
+			Expiration: 4000000000, Mode: ModeOff, CreatedAt: 1})
 
 	if err != nil {
 		t.Fatal(err)

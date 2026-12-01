@@ -103,14 +103,12 @@ func MatchesNaming(ctx context.Context, env *Env, limit int) ([]marketflow.Match
 	// the side that has work left.
 	report, err := env.Client.FetchReport(ctx,
 		nostr.Filter{
-			Kinds:  []int{1},
-			Topics: []string{marketflow.MatchTag},
-			PTags:  []string{me},
-			Limit:  limit,
+			Kinds: event.ReadingKinds(event.TypeMarketMatch),
+			PTags: []string{me},
+			Limit: limit,
 		},
 		nostr.Filter{
-			Kinds:   []int{1},
-			Topics:  []string{marketflow.MatchTag},
+			Kinds:   event.ReadingKinds(event.TypeMarketMatch),
 			Authors: []string{me},
 			Limit:   limit,
 		},
@@ -132,7 +130,8 @@ func MatchesNaming(ctx context.Context, env *Env, limit int) ([]marketflow.Match
 	missing := missingReferences(evidence)
 
 	if len(missing) > 0 {
-		dependencies, err := env.Client.FetchMany(ctx, nostr.Filter{Kinds: []int{1}, Ids: missing})
+		dependencies, err := env.Client.FetchMany(ctx,
+			nostr.Filter{Kinds: event.ReadKinds(), Ids: missing})
 
 		if err != nil {
 			return nil, err
@@ -182,7 +181,7 @@ func missingReferences(evidence []event.Event) []string {
 	var missing []string
 
 	for _, e := range evidence {
-		if !e.HasTag("t", marketflow.MatchTag) {
+		if !event.MessageKind(e, event.TypeMarketMatch) {
 			continue
 		}
 

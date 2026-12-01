@@ -193,6 +193,7 @@ func newReverseOfferFixture(t *testing.T) *reverseOfferFixture {
 	swapID := "aaaa00000001"
 
 	built, _, err := marketflow.BuildMatch(bob, marketflow.BuildMatchOptions{
+		Expiration:  4000000000,
 		Offer:       *listed,
 		OfferEvent:  offerEvent,
 		TakeEvent:   takeEvent,

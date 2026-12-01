@@ -127,7 +127,7 @@ func TestVerifyRefusals(t *testing.T) {
 			raw[63] ^= 1
 			e.Sig = hex.EncodeToString(raw)
 		}, "signature verification failed"},
-		{"wrong kind", func(e *Event) { e.Kind = 4 }, "kind is not 1"},
+		{"wrong kind", func(e *Event) { e.Kind = 4 }, "not a coordination kind"},
 		{"short signature", func(e *Event) { e.Sig = "abcd" }, "malformed"},
 	}
 
@@ -213,10 +213,12 @@ func TestTags(t *testing.T) {
 		t.Fatal("wrong topic matched")
 	}
 
-	// Coordination tags have a fixed shape.
+	// Coordination tags have a fixed shape: the addressable slot, the type a reader
+	// needs before it can decrypt, and nothing else. The pre-v2 topic tag is gone.
 	tags := CoordinationTags("abcdef123456", "offer")
 
-	if len(tags) != 3 || tags[0][1] != TopicSwap || tags[1][1] != "abcdef123456" || tags[2][1] != "offer" {
+	if len(tags) != 2 || tags[0][0] != TagSwapID || tags[0][1] != "abcdef123456" ||
+		tags[1][0] != TagType || tags[1][1] != "offer" {
 		t.Fatalf("coordination tags = %v", tags)
 	}
 

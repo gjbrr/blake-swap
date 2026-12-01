@@ -157,7 +157,8 @@ func TestPlaintextRoundTrip(t *testing.T) {
 	swapID := "aaaa00000001"
 
 	built, err := BuildCoordinationEvent(alice, swapID, "offer", message(swapID, "offer"), BuildOptions{
-		Mode: ModeOff, CreatedAt: 1_700_000_000,
+		Expiration: 4000000000,
+		Mode:       ModeOff, CreatedAt: 1_700_000_000,
 	})
 
 	if err != nil {
@@ -196,7 +197,8 @@ func TestEncryptingRequiresAPeer(t *testing.T) {
 	alice, _ := identities(t)
 
 	_, err := BuildCoordinationEvent(alice, "aaaa00000001", "accept", message("aaaa00000001", "accept"), BuildOptions{
-		Mode: ModeNIP44,
+		Expiration: 4000000000,
+		Mode:       ModeNIP44,
 	})
 
 	if err == nil || !strings.Contains(err.Error(), "encrypt to") {
@@ -210,6 +212,7 @@ func TestEncryptedRoundTrip(t *testing.T) {
 	swapID := "aaaa00000001"
 
 	built, err := BuildCoordinationEvent(alice, swapID, "accept", message(swapID, "accept"), BuildOptions{
+		Expiration: 4000000000,
 		Mode:       ModeNIP44,
 		PeerPubkey: bob.Public,
 		CreatedAt:  1_700_000_000,
@@ -256,6 +259,7 @@ func TestDecodeRefusesEncryptedWithoutTheMode(t *testing.T) {
 	swapID := "aaaa00000001"
 
 	built, err := BuildCoordinationEvent(alice, swapID, "accept", message(swapID, "accept"), BuildOptions{
+		Expiration: 4000000000,
 		Mode:       ModeNIP44,
 		PeerPubkey: bob.Public,
 		CreatedAt:  1_700_000_000,
@@ -332,7 +336,8 @@ func TestDecodeRefusesAPlaintextDowngrade(t *testing.T) {
 	swapID := "aaaa00000001"
 
 	built, err := BuildCoordinationEvent(alice, swapID, "accept", message(swapID, "accept"), BuildOptions{
-		Mode: ModeOff, CreatedAt: 1_700_000_000,
+		Expiration: 4000000000,
+		Mode:       ModeOff, CreatedAt: 1_700_000_000,
 	})
 
 	if err != nil {
@@ -352,7 +357,8 @@ func TestPublishReportsEveryRelay(t *testing.T) {
 	swapID := "aaaa00000001"
 
 	built, err := BuildCoordinationEvent(alice, swapID, "offer", message(swapID, "offer"), BuildOptions{
-		Mode: ModeOff, CreatedAt: time.Now().Unix(),
+		Expiration: 4000000000,
+		Mode:       ModeOff, CreatedAt: time.Now().Unix(),
 	})
 
 	if err != nil {
@@ -394,7 +400,8 @@ func TestPublishCachesEvenWhenNoRelayAccepts(t *testing.T) {
 	swapID := "aaaa00000001"
 
 	built, err := BuildCoordinationEvent(alice, swapID, "offer", message(swapID, "offer"), BuildOptions{
-		Mode: ModeOff, CreatedAt: time.Now().Unix(),
+		Expiration: 4000000000,
+		Mode:       ModeOff, CreatedAt: time.Now().Unix(),
 	})
 
 	if err != nil {
@@ -424,7 +431,8 @@ func TestAuthIsNotAcceptance(t *testing.T) {
 	swapID := "aaaa00000001"
 
 	built, err := BuildCoordinationEvent(alice, swapID, "offer", message(swapID, "offer"), BuildOptions{
-		Mode: ModeOff, CreatedAt: time.Now().Unix(),
+		Expiration: 4000000000,
+		Mode:       ModeOff, CreatedAt: time.Now().Unix(),
 	})
 
 	if err != nil {
@@ -454,7 +462,8 @@ func TestFetchMergesVerifiesAndSorts(t *testing.T) {
 	swapID := "aaaa00000001"
 
 	older, err := BuildCoordinationEvent(alice, swapID, "offer", message(swapID, "offer"), BuildOptions{
-		Mode: ModeOff, CreatedAt: 1_700_000_000,
+		Expiration: 4000000000,
+		Mode:       ModeOff, CreatedAt: 1_700_000_000,
 	})
 
 	if err != nil {
@@ -462,7 +471,8 @@ func TestFetchMergesVerifiesAndSorts(t *testing.T) {
 	}
 
 	newer, err := BuildCoordinationEvent(alice, swapID, "offer", message(swapID, "offer"), BuildOptions{
-		Mode: ModeOff, CreatedAt: 1_700_000_100,
+		Expiration: 4000000000,
+		Mode:       ModeOff, CreatedAt: 1_700_000_100,
 	})
 
 	if err != nil {
@@ -605,7 +615,8 @@ func TestOversizedEventIsRefused(t *testing.T) {
 	}
 
 	if _, err := BuildCoordinationEvent(alice, "aaaa00000001", "offer", huge, BuildOptions{
-		Mode: ModeOff, CreatedAt: 1_700_000_000,
+		Expiration: 4000000000,
+		Mode:       ModeOff, CreatedAt: 1_700_000_000,
 	}); err == nil {
 		t.Fatal("an oversized event was built")
 	}

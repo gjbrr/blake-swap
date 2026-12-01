@@ -74,6 +74,7 @@ func TestMarketStateTieBreakIsDeterministic(t *testing.T) {
 	}
 
 	match, _, err := BuildMatch(maker(t), BuildMatchOptions{
+		Expiration:  4000000000,
 		Offer:       f.offer,
 		OfferEvent:  f.offerEvent,
 		TakeEvent:   f.takeEvent,

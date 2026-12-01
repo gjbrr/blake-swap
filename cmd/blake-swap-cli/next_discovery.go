@@ -598,10 +598,9 @@ func nextTakesFor(
 	ctx context.Context, client *nostr.Client, offer *marketflow.Entry, now time.Time,
 ) []marketflow.TakeEntry {
 	report, err := client.FetchReport(ctx, nostr.Filter{
-		Kinds:  []int{1},
-		Topics: []string{marketflow.TakeTag},
-		ETags:  []string{offer.EventID()},
-		Limit:  200,
+		Kinds: event.ReadingKinds(event.TypeMarketTake),
+		ETags: []string{offer.EventID()},
+		Limit: 200,
 	})
 
 	if err != nil {
@@ -633,7 +632,8 @@ func nextFetchEvent(ctx context.Context, client *nostr.Client, id string) (*even
 		}
 	}
 
-	report, err := client.FetchReport(ctx, nostr.Filter{Kinds: []int{1}, Ids: []string{id}})
+	report, err := client.FetchReport(ctx,
+		nostr.Filter{Kinds: event.ReadKinds(), Ids: []string{id}})
 
 	if err != nil {
 		return nil, false

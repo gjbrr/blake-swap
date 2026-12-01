@@ -333,12 +333,21 @@ func (d *coordDomain) send(ctx context.Context, request proto.Request, kind stri
 		return failed(request.Command, err)
 	}
 
+	publishedAt := d.now().Unix()
+
+	expiration, err := record.MessageExpiry(kind, publishedAt)
+
+	if err != nil {
+		return failed(request.Command, err)
+	}
+
 	location, err := transport.Send(ctx, record.SwapID, kind, body, coord.SendOptions{
 		LocalRole:    role,
 		ExpectedRole: required,
 		PeerPubkey:   peer,
 		Mode:         mode,
-		CreatedAt:    d.now().Unix(),
+		CreatedAt:    publishedAt,
+		Expiration:   expiration,
 	})
 
 	if err != nil {
@@ -482,7 +491,7 @@ func (d *coordDomain) refuseForeign(
 	}
 
 	events, err := client.Fetch(ctx, nostr.Filter{
-		Kinds: []int{event.KindTextNote},
+		Kinds: event.ReadingKinds(kind),
 		DTags: []string{record.SwapID},
 		Limit: 20,
 	})

@@ -127,7 +127,7 @@ func runTakeMarketOffer(ctx context.Context, engine *swap.Engine, args []string)
 	}
 
 	if prior := priorTake(events, key.PublicKey(), offerID); prior != nil {
-		return reuseTake(ctx, client, offerID, prior)
+		return reuseTake(ctx, client, key, offerID, prior)
 	}
 
 	built, _, err := marketflow.BuildTake(key, marketflow.BuildTakeOptions{
@@ -139,7 +139,7 @@ func runTakeMarketOffer(ctx context.Context, engine *swap.Engine, args []string)
 		return err
 	}
 
-	published, err := client.Publish(ctx, built)
+	published, err := client.PublishPair(ctx, built, key)
 
 	if err != nil {
 		return err
@@ -165,10 +165,12 @@ func runTakeMarketOffer(ctx context.Context, engine *swap.Engine, args []string)
 //
 // The alternative — signing a second take — would be two statements of intent for one
 // offer from one taker, and a maker receiving both has no way to know which is real.
-func reuseTake(ctx context.Context, client *nostr.Client, offerID string, prior *event.Event) error {
+func reuseTake(
+	ctx context.Context, client *nostr.Client, key *nostr.Key, offerID string, prior *event.Event,
+) error {
 	fmt.Print(renderAlreadyTaken(offerID, prior.ID, prior.Pubkey))
 
-	if _, err := client.Publish(ctx, *prior); err != nil {
+	if _, err := client.PublishPair(ctx, *prior, key); err != nil {
 		fmt.Print(renderPublishUnconfirmed(err))
 
 		return nil

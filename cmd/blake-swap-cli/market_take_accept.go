@@ -241,10 +241,9 @@ func readTakeSet(
 	}
 
 	takeReport, err := client.FetchReport(ctx, nostr.Filter{
-		Kinds:  []int{1},
-		Topics: []string{marketflow.TakeTag},
-		ETags:  []string{offerID},
-		Limit:  limit,
+		Kinds: event.ReadingKinds(event.TypeMarketTake),
+		ETags: []string{offerID},
+		Limit: limit,
 	})
 
 	if err != nil {

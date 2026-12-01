@@ -277,9 +277,11 @@ func (d *marketDomain) publish(ctx context.Context, request proto.Request) proto
 		return failed(request.Command, err)
 	}
 
-	if _, err := client.Publish(ctx, built); err != nil {
+	if _, err := client.PublishPair(ctx, built, key); err != nil {
 		return failed(request.Command, err)
 	}
+
+	dealID, _ := built.TagValue("d")
 
 	action := view.Action(request.Command, "", "publish-market-offer")
 	action.Message = built.ID
@@ -289,6 +291,7 @@ func (d *marketDomain) publish(ctx context.Context, request proto.Request) proto
 		{Label: "BLAKE", Value: offer.BlakeAmount.Format()},
 		{Label: "BTC sats", Value: strconv.FormatInt(offer.BTCSats, 10)},
 		{Label: "expires", Value: strconv.FormatInt(offer.ExpiresAt, 10)},
+		{Label: "deal id", Value: dealID},
 	}
 
 	// The text is the CLI's shape, which the terminal and the worker's own tests read; the
@@ -297,6 +300,7 @@ func (d *marketDomain) publish(ctx context.Context, request proto.Request) proto
 		Command: request.Command,
 		OK:      true,
 		Text: "MARKET OFFER PUBLISHED\noffer id: " + built.ID +
+			"\ndeal id:  " + dealID +
 			"\nmaker:    " + key.Public +
 			"\ndirection: " + string(offer.Direction),
 	}, action)
@@ -365,7 +369,7 @@ func (d *marketDomain) take(ctx context.Context, request proto.Request) proto.Re
 		return failed(request.Command, err)
 	}
 
-	if _, err := client.Publish(ctx, built); err != nil {
+	if _, err := client.PublishPair(ctx, built, key); err != nil {
 		return failed(request.Command, err)
 	}
 
@@ -1118,13 +1122,23 @@ func (d *marketDomain) cancel(ctx context.Context, request proto.Request) proto.
 		}
 	}
 
-	built, _, err := marketflow.BuildCancel(key, marketflow.BuildCancelOptions{OfferID: offerID})
+	listed, err := marketflow.ParseOffer(*offer, d.now())
 
 	if err != nil {
 		return failed(request.Command, err)
 	}
 
-	report, err := client.Publish(ctx, built)
+	built, _, err := marketflow.BuildCancel(key, marketflow.BuildCancelOptions{
+		OfferID:   offerID,
+		DealID:    listed.DealID,
+		ExpiresAt: listed.ExpiresAt,
+	})
+
+	if err != nil {
+		return failed(request.Command, err)
+	}
+
+	report, err := client.PublishPair(ctx, built, key)
 
 	if err != nil {
 		return failed(request.Command, err)

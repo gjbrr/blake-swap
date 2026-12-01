@@ -262,8 +262,13 @@ func TestBookIgnoresEvidenceAboutNothing(t *testing.T) {
 func TestMarketFiltersSizesEvidenceGenerously(t *testing.T) {
 	small := MarketFilters(5)
 
-	if len(small) != 3 {
-		t.Fatalf("filters = %d, want 3", len(small))
+	//
+	// Six filters: three addressable kinds and, while the migration's dual read is
+	// on, the three pre-v2 topics as well. The addressable reads come first so that a
+	// relay which honours a limit sees the current shape before the legacy one.
+	//
+	if len(small) != 6 {
+		t.Fatalf("filters = %d, want 6", len(small))
 	}
 
 	if small[0].Limit != 5 {
@@ -274,10 +279,16 @@ func TestMarketFiltersSizesEvidenceGenerously(t *testing.T) {
 		t.Fatalf("evidence limits = %d, %d, want 100", small[1].Limit, small[2].Limit)
 	}
 
-	if small[0].Topics[0] != MarketTag ||
-		small[1].Topics[0] != CancelTag ||
-		small[2].Topics[0] != MatchTag {
-		t.Fatalf("topics = %v %v %v", small[0].Topics, small[1].Topics, small[2].Topics)
+	if small[0].Kinds[0] != int(event.KindMarketOffer) ||
+		small[1].Kinds[0] != int(event.KindMarketCancel) ||
+		small[2].Kinds[0] != int(event.KindMarketMatch) {
+		t.Fatalf("kinds = %v %v %v", small[0].Kinds, small[1].Kinds, small[2].Kinds)
+	}
+
+	if small[3].Topics[0] != MarketTag ||
+		small[4].Topics[0] != CancelTag ||
+		small[5].Topics[0] != MatchTag {
+		t.Fatalf("topics = %v %v %v", small[3].Topics, small[4].Topics, small[5].Topics)
 	}
 
 	large := MarketFilters(100)
@@ -439,6 +450,7 @@ func TestMatchesForResolvesBothReferencedEvents(t *testing.T) {
 	// A second, later match, so the newest-first order is a property the test checks
 	// rather than one it happens to agree with.
 	later, _, err := BuildMatch(maker(t), BuildMatchOptions{
+		Expiration:  4000000000,
 		Offer:       f.offer,
 		OfferEvent:  f.offerEvent,
 		TakeEvent:   f.takeEvent,

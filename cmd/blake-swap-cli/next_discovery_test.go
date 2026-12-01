@@ -471,9 +471,13 @@ func TestNextTakesTheOnlyOpenOffer(t *testing.T) {
 	added := []event.Event{}
 
 	for _, stored := range rig.stub.Events() {
-		if !before[stored.ID] {
-			added = append(added, stored)
+		// The migration publishes the kind-1 twin beside the addressable take; the
+		// take is the addressable event.
+		if before[stored.ID] || stored.Kind == event.KindTextNote {
+			continue
 		}
+
+		added = append(added, stored)
 	}
 
 	if len(added) != 1 {
@@ -482,7 +486,7 @@ func TestNextTakesTheOnlyOpenOffer(t *testing.T) {
 
 	take := added[0]
 
-	if !take.HasTag("t", marketflow.TakeTag) {
+	if !event.MessageKind(take, event.TypeMarketTake) {
 		t.Fatalf("the published event is not a market take: %v", take.Tags)
 	}
 
@@ -502,7 +506,7 @@ func TestNextTakesTheOnlyOpenOffer(t *testing.T) {
 	// of what an operator sees.
 	//
 	want := nextHeader(label) +
-		"Nostr market read: 1 unique event(s) from 1/1 relay(s)\n" +
+		"Nostr market read: 2 unique event(s) from 1/1 relay(s)\n" +
 		"Nostr event found on: " + rig.stub.URL + "\n" +
 		nextRelayReport(t, rig, rig.bob, take.ID) +
 		renderTaken(offerID, take.ID, rig.alice.key.PublicKey(), rig.bob.key.PublicKey(),
@@ -911,6 +915,7 @@ func TestNextReportsAnOldMatchAsHistorical(t *testing.T) {
 		SwapID:      swapID,
 		BlakeAmount: offer.BlakeAmount,
 		BTCSats:     offer.BTCSats,
+		Expiration:  listed.ExpiresAt,
 		CreatedAt:   now - 7000,
 	})
 

@@ -296,7 +296,7 @@ func (e *Env) writeDocument(ctx context.Context, name string, document map[strin
 // ago.
 func cacheMarketTakes(ctx context.Context, client *nostr.Client, events []event.Event) {
 	for _, candidate := range events {
-		if candidate.Kind != event.KindTextNote || !candidate.HasTag("t", marketflow.TakeTag) {
+		if !event.MessageKind(candidate, event.TypeMarketTake) {
 			continue
 		}
 
@@ -381,7 +381,8 @@ func cachedEvents(ctx context.Context, cache nostr.Cache) []event.Event {
 // has forgotten it: the event's signature is its own proof, so a cached copy is as good as a
 // fresh one, and the operator is told which of the two they got.
 func FetchEvent(ctx context.Context, env *Env, id string) (*event.Event, error) {
-	report, err := env.Client.FetchReport(ctx, nostr.Filter{Kinds: []int{1}, Ids: []string{id}})
+	report, err := env.Client.FetchReport(ctx,
+		nostr.Filter{Kinds: event.ReadKinds(), Ids: []string{id}})
 
 	if err == nil {
 		for index := range report.Events {
@@ -496,11 +497,15 @@ func ReadTakeSet(
 		return nil, fmt.Errorf("Unknown market offer state: %s", derived.State)
 	}
 
+	//
+	// One kind set and no topic: a v2 take carries the offer it answers in its `e`
+	// tag and does not carry the pre-v2 topic tag at all. The parser is what
+	// refuses an event that is not this offer's take.
+	//
 	takeReport, err := env.Client.FetchReport(ctx, nostr.Filter{
-		Kinds:  []int{1},
-		Topics: []string{marketflow.TakeTag},
-		ETags:  []string{offerID},
-		Limit:  limit,
+		Kinds: event.ReadingKinds(event.TypeMarketTake),
+		ETags: []string{offerID},
+		Limit: limit,
 	})
 
 	if err != nil {

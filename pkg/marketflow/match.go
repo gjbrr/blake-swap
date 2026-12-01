@@ -3,6 +3,7 @@ package marketflow
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/gjbrr/blake-swap/pkg/amount"
@@ -27,6 +28,10 @@ type BuildMatchOptions struct {
 	// BlakeAmount and BTCSats are the agreed terms.
 	BlakeAmount amount.Blake
 	BTCSats     int64
+	// Expiration is the deal's last timeout, from the swap record: the match
+	// describes a live deal and stops mattering when the deal does. Zero is
+	// refused.
+	Expiration int64
 	// CreatedAt pins the event time. Zero means now.
 	CreatedAt int64
 }
@@ -117,12 +122,18 @@ func BuildMatch(key *nostr.Key, opts BuildMatchOptions) (event.Event, market.Mat
 		"created_at":   createdAt,
 	}
 
+	if opts.Expiration <= 0 {
+		return event.Event{}, market.Match{}, fmt.Errorf(
+			"a market match needs the deal's expiration",
+		)
+	}
+
 	tags := [][]string{
-		{"t", MatchTag},
+		{"d", opts.SwapID},
 		{"e", opts.Offer.EventID},
 		{"e", opts.TakeEvent.ID},
 		{"p", opts.Taker.Taker},
-		{"d", opts.SwapID},
+		{"expiration", strconv.FormatInt(opts.Expiration, 10)},
 	}
 
 	if opts.Offer.Version == 2 {
@@ -148,7 +159,7 @@ func BuildMatch(key *nostr.Key, opts BuildMatchOptions) (event.Event, market.Mat
 		return event.Event{}, market.Match{}, err
 	}
 
-	built, err := signEvent(key, canonical, tags, createdAt)
+	built, err := signEvent(key, canonical, tags, createdAt, event.KindMarketMatch)
 
 	if err != nil {
 		return event.Event{}, market.Match{}, err
@@ -179,12 +190,8 @@ func ParseMatch(
 		return nil, err
 	}
 
-	if e.Kind != event.KindTextNote {
-		return nil, fmt.Errorf("market match Nostr kind is not 1")
-	}
-
-	if !e.HasTag("t", MatchTag) {
-		return nil, fmt.Errorf("market match is missing expected Nostr market-match tag")
+	if _, err := marketEventSlot(e, event.KindMarketMatch, MatchTag); err != nil {
+		return nil, fmt.Errorf("market match: %w", err)
 	}
 
 	var message map[string]any

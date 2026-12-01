@@ -92,12 +92,7 @@ func TestOfferTagsMatchContent(t *testing.T) {
 	built, _ := buildTestOffer(t)
 
 	mangled := built
-	mangled.Tags = [][]string{
-		{"t", MarketTag},
-		{"base", "BLAKE"},
-		{"quote", "BTC"},
-		{"direction", string(market.BTCForBlake)},
-	}
+	mangled.Tags = replaceTag(mangled.Tags, "direction", string(market.BTCForBlake))
 
 	// Re-sign, so the only thing wrong is the disagreement.
 	resign(t, &mangled)
@@ -160,12 +155,25 @@ func TestOfferRefusesSettlementData(t *testing.T) {
 func TestOfferRefusesAnotherProtocolsEvent(t *testing.T) {
 	built, _ := buildTestOffer(t)
 
-	mangled := built
-	mangled.Tags = [][]string{{"t", "something-else"}}
-	resign(t, &mangled)
+	// A v2 event with no addressable slot is not this protocol's offer: the slot is
+	// what a reader addresses it by.
+	slotless := built
+	slotless.Tags = dropTag(slotless.Tags, "d")
+	resign(t, &slotless)
 
-	if _, err := ParseOffer(mangled, time.Unix(1_700_000_100, 0)); err == nil ||
-		!strings.Contains(err.Error(), "market tag") {
+	if _, err := ParseOffer(slotless, time.Unix(1_700_000_100, 0)); err == nil ||
+		!strings.Contains(err.Error(), "deal id") {
+		t.Fatalf("err = %v", err)
+	}
+
+	// A pre-v2 event carrying another protocol's topic is not an offer either.
+	foreign := built
+	foreign.Kind = event.KindTextNote
+	foreign.Tags = [][]string{{"t", "something-else"}}
+	resign(t, &foreign)
+
+	if _, err := ParseOffer(foreign, time.Unix(1_700_000_100, 0)); err == nil ||
+		!strings.Contains(err.Error(), "not this message type") {
 		t.Fatalf("err = %v", err)
 	}
 
@@ -389,4 +397,40 @@ func TestOfferCarriesAnExpirationTag(t *testing.T) {
 	if _, err := ParseOffer(forged, time.Unix(1_700_000_100, 0)); err == nil {
 		t.Fatal("an offer whose expiration tag disagrees with its content was accepted")
 	}
+}
+
+// replaceTag replaces the value of the first tag with the given name, keeping the
+// order and everything else, so a test can introduce one defect and nothing more.
+func replaceTag(tags [][]string, name, value string) [][]string {
+	out := make([][]string, 0, len(tags))
+
+	replaced := false
+
+	for _, tag := range tags {
+		if !replaced && len(tag) >= 2 && tag[0] == name {
+			out = append(out, []string{name, value})
+			replaced = true
+
+			continue
+		}
+
+		out = append(out, tag)
+	}
+
+	return out
+}
+
+// dropTag removes every tag with the given name.
+func dropTag(tags [][]string, name string) [][]string {
+	out := make([][]string, 0, len(tags))
+
+	for _, tag := range tags {
+		if len(tag) >= 1 && tag[0] == name {
+			continue
+		}
+
+		out = append(out, tag)
+	}
+
+	return out
 }

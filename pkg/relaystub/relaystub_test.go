@@ -87,7 +87,7 @@ func TestRelayStubRoundTripsAPublishedEvent(t *testing.T) {
 	}
 
 	fetched, err := client.Fetch(context.Background(), nostr.Filter{
-		Kinds: []int{event.KindTextNote}, Ids: []string{published.ID},
+		Kinds: []int{int(event.KindTextNote)}, Ids: []string{published.ID},
 	})
 
 	if err != nil {
@@ -127,7 +127,7 @@ func TestRelayStubAppliesTopicFilters(t *testing.T) {
 	}
 
 	offers, err := client.Fetch(context.Background(), nostr.Filter{
-		Kinds: []int{event.KindTextNote}, Topics: []string{"blake-swap-market"},
+		Kinds: []int{int(event.KindTextNote)}, Topics: []string{"blake-swap-market"},
 	})
 
 	if err != nil {

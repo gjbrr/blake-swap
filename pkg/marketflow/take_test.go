@@ -116,12 +116,7 @@ func TestTakeRefusesAnotherOffer(t *testing.T) {
 	}
 
 	mangled := built
-	mangled.Tags = [][]string{
-		{"t", TakeTag},
-		{"e", strings.Repeat("aa", 32)},
-		{"p", offer.Maker},
-		{"direction", string(offer.Direction)},
-	}
+	mangled.Tags = replaceTag(mangled.Tags, "e", strings.Repeat("aa", 32))
 
 	resignEvent(t, &mangled, taker(t))
 
@@ -142,12 +137,7 @@ func TestTakeRefusesAnotherMaker(t *testing.T) {
 	}
 
 	mangled := built
-	mangled.Tags = [][]string{
-		{"t", TakeTag},
-		{"e", offer.EventID},
-		{"p", strings.Repeat("bb", 32)},
-		{"direction", string(offer.Direction)},
-	}
+	mangled.Tags = replaceTag(mangled.Tags, "p", strings.Repeat("bb", 32))
 
 	resignEvent(t, &mangled, taker(t))
 
@@ -212,10 +202,7 @@ func TestCancelRefusesAMismatchedReference(t *testing.T) {
 	}
 
 	mangled := built
-	mangled.Tags = [][]string{
-		{"t", CancelTag},
-		{"e", strings.Repeat("ee", 32)},
-	}
+	mangled.Tags = replaceTag(mangled.Tags, "e", strings.Repeat("ee", 32))
 
 	resignEvent(t, &mangled, maker(t))
 

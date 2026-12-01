@@ -222,7 +222,7 @@ func readMarket(ctx context.Context, limit int) (marketRead, error) {
 // dropped.
 func cacheMarketTakes(ctx context.Context, client *nostr.Client, events []event.Event) {
 	for _, candidate := range events {
-		if candidate.Kind != event.KindTextNote || !candidate.HasTag("t", marketflow.TakeTag) {
+		if !event.MessageKind(candidate, event.TypeMarketTake) {
 			continue
 		}
 

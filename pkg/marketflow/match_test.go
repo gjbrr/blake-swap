@@ -63,6 +63,7 @@ func buildMatch(t *testing.T, f matchFixture) event.Event {
 	t.Helper()
 
 	built, _, err := BuildMatch(maker(t), BuildMatchOptions{
+		Expiration:  4000000000,
 		Offer:       f.offer,
 		OfferEvent:  f.offerEvent,
 		TakeEvent:   f.takeEvent,
@@ -117,6 +118,7 @@ func TestMatchMustBeSignedByTheMaker(t *testing.T) {
 	f := buildMatchFixture(t)
 
 	_, _, err := BuildMatch(taker(t), BuildMatchOptions{
+		Expiration:  4000000000,
 		Offer:       f.offer,
 		OfferEvent:  f.offerEvent,
 		TakeEvent:   f.takeEvent,
@@ -170,6 +172,7 @@ func TestMatchRefusesAnExpiredOffer(t *testing.T) {
 	f := buildMatchFixture(t)
 
 	_, _, err := BuildMatch(maker(t), BuildMatchOptions{
+		Expiration:  4000000000,
 		Offer:       f.offer,
 		OfferEvent:  f.offerEvent,
 		TakeEvent:   f.takeEvent,
@@ -190,6 +193,7 @@ func TestMatchRefusesToPredateTheTake(t *testing.T) {
 	f := buildMatchFixture(t)
 
 	_, _, err := BuildMatch(maker(t), BuildMatchOptions{
+		Expiration:  4000000000,
 		Offer:       f.offer,
 		OfferEvent:  f.offerEvent,
 		TakeEvent:   f.takeEvent,
@@ -214,6 +218,7 @@ func TestMatchRefusesATakeFromAnotherOffer(t *testing.T) {
 	take.OfferID = strings.Repeat("cd", 32)
 
 	_, _, err := BuildMatch(maker(t), BuildMatchOptions{
+		Expiration:  4000000000,
 		Offer:       f.offer,
 		OfferEvent:  f.offerEvent,
 		TakeEvent:   f.takeEvent,

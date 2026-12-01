@@ -275,6 +275,14 @@ func resumeReverseHandshake(
 		)
 	}
 
+	publishedAt := env.now().Unix()
+
+	expiration, err := record.MessageExpiry("accept", publishedAt)
+
+	if err != nil {
+		return nil, err
+	}
+
 	location, err := transport.Send(ctx, record.SwapID, "accept", map[string]any{
 		"type":          "accept",
 		"swap_id":       record.SwapID,
@@ -286,6 +294,8 @@ func resumeReverseHandshake(
 		ExpectedRole: store.Bob,
 		PeerPubkey:   imported.Alice,
 		Mode:         mode,
+		CreatedAt:    publishedAt,
+		Expiration:   expiration,
 	})
 
 	if err != nil {

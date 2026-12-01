@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/gjbrr/blake-swap/pkg/coord"
 	"github.com/gjbrr/blake-swap/pkg/event"
@@ -244,6 +245,14 @@ func runCoordReply(ctx context.Context, args []string) error {
 		return fmt.Errorf("the offer is for another swap")
 	}
 
+	publishedAt := time.Now().Unix()
+
+	expiration, err := coord.OfferExpiry(offer.Body, publishedAt)
+
+	if err != nil {
+		return err
+	}
+
 	location, err := transport.Send(ctx, swapID, "accept", map[string]any{
 		"type":          "accept",
 		"swap_id":       swapID,
@@ -255,6 +264,8 @@ func runCoordReply(ctx context.Context, args []string) error {
 		ExpectedRole: "bob",
 		PeerPubkey:   offer.Sender,
 		Mode:         mode,
+		CreatedAt:    publishedAt,
+		Expiration:   expiration,
 	})
 
 	if err != nil {

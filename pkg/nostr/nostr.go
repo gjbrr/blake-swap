@@ -135,6 +135,10 @@ type BuildOptions struct {
 	PeerPubkey string
 	// CreatedAt is the event time. Zero means now.
 	CreatedAt int64
+	// Expiration is the unix second after which the message cannot matter. A
+	// settlement message published without one is refused: the relay would keep
+	// it for ever, which is the behaviour docs/PROTOCOL_V2.md removes.
+	Expiration int64
 }
 
 // BuildCoordinationEvent builds and signs one coordination event.
@@ -158,13 +162,26 @@ func BuildCoordinationEvent(
 		return event.Event{}, fmt.Errorf("a coordination event needs a swap id and a type")
 	}
 
+	kind, ok := event.KindFor(messageType)
+
+	if !ok {
+		return event.Event{}, fmt.Errorf("no coordination kind for message type %q", messageType)
+	}
+
+	if opts.Expiration <= 0 {
+		return event.Event{}, fmt.Errorf(
+			"a %s message needs an expiration: a coordination event that never "+
+				"stops mattering is the behaviour this protocol removes", messageType,
+		)
+	}
+
 	canonical, err := event.CanonicalJSON(message)
 
 	if err != nil {
 		return event.Event{}, err
 	}
 
-	tags := event.CoordinationTags(swapID, messageType)
+	tags := append(event.CoordinationTags(swapID, messageType), event.ExpirationTag(opts.Expiration))
 	content := canonical
 
 	if RequiresEncryption(opts.Mode, messageType) {
@@ -204,7 +221,8 @@ func BuildCoordinationEvent(
 		tags = append(tags, []string{"encryption", EncryptionTag})
 	}
 
-	built, err := event.Build(key.Public, event.WithContent(content), event.WithTags(tags))
+	built, err := event.Build(key.Public,
+		event.WithContent(content), event.WithTags(tags), event.WithKind(kind))
 
 	if err != nil {
 		return event.Event{}, err
@@ -653,6 +671,46 @@ func (c *Client) Publish(ctx context.Context, e event.Event) (Report, error) {
 		// socket, and the first of those is the one an operator can act on.
 		//
 		return report, fmt.Errorf("no configured relay accepted the event: %s", report.Refusals())
+	}
+
+	return report, nil
+}
+
+// PublishPair publishes an event and, while the migration's dual write is on, the
+// kind-1 twin a pre-v2 participant can read.
+//
+// The returned report is the addressable event's: the twin is the same message in
+// the old envelope, so a relay rejecting one and accepting the other is not a
+// partial publish. A kind-1 event needs no twin.
+func (c *Client) PublishPair(ctx context.Context, e event.Event, key *Key) (Report, error) {
+	report, err := c.Publish(ctx, e)
+
+	if err != nil {
+		return report, err
+	}
+
+	if !event.DualWrite || e.Kind == event.KindTextNote {
+		return report, nil
+	}
+
+	if key == nil {
+		return report, fmt.Errorf("a legacy twin needs the signing identity")
+	}
+
+	signer, err := keys.FromSecretHex(key.Secret)
+
+	if err != nil {
+		return report, err
+	}
+
+	twin, err := event.LegacyTwin(e, signer)
+
+	if err != nil {
+		return report, err
+	}
+
+	if _, err := c.Publish(ctx, twin); err != nil {
+		return report, err
 	}
 
 	return report, nil

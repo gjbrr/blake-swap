@@ -14,6 +14,7 @@ package coord
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -62,6 +63,9 @@ type SendOptions struct {
 	Mode nostr.Mode
 	// CreatedAt pins the event time. Zero means the transport chooses.
 	CreatedAt int64
+	// Expiration is the unix second after which this message cannot matter. The
+	// relay route requires it; the spool route has no relay to forget anything.
+	Expiration int64
 }
 
 // ReceiveOptions is what the flow knows about the message being awaited.
@@ -174,6 +178,59 @@ func sorted(values []string) []string {
 	sort.Strings(ordered)
 
 	return ordered
+}
+
+// OfferExpiry is the expiry a reply to a settlement offer inherits.
+//
+// A participant answering an offer it received has no local swap record yet, so
+// the deadline has to come from the offer itself: the deal starts when the offer
+// was signed, and its last timeout is the BLAKE window the offer advertises. A
+// reply that would already have expired is refused for the same reason a local
+// message is: the relay would drop it at ingest.
+func OfferExpiry(offer map[string]any, publishedAt int64) (int64, error) {
+	createdAt, ok := integerValue(offer["created_at"])
+
+	if !ok {
+		return 0, fmt.Errorf("the offer has no created_at to derive an expiry from")
+	}
+
+	window, ok := integerValue(offer["blake_timeout_window_seconds"])
+
+	if !ok || window <= 0 {
+		return 0, fmt.Errorf(
+			"the offer has no BLAKE timeout window, so no reply expiry can be derived",
+		)
+	}
+
+	expiry := createdAt + window
+
+	if expiry <= publishedAt {
+		return 0, fmt.Errorf("the offer's last timeout has passed")
+	}
+
+	return expiry, nil
+}
+
+// integerValue reads a whole number from a decoded JSON message.
+func integerValue(value any) (int64, bool) {
+	switch typed := value.(type) {
+	case json.Number:
+		n, err := typed.Int64()
+
+		return n, err == nil
+	case float64:
+		if typed != float64(int64(typed)) {
+			return 0, false
+		}
+
+		return int64(typed), true
+	case int:
+		return int64(typed), true
+	case int64:
+		return typed, true
+	}
+
+	return 0, false
 }
 
 // checkRole enforces the local protocol role the message type requires.
@@ -306,17 +363,29 @@ func (n *NostrTransport) Send(
 		return "", fmt.Errorf("the nostr transport has no client or identity")
 	}
 
+	if opts.Expiration <= 0 {
+		return "", fmt.Errorf(
+			"SECURITY FAILURE: refusing to publish %s without an expiration", kind,
+		)
+	}
+
 	built, err := nostr.BuildCoordinationEvent(n.Identity, swapID, kind, body, nostr.BuildOptions{
 		Mode:       opts.Mode,
 		PeerPubkey: opts.PeerPubkey,
 		CreatedAt:  opts.CreatedAt,
+		Expiration: opts.Expiration,
 	})
 
 	if err != nil {
 		return "", err
 	}
 
-	report, err := n.Client.Publish(ctx, built)
+	//
+	// PublishPair also writes the kind-1 twin while the migration's dual write is
+	// on: a participant still on the pre-v2 build reads kind 1 selected by a topic
+	// and cannot see the addressable event at all.
+	//
+	report, err := n.Client.PublishPair(ctx, built, n.Identity)
 
 	if err != nil {
 		return "", err
@@ -338,7 +407,7 @@ func (n *NostrTransport) Receive(
 	}
 
 	filter := nostr.Filter{
-		Kinds: []int{event.KindTextNote},
+		Kinds: event.ReadingKinds(kind),
 		DTags: []string{swapID},
 		Limit: 20,
 	}
@@ -357,6 +426,14 @@ func (n *NostrTransport) Receive(
 
 	for i := range events {
 		candidate := events[i]
+
+		if !event.MessageKind(candidate, kind) {
+			continue
+		}
+
+		if err := event.RequireExpiration(candidate); err != nil {
+			continue
+		}
 
 		if opts.ExpectedPubkey != "" && candidate.Pubkey != opts.ExpectedPubkey {
 			continue

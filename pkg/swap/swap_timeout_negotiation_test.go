@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gjbrr/blake-swap/pkg/coord"
 	"github.com/gjbrr/blake-swap/pkg/nostr"
@@ -59,7 +60,7 @@ func offeredBody(t *testing.T) (map[string]any, timeout.Plan) {
 		"blake_amount":    "0.001",
 		"btc_sats":        int64(25000),
 		"secret_hash":     strings.Repeat("33", 32),
-		"created_at":      int64(1700000000),
+		"created_at":      time.Now().Unix(),
 		"blake_timeout":   plan.BlakeTimeoutHeight,
 		"btc_timeout":     plan.BTCTimeoutHeight,
 		"blake_alice_pub": "02" + strings.Repeat("44", 32),

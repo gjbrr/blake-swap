@@ -196,7 +196,23 @@ func AcceptTake(
 
 	// Fresh parameters under the same timeout policy normal swap construction uses: an
 	// accepted take is an ordinary swap that happens to have been negotiated in public.
+	//
+	// The listing names the deal, and the deal id is the swap id from here to the
+	// refund. It comes from a stranger's signed advertisement, so it is checked
+	// against local state first: an id that is already a live swap would otherwise
+	// overwrite that swap's record.
+	//
+	if set.Listed.DealID != "" {
+		if _, err := env.Records.Load(ctx, set.Listed.DealID); err == nil {
+			return nil, fmt.Errorf(
+				"SECURITY FAILURE: the listing's deal id %s is already a local swap",
+				set.Listed.DealID,
+			)
+		}
+	}
+
 	created, err := env.Engine.New(ctx, swap.NewRequest{
+		SwapID:      set.Listed.DealID,
 		BlakeAmount: set.Listed.BlakeAmount,
 		BTCSats:     set.Listed.BTCSats,
 		NostrBobPub: bob,
@@ -501,6 +517,14 @@ func PublishMatch(ctx context.Context, env *Env, takeID string) (MatchPublicatio
 
 	key := env.Identity
 
+	publishedAt := env.now().Unix()
+
+	expiration, err := record.MessageExpiry("market-match", publishedAt)
+
+	if err != nil {
+		return MatchPublication{}, err
+	}
+
 	built, _, err := marketflow.BuildMatch(key, marketflow.BuildMatchOptions{
 		Offer:       *listed,
 		OfferEvent:  *offerEvent,
@@ -509,14 +533,15 @@ func PublishMatch(ctx context.Context, env *Env, takeID string) (MatchPublicatio
 		SwapID:      record.SwapID,
 		BlakeAmount: listed.BlakeAmount,
 		BTCSats:     listed.BTCSats,
-		CreatedAt:   env.now().Unix(),
+		Expiration:  expiration,
+		CreatedAt:   publishedAt,
 	})
 
 	if err != nil {
 		return MatchPublication{}, err
 	}
 
-	report, err := env.Client.Publish(ctx, built)
+	report, err := env.Client.PublishPair(ctx, built, env.Identity)
 
 	if err != nil {
 		return MatchPublication{}, err

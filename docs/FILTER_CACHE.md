@@ -291,6 +291,7 @@ to do once a range is backfilled.
 | event exceeds 128 KiB | `Encode` refuses before signing | the sidecar exits with the batch size that did not fit |
 | node is not the profile's chain | genesis mismatch at startup | refused before anything is published |
 | the node closes an idle RPC connection | `getblockcount: ... EOF` | retried up to three times; a read has no effect to repeat. Running the sidecar as a service is what found this: it exited every sixty seconds until the retry went in |
+| the relay's TLS handshake blackholes | no log line, no error, the process sits in a socket read | the dial is bounded at 30 s and one publish attempt at 90 s, so the attempt fails, is logged and is retried. Found the same way, by watching a service that had published 472 batches stop publishing with nothing in its log; a SIGQUIT stack showed it inside the handshake |
 
 ## 8. What this does not fix
 

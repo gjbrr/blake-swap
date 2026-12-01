@@ -1,0 +1,17 @@
+# The two regtest nodes are the host's own builds, bind mounted at run time: a
+# from-source build of the fork inside a container is a twenty minute image for a
+# binary that already exists, and the point of this harness is the protocol, not the
+# build.
+#
+# The base is Arch because that is what the binaries were linked against: they want
+# GLIBCXX_3.4.35, which is newer than Debian's libstdc++ carries, and a container that
+# cannot execute the node is not a test. What the image supplies is the libraries.
+FROM archlinux:latest
+
+RUN pacman -Sy --noconfirm --needed libevent sqlite ca-certificates \
+    && pacman -Scc --noconfirm
+
+RUN mkdir -p /data
+
+ENTRYPOINT []
+CMD ["/opt/bitcoind", "-version"]

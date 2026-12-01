@@ -1,0 +1,14 @@
+{
+  "name": "regtest",
+  "magic": "fabfb5da",
+  "genesis_header": "0100000000000000000000000000000000000000000000000000000000000000000000003ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4adae5494dffff7f2002000000",
+  "genesis_hash": "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206",
+  "p2p_port": "18444",
+  "bech32_hrp": "bcrt",
+  "coin_type": 1,
+  "pow_limit_bits": "207fffff",
+  "target_spacing": 600,
+  "target_timespan": 1209600,
+  "retarget_interval": 2016,
+  "no_retarget": true
+}

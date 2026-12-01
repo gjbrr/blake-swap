@@ -78,3 +78,7 @@ bin/
 /v2check
 /blake-swap-cli
 /blake-swap-relay
+
+# The e2e static directory is a build product.
+e2e/app/
+e2e/artifacts/

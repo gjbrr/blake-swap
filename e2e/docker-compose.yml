@@ -1,0 +1,187 @@
+name: blake-swap-e2e
+
+# A full stack for one test: two regtest nodes (the fork's and Bitcoin's), a relay that
+# carries both kinds of traffic, a gateway between the nodes and the relay, and a
+# browser that drives the app.
+#
+# Nothing is exposed to the host except the relay, and only because a person watching a
+# failed run wants to click through the market themselves. Everything the test needs is
+# reachable by service name on the compose network.
+#
+#   docker compose -f e2e/docker-compose.yml up -d --build xbt btc relay gateway
+#   docker compose -f e2e/docker-compose.yml run --rm playwright
+#   docker compose -f e2e/docker-compose.yml down -v
+
+services:
+  # The fork's regtest node. Its parameters are Bitcoin's regtest parameters: the fork
+  # changed the proof of work, not the test network, so one profile serves both chains
+  # and `chain.ByName("regtest")` resolves the same genesis on each side.
+  xbt:
+    build:
+      context: .
+      dockerfile: Dockerfile.node
+    container_name: blake-swap-e2e-xbt
+    ports:
+      # RPC on the host for the bootstrap: the harness mines and funds with the host's
+      # bitcoin-cli, and a chain with no blocks has no filters for the gateway to serve.
+      - "18843:18443"
+    command:
+      - /opt/bitcoind
+      - -regtest
+      - -datadir=/data
+      - -rpcuser=e2e
+      - -rpcpassword=e2e
+      - -rpcbind=0.0.0.0
+      - -rpcallowip=0.0.0.0/0
+      - -rpcport=18443
+      - -port=18444
+      - -listen=1
+      - -txindex=1
+      - -blockfilterindex=1
+      - -peerblockfilters=1
+      - -fallbackfee=0.0002
+      - -printtoconsole
+    volumes:
+      - ${FORK_BITCOIND:-/home/mleku/s/bitcoin-blake2b/bin/bitcoind}:/opt/bitcoind:ro
+      - xbt-data:/data
+    healthcheck:
+      # The RPC port opening is the signal: bitcoind has no "call myself" mode, and
+      # bitcoin-cli is not in this image because the test talks to the node through the
+      # gateway, not through RPC.
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/18443"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  # Bitcoin Core's regtest node.
+  btc:
+    build:
+      context: .
+      dockerfile: Dockerfile.node
+    container_name: blake-swap-e2e-btc
+    ports:
+      - "18844:18443"
+    command:
+      - /opt/bitcoind
+      - -regtest
+      - -datadir=/data
+      - -rpcuser=e2e
+      - -rpcpassword=e2e
+      - -rpcbind=0.0.0.0
+      - -rpcallowip=0.0.0.0/0
+      - -rpcport=18443
+      - -port=18444
+      - -listen=1
+      - -txindex=1
+      - -blockfilterindex=1
+      - -peerblockfilters=1
+      - -fallbackfee=0.0002
+      - -printtoconsole
+    volumes:
+      - ${CORE_BITCOIND:-/home/mleku/s/bitcoin-core/bin/bitcoind}:/opt/bitcoind:ro
+      - btc-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/18443"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  # The relay: deal events, filter batches, gateway rendezvous, and the app's files.
+  # The policy is default-allow because this relay is the test's, not the deployment's;
+  # the production policy is the one in docs/PROTOCOL_V2.md.
+  relay:
+    image: debian:bookworm-slim
+    container_name: blake-swap-e2e-relay
+    command: ["/opt/torly", "serve"]
+    environment:
+      TORLY_LISTEN: 0.0.0.0
+      TORLY_PORT: "3337"
+      # The URL the relay believes it is, which is also what a client's NIP-42 event
+      # must name. It is the service name because that is what everything dials.
+      TORLY_RELAY_URL: ws://relay:3337/
+      TORLY_DATA_DIR: /data
+      TORLY_POLICY_FILE: /etc/torly/policy.json
+      TORLY_STATIC_DIR: /app
+      TORLY_AUTH_REQUIRED: "false"
+      TORLY_BLOSSOM_ENABLED: "false"
+      TORLY_MAX_EVENT_BYTES: "131072"
+      TORLY_MAX_FILTERS: "8"
+      TORLY_MAX_LIMIT: "2000"
+      TORLY_QUERY_LIMIT: "2000"
+    volumes:
+      - ${TORLY_BINARY:-/home/mleku/.local/bin/torly}:/opt/torly:ro
+      - ./relay/policy.json:/etc/torly/policy.json:ro
+      - ${APP_DIR:-/home/mleku/s/gjbrr/blake-swap/web}:/app:ro
+      - relay-data:/data
+    ports:
+      - "13337:3337"
+    healthcheck:
+      test: ["CMD", "true"]
+      interval: 2s
+      timeout: 2s
+      retries: 2
+
+  # The gateway: one tunnel per chain, announced on the relay. It needs the nodes'
+  # peer-to-peer ports, not their RPC, because it is a P2P proxy.
+  gateway:
+    image: debian:bookworm-slim
+    container_name: blake-swap-e2e-gateway
+    command:
+      - /opt/nostrino-bridge
+      - -relay
+      - ws://relay:3337
+      - -node
+      - blake=xbt:18444
+      - -node
+      - btc=btc:18444
+      - -profile
+      - blake=/etc/nostrino/regtest.json
+      - -profile
+      - btc=/etc/nostrino/regtest.json
+      - -data
+      - /data
+      - -health-listen
+      - 0.0.0.0:3340
+      - -presence
+      - -v
+    volumes:
+      - ${NOSTRINO_BRIDGE:-/home/mleku/.local/bin/nostrino-gateway}:/opt/nostrino-bridge:ro
+      - ./regtest.json:/etc/nostrino/regtest.json:ro
+      - gateway-data:/data
+    depends_on:
+      xbt:
+        condition: service_healthy
+      btc:
+        condition: service_healthy
+      relay:
+        condition: service_started
+
+  # The browser. It is the only thing that talks to the app, and it talks to it over
+  # the compose network, so the app's own origin is http://relay:3337.
+  playwright:
+    image: mcr.microsoft.com/playwright:v1.49.1-jammy
+    container_name: blake-swap-e2e-browser
+    profiles: ["browser"]
+    working_dir: /tests
+    command: ["node", "/tests/flow.js"]
+    environment:
+      APP_URL: http://relay:3337/
+      RELAY_URL: ws://relay:3337
+      NETWORK: regtest
+      GATEWAY_DATA: /gateway
+      BLOCK_TIME: "1"
+    volumes:
+      - ./playwright:/tests:ro
+      - gateway-data:/gateway:ro
+      - ./artifacts:/artifacts
+    depends_on:
+      relay:
+        condition: service_started
+      gateway:
+        condition: service_started
+
+volumes:
+  xbt-data:
+  btc-data:
+  relay-data:
+  gateway-data:

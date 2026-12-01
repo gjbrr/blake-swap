@@ -64,16 +64,28 @@ Reached and verified in the run of 2026-12-01:
   take, which creates the swap and publishes the match;
 - the copy control reports `copied`.
 
-Not yet reached in a run: the taker's import of the match and everything after it. The run
-of 2026-12-01 was refused there with
+Also reached in the run of 2026-12-01 21:17: the taker imports the match and creates its
+side of the swap (state OFFERED), and the driver starts on both pages.
+
+Not yet reached: a funding, a claim, or a final state. Every run that got that far stopped
+on a websocket *open* that never completes inside a Chromium worker, and gives up when its
+ninety second dial budget expires:
 
 ```
-SECURITY FAILURE: Bitcoin timeout does not leave Bob's locally required BTC safety window
+nostr: publish dial ws://relay:3337 1m30.00140032s context deadline exceeded
 ```
 
-because the maker's head was one block behind the tip when it built the swap's absolute
-timeouts, and a peer nets those against its own height. The fix (sync the head before a swap
-is built) is in the tree and is not yet exercised end to end.
+The same socket opens in 2-5 ms from Node in the same container, DNS resolves in about a
+millisecond, the relay answers sixty consecutive opens with no slow one, and the worker is
+idle for the whole stall (no command, no chain pass, no mirror write in the log). So the
+wall is the browser's own websocket path, not the relay's answers and not the client's
+budget, and the next step is to count the worker's open sockets from the relay's side and
+test Chromium's per-renderer limit.
+
+Two failures found before that one were fixed: a maker whose head was one block behind the
+tip built a swap whose window a peer refused (`SECURITY FAILURE: Bitcoin timeout does not
+leave Bob's locally required BTC safety window`), and the Market screen never showed the
+takes on the operator's own offer.
 
 ## What the run taught about the client
 

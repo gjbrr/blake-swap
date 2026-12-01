@@ -766,6 +766,15 @@ func handleCommand(
 
 	println("worker: command " + request.Command)
 
+	//
+	// The head's background service shares this thread with every command, so it must not
+	// start a pass while one is running: the pass holds the command's relay reads past
+	// their budget, which is how a publish timed out against a relay that answers in
+	// milliseconds. Every command counts, not only the engine's.
+	//
+	engine.enterCommand()
+	defer engine.leaveCommand()
+
 	result := dispatchToDomain(ctx, vault, engine, market, settlement, request)
 
 	// The one place an activity entry is written: after the domain answered, before the

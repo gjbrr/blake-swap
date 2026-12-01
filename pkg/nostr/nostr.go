@@ -887,6 +887,9 @@ func (c *Client) publishToRelay(ctx context.Context, relay string, e event.Event
 				result.Accepted = accepted
 				result.Message = frame
 
+				println("nostr: publish", relay, "accepted", accepted, "in",
+					time.Since(started).String())
+
 				return result
 			}
 		case "NOTICE":
@@ -1017,6 +1020,14 @@ func (c *Client) FetchReport(ctx context.Context, filters ...Filter) (FetchRepor
 
 	for _, relay := range c.Relays {
 		events, err := c.fetchFromRelay(ctx, relay, filters...)
+
+		// One retry, for the same reason the head's sync has one: a relay under load can
+		// miss a single request's window and answer the next one, and a read is a question,
+		// so asking twice is safe. A relay that is down costs the budget twice, which is
+		// the price of not reporting a busy relay as an empty one.
+		if err != nil {
+			events, err = c.fetchFromRelay(ctx, relay, filters...)
+		}
 
 		if err != nil {
 			failures[relay] = err.Error()

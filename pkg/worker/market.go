@@ -757,6 +757,7 @@ func (d *marketDomain) acceptEnv(ctx context.Context) (*marketops.Env, *swap.Eng
 		Engine:   engine,
 		Random:   randomReader{},
 		Now:      d.now,
+		Print:    func(line string) { println("marketops: " + line) },
 	}, engine, nil
 }
 
@@ -885,7 +886,10 @@ func (d *marketDomain) acceptTake(ctx context.Context, request proto.Request) pr
 	// The swap this creates has absolute timeouts built from the chain heights, so the
 	// chains are brought to their tips first: a plan built from a stale tip is a plan the
 	// counterparty refuses.
+	started := time.Now()
 	d.catchUp(ctx)
+	println("market: catch-up " + time.Since(started).String())
+	defer func() { println("market: " + request.Command + " total " + time.Since(started).String()) }()
 
 	takeID := strings.ToLower(strings.TrimSpace(request.Args["take_id"]))
 
@@ -967,7 +971,10 @@ func (d *marketDomain) acceptMatch(ctx context.Context, request proto.Request) p
 	// The swap this creates has absolute timeouts built from the chain heights, so the
 	// chains are brought to their tips first: a plan built from a stale tip is a plan the
 	// counterparty refuses.
+	started := time.Now()
 	d.catchUp(ctx)
+	println("market: catch-up " + time.Since(started).String())
+	defer func() { println("market: " + request.Command + " total " + time.Since(started).String()) }()
 
 	matchID := strings.ToLower(strings.TrimSpace(request.Args["match_id"]))
 

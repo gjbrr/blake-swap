@@ -24,7 +24,7 @@ const PASSPHRASE = process.env.PASSPHRASE || 'correct horse battery staple e2e'
 const BLAKE_AMOUNT = process.env.BLAKE_AMOUNT || '0.1'
 const BTC_SATS = process.env.BTC_SATS || '25000'
 const FUND_AMOUNT = process.env.FUND_AMOUNT || '0.5'
-const SWAP_SECONDS = Number(process.env.SWAP_SECONDS || 900)
+const SWAP_SECONDS = Number(process.env.SWAP_SECONDS || 1800)
 
 function log(...parts) {
   console.log(new Date().toISOString(), ...parts)
@@ -87,15 +87,16 @@ async function probe(page) {
   }
 }
 
-async function main() {
-  // No sandbox because the container has no user namespace to sandbox in.
-  const browser = await chromium.launch({
+// launch starts one browser instance.
+//
+// Each participant gets its own, not a context in one browser. Two pages of the same origin
+// can share a renderer process, and a wasm worker is one thread: one participant's chain
+// pass then holds the other participant's relay reads past their budget. Two machines is
+// also what two participants are; a tab is not a peer.
+async function launch() {
+  return chromium.launch({
     headless: true,
     ...(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {}),
-    // Two participants are two pages, and a page that is not the front tab has its timers
-    // and its renderer throttled. That turns a fifteen second relay timeout into a real
-    // casualty: the background page's work stalls and the command fails. The flags are the
-    // switch for that behaviour; the flow also brings a page to the front before using it.
     args: [
       '--no-sandbox',
       '--disable-dev-shm-usage',
@@ -104,6 +105,11 @@ async function main() {
       '--disable-renderer-backgrounding',
     ],
   })
+}
+
+async function main() {
+  // No sandbox because the container has no user namespace to sandbox in.
+  const browser = await launch()
 
   if (process.env.PROBE === '1') {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
@@ -121,8 +127,9 @@ async function main() {
     return
   }
 
-  const result = await flow(browser)
   await browser.close()
+
+  const result = await flow()
 
   if (result !== true) {
     process.exit(1)
@@ -180,7 +187,10 @@ async function showView(page, name) {
   }
 
   await button(page, name)
-  await marker(page, 'data-view', view)
+
+  // The view switch is local, but the page holds it behind the command in flight, and a
+  // relay that answers slowly makes that a wait rather than a state.
+  await marker(page, 'data-view', view, 180000)
 }
 
 // marker waits for one data attribute on the body. The page sets those attributes when
@@ -316,7 +326,8 @@ async function mineOneBlock() {
 
 // openParticipant gives one browser context a vault, an identity, a head with both chains
 // and two funded wallets, and returns the handle the rest of the flow uses.
-async function openParticipant(browser, label) {
+async function openParticipant(label) {
+  const browser = await launch()
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
   const page = await context.newPage()
 
@@ -462,7 +473,7 @@ async function openParticipant(browser, label) {
     await shot(page, label + '-funded')
   })
 
-  return { label, context, page }
+  return { label, browser, context, page }
 }
 
 // publishOffer puts one offer on the relay from the maker's side.
@@ -617,6 +628,13 @@ async function readSwap(page) {
 async function advanceOnce(participant) {
   const { page, label } = participant
 
+  // Only a broadcast needs a block. Mining after a coordination step would inflate the
+  // heights the swap's absolute timeouts are measured against, and a swap that is one block
+  // past its window is refused.
+  const economic = new Set([
+    'fund-blake', 'fund-btc', 'claim-btc', 'claim-blake', 'refund-btc', 'refund-blake',
+  ])
+
   await showView(page, 'Swap')
   await button(page, 'Refresh')
   await waitIdle(page)
@@ -628,7 +646,7 @@ async function advanceOnce(participant) {
     const snap = await readSwap(page)
 
     return snap.state !== '' ? snap : null
-  }, 60000, 1000)
+  }, 180000, 1000)
 
   log(label, 'swap', now.id, now.state, 'next', now.next)
 
@@ -642,7 +660,9 @@ async function advanceOnce(participant) {
 
   log(label, 'did', now.next, 'as', title)
 
-  await mineOneBlock()
+  if (economic.has(now.next)) {
+    await mineOneBlock()
+  }
 
   return true
 }
@@ -704,9 +724,10 @@ async function driveSwap(participants) {
       }
 
       if (!acted) {
-        // Nothing to press and nothing changed: give the chains a block in case a step is
-        // waiting for a confirmation, then look again.
-        await mineOneBlock()
+        // Nothing to press: the head is probably a block behind the chain and its own
+        // service will catch up within half a minute. Waiting is the right move here, not
+        // mining: heights are the swap's clock.
+        await new Promise((resolve) => setTimeout(resolve, 3000))
       }
     }
 
@@ -716,11 +737,11 @@ async function driveSwap(participants) {
 
 // flow is the whole exchange: two participants, one offer, one take, one swap, both sides
 // to a final state.
-async function flow(browser) {
+async function flow() {
   log('network', NETWORK, 'relay', RELAY_URL, 'terms', BLAKE_AMOUNT, '/', BTC_SATS)
 
-  const maker = await openParticipant(browser, 'maker')
-  const taker = await openParticipant(browser, 'taker')
+  const maker = await openParticipant('maker')
+  const taker = await openParticipant('taker')
 
   await shot(maker.page, 'maker-ready')
   await shot(taker.page, 'taker-ready')
@@ -760,8 +781,8 @@ async function flow(browser) {
 
   await driveSwap([maker, taker])
 
-  await maker.context.close()
-  await taker.context.close()
+  await maker.browser.close()
+  await taker.browser.close()
 
   return true
 }

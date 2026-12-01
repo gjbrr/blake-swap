@@ -734,7 +734,13 @@ func (d *engineDomain) headService() {
 	defer ticker.Stop()
 
 	for range ticker.C {
+		started := time.Now()
+
 		d.syncHeadServiceOnce()
+
+		if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
+			println("head service pass " + elapsed.String())
+		}
 	}
 }
 

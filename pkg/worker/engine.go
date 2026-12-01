@@ -164,14 +164,28 @@ const (
 	relayDialTimeout = 90 * time.Second
 )
 
+// enterCommand and leaveCommand bracket every command the worker dispatches.
+//
+// They are counted at the dispatch, not here, because a market command publishes and reads
+// over the same thread and needs the same protection from a background chain pass.
+func (d *engineDomain) enterCommand() {
+	if d == nil {
+		return
+	}
+
+	atomic.AddInt32(&d.commanding, 1)
+}
+
+func (d *engineDomain) leaveCommand() {
+	if d == nil {
+		return
+	}
+
+	atomic.AddInt32(&d.commanding, -1)
+}
+
 // Handle runs one engine command.
 func (d *engineDomain) Handle(ctx context.Context, request proto.Request) proto.Result {
-	// A background chain pass must not start while a command is in flight: both run on
-	// this one thread, and the pass would hold the command's relay reads past their
-	// budget. The pass is a periodic refresh, so skipping a tick costs nothing.
-	atomic.AddInt32(&d.commanding, 1)
-	defer atomic.AddInt32(&d.commanding, -1)
-
 	//
 	// The wallet status is the one engine command that does not need the engine: it asks
 	// the node which of this participant's wallets it can see, which is the question an

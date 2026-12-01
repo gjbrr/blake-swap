@@ -300,7 +300,13 @@ async function runAction(page, selector, attempts = 4) {
 
   for (let attempt = 1; attempt <= attempts; attempt++) {
     await page.bringToFront()
-    await page.locator(selector).first().click({ timeout: 120000 })
+
+    // A click waits for the veil to clear, and the veil covers a command that is talking to
+    // a relay: the page is not idle because it is doing the work the next click asks for.
+    // The budget is the command's, not the click's.
+    await waitIdle(page, 300000)
+
+    await page.locator(selector).first().click({ timeout: 300000 })
     await page.waitForSelector('#confirm-dialog[data-confirm-open="true"]', { timeout: 60000 })
 
     const title = (await page.textContent('#confirm-title') || '').trim()

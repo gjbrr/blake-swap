@@ -115,7 +115,7 @@ previous filter header)`, so it carries no information the hash does not, and th
 value the client already holds per height: it is what `filterheader` peels down to. The client
 therefore compares like with like, and a batch is self-checking without a second lookup.
 
-## 2. Sidecar: `cmd/nostrino-filtercache`
+## 2. Sidecar: `nostrino/cmd/nostrino-filtercache`
 
 One process, one node, one relay list.
 
@@ -210,8 +210,8 @@ covering the window with `cfevents.Query`, decodes them, and returns the runs in
 | step | depends on | unblocks |
 |---|---|---|
 | 0 measure filter sizes | a running filter-indexed node | batch size, storage estimate |
-| 1 `pkg/cfevents` | 0 | sidecar and client share one format |
-| 2 sidecar | 1, 3 | a populated relay |
+| 1 `nostrino/pkg/cfevents` | 0 | sidecar and client share one format |
+| 2 sidecar (`nostrino/cmd/nostrino-filtercache`) | 1, 3 | a populated relay |
 | 3 relay policy | 2's pubkey | sidecar can publish |
 | 4 client | 0, 1, 2 | cache is used; direct route stays as fallback |
 
@@ -221,7 +221,7 @@ Step 4 is testable before step 2 exists, against a relay filled by a test fixtur
 
 All of these exist and pass.
 
-- `pkg/cfevents`: round trip, including that the same batch encodes to the same event id twice; a
+- `nostrino/pkg/cfevents`: round trip, including that the same batch encodes to the same event id twice; a
   corrupted filter is dropped by `Take` and the untouched ones kept; a batch from another chain is
   refused whole; a truncated body is refused; a body whose count disagrees with its tags is
   refused; `Query` matches the batches it was built for and no others; `Add` stops at the budget.
@@ -229,21 +229,26 @@ All of these exist and pass.
   run at that height and the tip does not move past it; a run starting above the request stores
   nothing; several runs are consumed in order; an empty source and a failed source both leave the
   store untouched; the window is bounded.
-- `filtercache`: stored runs come back in ascending order; the REQ names the chain and every
+- `nostrino/pkg/filtercache`: stored runs come back in ascending order; the REQ names the chain and every
   height; another chain's batch is ignored; an undecodable event is skipped and the rest kept; an
   empty relay is a miss and not an error; the second relay is used when the first fails.
-- `cmd/nostrino-filtercache`: batches tile the range with no gap and no repeat; a restart
+- `nostrino/cmd/nostrino-filtercache`: batches tile the range with no gap and no repeat; a restart
   publishes nothing already published; two runs over the same range produce identical ids; a
   batch stays inside the content cap.
 
 Measured end to end on the rig, 2026-12-01:
 
-- The sidecar published heights 978,320..978,331 in four batches (90.2, 68.3, 91.4 and 10.8 KiB)
-  through the rig relay with auth on, and `-status` reported `published_to: 978331, batches: 4`.
-- A reader asked the relay for those twelve heights with `cfevents.Query` and got all twelve
-  filters back in four runs, byte for byte identical to what `getblockfilter` returns on the node
-  itself, in 1.05 s and one REQ. That is the whole path: node, sidecar, relay tag index, client
-  query, decode.
+- The sidecar published heights 978,200..978,331 (132 blocks) as 50 batches in 2 s, about
+  3.2 MB of filters, with auth on and `-status` reporting `published_to: 978331, batches: 50`.
+  That is 25 batches/s, inside the policy's 20/s with a burst of 100.
+- A reader asked the relay for all 132 heights in one REQ with `cfevents.Query`, and got 54 runs
+  holding 144 filters in 3.4 s: every one of the 132 was byte for byte what `getblockfilter`
+  returns on the node, none missing and none wrong. That is the whole path: node, sidecar, relay
+  tag index, client query, decode.
+- A republished range leaves the previous partition in the relay when `-from` changes, so the
+  same heights can appear in batches cut differently. Clients handle it (a run is taken from the
+  height they need), and the relay keeps both; it is the cost of determinism per run rather than
+  globally.
 - The same run found the addressable-kind bug, which no unit test could have: the relay kept one
   batch out of three and refused the rest with `replaced`.
 

@@ -1,0 +1,117 @@
+{
+  "protocol": "blake-swap",
+  "version": "2",
+  "notes": [
+    "Signatures are not compared: a BIP-340 signature may use auxiliary randomness. The event id is.",
+    "Every event is the addressable kind; the kind-1 twin is the same content in the old envelope and is not listed.",
+    "secret_hex is forbidden on the wire: the secret never travels, and a vector that carried it would be a counterexample.",
+    "Amounts are decimal strings, never floats, never finer than one base unit."
+  ],
+  "identities": {
+    "alice_nostr": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+    "bob_nostr": "466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27"
+  },
+  "settlement": [
+    {
+      "type": "offer",
+      "kind": 30344,
+      "d": "0123456789ab",
+      "expiration": 1700007200,
+      "author": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+      "content": "{\"blake_alice_pub\":\"024444444444444444444444444444444444444444444444444444444444444444\",\"blake_amount\":\"0.01\",\"blake_timeout\":900600,\"blake_timeout_window_seconds\":7200,\"bob_recovery_seconds\":3600,\"btc_alice_pub\":\"035555555555555555555555555555555555555555555555555555555555555555\",\"btc_sats\":25000,\"btc_timeout\":900000,\"btc_timeout_window_seconds\":3600,\"created_at\":1700000000,\"secret_hash\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"swap_id\":\"0123456789ab\",\"timeout_policy_version\":\"1.5\",\"type\":\"offer\"}",
+      "event_id": "02faf8b6d3224b02b597a4823d54227a2030f379e4869a0b8b11e193439ddd87"
+    },
+    {
+      "type": "accept",
+      "kind": 30345,
+      "d": "0123456789ab",
+      "expiration": 1700007200,
+      "author": "466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27",
+      "content": "{\"blake_bob_pub\":\"026666666666666666666666666666666666666666666666666666666666666666\",\"btc_bob_pub\":\"037777777777777777777777777777777777777777777777777777777777777777\",\"secret_hash\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"swap_id\":\"0123456789ab\",\"type\":\"accept\"}",
+      "event_id": "b630421752e94f9bd48a90ed4d9236269e438b1480ec57539e85645e86ec2ad0"
+    },
+    {
+      "type": "blake-funded",
+      "kind": 30346,
+      "d": "0123456789ab",
+      "expiration": 1700007200,
+      "author": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+      "content": "{\"blake_amount\":\"0.01\",\"blake_funding_txid\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"blake_funding_vout\":0,\"blake_timeout\":900600,\"secret_hash\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"swap_id\":\"0123456789ab\",\"type\":\"blake-funded\"}",
+      "event_id": "563c231bef667d3e94e42ff7bb043845a2fbbecb2df451e1e85111c62f3e887d"
+    },
+    {
+      "type": "btc-funded",
+      "kind": 30347,
+      "d": "0123456789ab",
+      "expiration": 1700007200,
+      "author": "466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27",
+      "content": "{\"btc_funding_txid\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"btc_funding_vout\":1,\"btc_sats\":25000,\"btc_timeout\":900000,\"secret_hash\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"swap_id\":\"0123456789ab\",\"type\":\"btc-funded\"}",
+      "event_id": "53ad01dd5132759a1b46547005056d57b741817f166b88482b594c8b59543218"
+    },
+    {
+      "type": "btc-claimed",
+      "kind": 30348,
+      "d": "0123456789ab",
+      "expiration": 1700605040,
+      "author": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+      "content": "{\"btc_claim_blockhash\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"btc_claim_txid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"secret_hash\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"swap_id\":\"0123456789ab\",\"type\":\"btc-claimed\"}",
+      "event_id": "25598e96a24c3e7943a147d37f7f5b6184900248060a7c4a6231c7d950d068e4"
+    },
+    {
+      "type": "blake-claimed",
+      "kind": 30349,
+      "d": "0123456789ab",
+      "expiration": 1700605100,
+      "author": "466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27",
+      "content": "{\"blake_claim_blockhash\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"blake_claim_txid\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"secret_hash\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"swap_id\":\"0123456789ab\",\"type\":\"blake-claimed\"}",
+      "event_id": "9dbda1319de3b85f2da7cd4a3c6ff118e0e5201b96c93e702e9edf6719460fc8"
+    },
+    {
+      "type": "btc-refunded",
+      "kind": 30350,
+      "d": "0123456789ab",
+      "expiration": 1700605160,
+      "author": "466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27",
+      "content": "{\"btc_refund_blockhash\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"btc_refund_txid\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"secret_hash\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"swap_id\":\"0123456789ab\",\"type\":\"btc-refunded\"}",
+      "event_id": "86dab22da6b68d492d45060f1d4b60572fc5f225470cd0896ce25084c2ff3a8a"
+    }
+  ],
+  "market": [
+    {
+      "type": "market-offer",
+      "kind": 30340,
+      "d": "0123456789ab",
+      "expiration": 1700003600,
+      "author": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+      "content": "{\"base\":\"BLAKE\",\"blake_amount\":\"0.01\",\"btc_sats\":25000,\"created_at\":1700000000,\"direction\":\"blake-for-btc\",\"expires_at\":1700003600,\"nonce\":\"8899aabbccddeeff\",\"quote\":\"BTC\",\"type\":\"market-offer\",\"version\":2}",
+      "event_id": "f968384fd206934524f55c1a9ee01fbd8820ae201c99bfef1578eac1117105a9"
+    },
+    {
+      "type": "market-take",
+      "kind": 30341,
+      "d": "0123456789ab",
+      "expiration": 1700604860,
+      "author": "466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27",
+      "content": "{\"base\":\"BLAKE\",\"blake_amount\":\"0.01\",\"btc_sats\":25000,\"created_at\":1700000060,\"direction\":\"blake-for-btc\",\"maker\":\"4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa\",\"maker_role\":\"alice\",\"nonce\":\"0011223344556677\",\"offer_id\":\"f968384fd206934524f55c1a9ee01fbd8820ae201c99bfef1578eac1117105a9\",\"quote\":\"BTC\",\"taker\":\"466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27\",\"taker_role\":\"bob\",\"type\":\"market-take\",\"version\":2}",
+      "event_id": "ef0609cce8cbe880236d988e0accc39fef6c7395156fb55f4cb2edbf13f70a26"
+    },
+    {
+      "type": "market-match",
+      "kind": 30343,
+      "d": "0123456789ab",
+      "expiration": 1700007200,
+      "author": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+      "content": "{\"base\":\"BLAKE\",\"blake_amount\":\"0.01\",\"btc_sats\":25000,\"created_at\":1700000120,\"direction\":\"blake-for-btc\",\"maker\":\"4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa\",\"maker_role\":\"alice\",\"offer_id\":\"f968384fd206934524f55c1a9ee01fbd8820ae201c99bfef1578eac1117105a9\",\"quote\":\"BTC\",\"swap_id\":\"0123456789ab\",\"take_id\":\"ef0609cce8cbe880236d988e0accc39fef6c7395156fb55f4cb2edbf13f70a26\",\"taker\":\"466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27\",\"taker_role\":\"bob\",\"type\":\"market-match\",\"version\":2}",
+      "event_id": "9cb6745fd1b7325868f7966c0538e52597c4bb78b1f97a5d39b8094d9b4d968d"
+    },
+    {
+      "type": "market-cancel",
+      "kind": 30342,
+      "d": "0123456789ab",
+      "expiration": 1700003600,
+      "author": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+      "content": "{\"created_at\":1700003600,\"offer_id\":\"f968384fd206934524f55c1a9ee01fbd8820ae201c99bfef1578eac1117105a9\",\"type\":\"market-cancel\",\"version\":1}",
+      "event_id": "e27782c357947938477f8955cd330e019a49a4abf2963d22f06041a620f1dfdc"
+    }
+  ]
+}

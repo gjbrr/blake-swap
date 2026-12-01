@@ -100,20 +100,26 @@ the refusal of duplicate JSON keys and of an integer that arrives as a float.
 
 ## 6. The gap, stated plainly
 
-There is no vector file. Two implementations that agree today can drift on the next change,
-and the only defence is a set of signed messages both sides must reproduce byte for byte:
+`docs/INTEROP_VECTORS.json` is that file. It holds one of every settlement and market message,
+built from fixed keys, fixed times and a fixed secret hash, with the content and the event id
+each side must produce. The ids are the test: a field name, a key order, an amount rendering or
+a tag that only one implementation emits changes the id, and the comparison fails before any
+money exists.
 
-- one `offer` for each direction, with fixed amounts, times, keys and a fixed secret hash;
-- one `accept`, one of each funding announcement, claim and refund;
-- one listing, take, match and cancel;
-- the event id each must produce once signed.
+- `internal/vectors` builds the set; `go test ./internal/vectors/` fails when the committed file
+  and the builders disagree, so drift is a red test rather than a surprise in the field.
+- Regenerating it is `UPDATE_VECTORS=1 go test ./internal/vectors/`, and the diff is the review.
+- Signatures are deliberately absent: a BIP-340 signature may use auxiliary randomness, so it
+  is not a stable byte string. The event id is, and that is what a consumer compares.
 
-The ids are the test: a field name, a key order, an amount rendering or a tag that only one
-side emits changes the id, and the comparison fails before any money exists.
+What the vectors cover and what they do not: the settlement messages are direction-agnostic,
+because a settlement `offer` names Alice's contract keys and never says which asset she gives,
+so one set covers both trade directions. The market vectors are one direction
+(`blake-for-btc`); the other direction is the same shapes with `direction` and the role fields
+swapped, and a second listing would be four more vectors. That is the next addition, not a
+correctness gap in what is there.
 
-Producing that file is the next step, and it is small: the same machinery that builds the
-messages in the test suite can write them out with fixed entropy. What it cannot do is make
-Connor's client read them, which is the part that needs his side.
+What a vector file cannot do is make the other client read it.
 
 The other gap is the HTLC itself. Script templates are in `docs/PROTOCOL.md` and implemented in
 `pkg/contract`, but there is no cross-implementation test of the script bytes: the Python

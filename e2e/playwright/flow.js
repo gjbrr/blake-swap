@@ -26,6 +26,13 @@ const BTC_SATS = process.env.BTC_SATS || '25000'
 const FUND_AMOUNT = process.env.FUND_AMOUNT || '0.5'
 const SWAP_SECONDS = Number(process.env.SWAP_SECONDS || 1800)
 
+// ECONOMIC is the actions that move money, and the only ones that need a block afterwards.
+// Mining after a coordination step would inflate the heights the swap's absolute timeouts
+// are measured against, and a swap one block past its window is refused.
+const ECONOMIC = new Set([
+  'fund-blake', 'fund-btc', 'claim-btc', 'claim-blake', 'refund-btc', 'refund-blake',
+])
+
 function log(...parts) {
   console.log(new Date().toISOString(), ...parts)
 }
@@ -639,7 +646,48 @@ async function readSwap(page) {
     state: document.body.getAttribute('data-swap-state') || '',
     next: document.body.getAttribute('data-next-action') || '',
     id: (document.querySelector('#swap-title')?.textContent || '').trim(),
+    // The page's own sentence about why it recommends nothing, which is what a person
+    // reads when the recommendation is manual attention.
+    reason: (document.querySelector('#swap-reason')?.textContent || '').trim(),
+    terms: (document.querySelector('#swap-terms')?.textContent || '').replace(/\s+/g, ' ').trim(),
   }))
+}
+
+// tryAction presses an action and reports what it said, including a refusal.
+//
+// The handshake buttons are always available because the page cannot know from the record
+// whether the counterparty's message has arrived: "receive acceptance" refuses until it has,
+// and that refusal is an answer, not a failure. So this one never throws.
+async function tryAction(page, selector) {
+  try {
+    return await runAction(page, selector, 2)
+  } catch (err) {
+    return 'refused: ' + err.message.slice(0, 120)
+  }
+}
+
+// handshake presses the coordination actions a participant can always take.
+//
+// A market swap is created from the match, and the two sides still have to exchange the
+// acceptance that pins the HTLC keys: Bob sends it, Alice reads it. Neither is a economic
+// step, so neither is ever the recommendation, and a driver that only presses the
+// recommendation sits at manual attention forever.
+async function handshake(participant) {
+  const { page, label } = participant
+
+  for (const kind of ['accept-offer', 'receive-accept', 'sync-funding', 'sync-settlement']) {
+    const selector = 'button[data-uicmd="swap-action:' + kind + '"]'
+
+    if ((await page.locator(selector).count()) === 0) {
+      continue
+    }
+
+    const said = await tryAction(page, selector)
+
+    if (!said.startsWith('refused:')) {
+      log(label, 'handshake', kind, 'as', said)
+    }
+  }
 }
 
 // advanceOnce presses the one action this side's reconciliation recommends, if there is a
@@ -648,12 +696,7 @@ async function readSwap(page) {
 async function advanceOnce(participant) {
   const { page, label } = participant
 
-  // Only a broadcast needs a block. Mining after a coordination step would inflate the
-  // heights the swap's absolute timeouts are measured against, and a swap that is one block
-  // past its window is refused.
-  const economic = new Set([
-    'fund-blake', 'fund-btc', 'claim-btc', 'claim-blake', 'refund-btc', 'refund-blake',
-  ])
+
 
   await showView(page, 'Swap')
   await button(page, 'Refresh')
@@ -668,7 +711,14 @@ async function advanceOnce(participant) {
     return snap.state !== '' ? snap : null
   }, 180000, 1000)
 
-  log(label, 'swap', now.id, now.state, 'next', now.next)
+  log(label, 'swap', now.id, now.state, 'next', now.next, '|', now.reason.slice(0, 200),
+    '| terms', now.terms.slice(0, 300))
+
+  if (!ECONOMIC.has(now.next)) {
+    await handshake(participant)
+
+    return false
+  }
 
   const selector = 'button[data-uicmd="swap-action:' + now.next + '"]'
 
@@ -680,9 +730,7 @@ async function advanceOnce(participant) {
 
   log(label, 'did', now.next, 'as', title)
 
-  if (economic.has(now.next)) {
-    await mineOneBlock()
-  }
+  await mineOneBlock()
 
   return true
 }

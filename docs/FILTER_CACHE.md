@@ -166,8 +166,38 @@ the public swap relay (torly-swap on the forge) has one for the production key
 `19f98b264291a0aa694b96ec83e7e06396429545085f26017674549b167fd1a3`, added 2026-12-01 with
 `per_second: 20, burst: 100`.
 
-The sidecar runs on the host that holds the nodes, as two user units, publishing to
-`wss://swaprelay.smesh.lol`:
+The sidecar runs on the host that holds the nodes, as two user units whose text is below, so the
+deployment is copyable rather than described. Both use the same identity file, which is why one
+key appears in one policy rule for both chains. The unit's `Restart=always` is the whole
+supervision story: a node that is down, a relay that is unreachable and a chain that has not moved
+are all cases where the process should be running and doing nothing, not cases where it should
+be stopped.
+
+```ini
+# ~/.config/systemd/user/filtercache-btc.service
+[Service]
+Type=simple
+ExecStart=%h/bin/nostrino-filtercache -chain btc -data %h/s/gjbrr/filtercache/prod-btc \
+  -node http://127.0.0.1:8432 -cookie %h/.bitcoin-core/.cookie \
+  -relay wss://swaprelay.smesh.lol
+Restart=always
+RestartSec=30
+```
+
+```ini
+# ~/.config/systemd/user/filtercache-blake.service
+[Service]
+Type=simple
+ExecStart=%h/bin/nostrino-filtercache -chain blake -key %h/s/gjbrr/filtercache/prod-btc/identity.key \
+  -data %h/s/gjbrr/filtercache/prod-blake -node http://127.0.0.1:8332 \
+  -cookie %h/.bitcoin/.cookie -relay wss://swaprelay.smesh.lol
+Restart=always
+RestartSec=30
+```
+
+Both also carry `Description=` and `After=network-online.target`, omitted here.
+
+What that gives:
 
 - `filtercache-btc`: the `btc` chain, node RPC on 8432, data in the `prod-btc` directory.
 - `filtercache-blake`: the `xbt` chain, node RPC on 8332, the same identity, data in `prod-blake`.

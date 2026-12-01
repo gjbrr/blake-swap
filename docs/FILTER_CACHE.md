@@ -280,7 +280,13 @@ All of these exist and pass.
 - `neutrino`: a run the source supplies is stored and advances the tip; a wrong filter stops the
   run at that height and the tip does not move past it; a run starting above the request stores
   nothing; several runs are consumed in order; an empty source and a failed source both leave the
-  store untouched; the window is bounded.
+  store untouched; the window is bounded and follows the filter size.
+- `neutrino` against the repository's own BIP157 test node, over a socket: a source that answers
+  every height with plausible wrong bytes is dropped whole and the peer's filters are stored, and
+  a run that is correct for its first heights and wrong after them is stored up to the break with
+  the peer serving the rest. These are the plan's "the wrong one is dropped and the peer supplies
+  the right one, so the scan completes", which until now was argued from the peer path being
+  unchanged rather than shown.
 - `nostrino/pkg/filtercache`: stored runs come back in ascending order; the REQ names the chain and every
   height; another chain's batch is ignored; an undecodable event is skipped and the rest kept; an
   empty relay is a miss and not an error; the second relay is used when the first fails.

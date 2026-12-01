@@ -279,6 +279,7 @@ to do once a range is backfilled.
 | sidecar publishes a bad batch | its own node is the source, so this is a bug not an attack | clients reject it, nothing spreads |
 | event exceeds 128 KiB | `Encode` refuses before signing | the sidecar exits with the batch size that did not fit |
 | node is not the profile's chain | genesis mismatch at startup | refused before anything is published |
+| the node closes an idle RPC connection | `getblockcount: ... EOF` | retried up to three times; a read has no effect to repeat. Running the sidecar as a service is what found this: it exited every sixty seconds until the retry went in |
 
 ## 8. What this does not fix
 

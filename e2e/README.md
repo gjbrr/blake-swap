@@ -46,48 +46,49 @@ a different machine sets them.
 exits. That mode exists because the page is the interface and its identifiers are the
 contract.
 
-## What it proves, and what it does not yet
+## What it proves, and where it stands
 
-Proven in one run of `playwright/flow.js` against this stack on 2026-12-01:
+The flow is two participants in two browser contexts: each creates a vault and an identity,
+points the market at the relay, connects a head over both chains, is funded at the addresses
+its own cards show, and then the two of them negotiate one swap. A driver reads
+`data-next-action` from each page and presses the matching `swap-action:<kind>` button, so
+the swap is advanced by the page's own recommendation rather than by a script's idea of the
+protocol order.
 
-- the two nodes start, mine, and index compact filters;
-- the gateway connects to both over P2P and announces itself on the relay with an expiring
-  kind 30333 that names both chains and their tips;
-- the relay carries that announcement and serves the app;
-- the page boots: `body[data-hello-verified="true"]` is set, which means the worker started
-  and answered;
-- the vault is created, the participant identity generated, and the market pointed at the
-  test relay;
-- discovery finds the gateway through its announcement, and the page configures the head
-  for `regtest` with both chains through the gateway it found;
-- the wallet read that follows the configuration builds the head, verifies both chains
-  from the checkpoint, and fills the two swap-view cards with a receive address and a zero
-  balance. From the run: `bcrt1qq88egn4fp59jy9k07ja94adrlly0ewkyjjz0pg` for BTC and
-  `bcrt1qettljq7sr99hyzw25ejzh6f6vl7g076xl2x664` for BLAKE;
-- those two addresses, read out of the document as a person reads them, are funded from
-  each chain's own node wallet over RPC, one block is mined on each chain, and after
-  "Refresh wallets" the cards show `0.5` on both chains;
-- the copy control beside each address reports `copied` after a click.
+Reached and verified in the run of 2026-12-01:
 
-The assertion that a head verified its chains is `body[data-wallets-loaded="true"]`. The
-page sets it only from a view the head produced, and that view cannot be produced unless
-both chains were built and synced through their gateways; a node read reports that a wallet
-exists and is not evidence of a chain. The older version of this file asserted the
-configuration acknowledgement, which a head that never verified anything still writes.
+- both heads verify from the checkpoint and fill their cards with a receive address;
+- both are funded at those addresses from the chains' own node wallets, and the cards show
+  `0.5` on each chain;
+- the maker publishes an offer, the taker finds it and takes it, and the maker accepts the
+  take, which creates the swap and publishes the match;
+- the copy control reports `copied`.
 
-## What it does not yet cover
+Not yet reached in a run: the taker's import of the match and everything after it. The run
+of 2026-12-01 was refused there with
 
-The market and the swap: publishing an offer, taking it, the maker accepting the take and
-publishing the match, the taker importing it, funding both sides of the HTLC, the claim and
-the refund. `playwright/flow.js` stops once both head wallets are funded, which is the
-precondition for all of it.
+```
+SECURITY FAILURE: Bitcoin timeout does not leave Bob's locally required BTC safety window
+```
 
-Every market action opens the one confirmation dialog (`#confirm-dialog`, button
-`#confirm-ok`), and the rows carry the buttons: `Take` on an open offer, `Accept take` or
-`Reserve swap and publish match` on a take, `Import match` or `Import offer` on a match.
-The swap view's actions come from the reconciliation as `data-next-action` and the buttons
-render with `data-uicmd="swap-action:<kind>"`, where the kinds are `fund-blake`, `fund-btc`,
-`claim-btc`, `claim-blake`, `refund-btc`, `refund-blake`, `complete`, `wait`.
+because the maker's head was one block behind the tip when it built the swap's absolute
+timeouts, and a peer nets those against its own height. The fix (sync the head before a swap
+is built) is in the tree and is not yet exercised end to end.
+
+## What the run taught about the client
+
+- A head that is one block stale cannot accept a trade. A swap's locktimes are absolute
+  heights derived from the wallet's chain position, and the counterparty requires its full
+  window from its own height, so a plan built one block early is refused. The market accept
+  paths now sync both head chains first.
+- The worker is one thread, and the head's background service shares it. A chain pass keeps
+  the JavaScript event loop from delivering a websocket's open callback, which is how a
+  market command failed with "could not query any configured relay" fifteen seconds after
+  the same read worked. The worker's relay budgets are now 45 s for a read and 90 s for a
+  connect, and the service skips a pass while a command is in flight.
+- The Market screen never showed a take on the operator's own offer: the book read covers
+  offers, cancellations and matches, and a take is none of those. `market.list` now reads the
+  takes on this participant's open offers by their ids.
 
 ## Two traps worth knowing
 
@@ -99,7 +100,15 @@ render with `data-uicmd="swap-action:<kind>"`, where the kinds are `fund-blake`,
 - The gateway's `/health` reports each node's tip as of its last check, not live, so it is
   not a way to wait for a block the test just mined. Wait on the rendered balance instead,
   which is what the wallet actually saw.
+- Clearing the relay's volume also deletes the gateway's presence event. The gateway
+  announces on its own five minute cycle, so either restart it or wait, or discovery finds
+  nothing and the head step times out.
 
+## Cleanup
+
+```sh
+docker compose -f e2e/docker-compose.yml down -v
+```
 ## Cleanup
 
 ```sh

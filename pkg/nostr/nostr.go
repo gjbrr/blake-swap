@@ -606,7 +606,15 @@ type Client struct {
 	Cache Cache
 	// Now is the clock used to verify events. Zero means time.Now.
 	Now func() time.Time
+	// AuthKey answers a relay's NIP-42 challenge. A relay may challenge any
+	// connection, and one that requires authentication refuses what we publish
+	// until we answer; without a key the refusal is reported instead of being
+	// mistaken for a policy rejection of the event itself.
+	AuthKey *Key
 }
+
+// kindAuth is the NIP-42 authentication event kind.
+const kindAuth uint16 = 22242
 
 // DefaultTimeout bounds one relay interaction.
 const DefaultTimeout = 15 * time.Second
@@ -747,6 +755,11 @@ func (c *Client) publishToRelay(ctx context.Context, relay string, e event.Event
 		return result
 	}
 
+	authAttempted := false
+	authID := ""
+	authenticated := false
+	resends := 0
+
 	for {
 		raw, err := conn.Receive(attemptCtx)
 
@@ -770,16 +783,89 @@ func (c *Client) publishToRelay(ctx context.Context, relay string, e event.Event
 
 		switch frame[0] {
 		case "AUTH":
-			// Some relays ask for authentication before acknowledging; that is
-			// not an acceptance, and pretending otherwise would report a
-			// message as published when the relay will drop it.
-			result.AuthRequired = true
-			result.Message = frame
+			//
+			// A challenge is not an acceptance and it is not a refusal: it is a
+			// request. Answering it is what a relay that requires authentication
+			// needs, and ignoring it while continuing to read is what a relay that
+			// challenges every connection but requires nothing needs. Either way the
+			// OK frame is still coming.
+			//
+			//
+			// A challenge is only an authentication failure when it cannot be
+			// answered. Reporting every challenge as "auth required" is how a relay's
+			// real refusal, "this relay does not accept kind 30340", gets replaced by
+			// a claim about authentication that the operator cannot act on.
+			//
+			if c.AuthKey == nil {
+				result.AuthRequired = true
+				result.Message = frame
+			}
 
-			return result
+			if c.AuthKey == nil || authAttempted || len(frame) < 2 {
+				continue
+			}
+
+			challenge, _ := frame[1].(string)
+
+			authAttempted = true
+
+			//
+			// The challenge is answered without blocking on its verdict: the relay
+			// may acknowledge this event before it acknowledges the AUTH, and a
+			// reader that stopped to wait for one would throw the other away.
+			//
+			id, err := c.sendAuth(attemptCtx, conn, relay, challenge)
+
+			if err != nil {
+				result.Err = err
+
+				continue
+			}
+
+			authID = id
 		case "OK":
+			if len(frame) >= 3 && frame[1] == authID && authID != "" {
+				accepted, _ := frame[2].(bool)
+
+				if accepted {
+					authenticated = true
+				} else {
+					result.Err = fmt.Errorf(
+						"this relay refused the authentication event: %v", frame,
+					)
+				}
+
+				continue
+			}
+
 			if len(frame) >= 3 && frame[1] == e.ID {
 				accepted, _ := frame[2].(bool)
+
+				//
+				// A refusal that names authentication after we have authenticated is
+				// a race the relay lost: the event was read before the AUTH was. One
+				// resend settles it, because the connection is authenticated now.
+				//
+				//
+				// The refusal is reported with the relay's own words unless it blames
+				// authentication we could not provide.
+				//
+				if !accepted && !authenticated && mentionsAuth(frame) {
+					result.AuthRequired = true
+				}
+
+				if !accepted && authenticated && resends == 0 && mentionsAuth(frame) {
+					resends++
+
+					if err := conn.Send(attemptCtx, string(payload)); err != nil {
+						result.Err = err
+
+						return result
+					}
+
+					continue
+				}
+
 				result.Accepted = accepted
 				result.Message = frame
 
@@ -789,6 +875,63 @@ func (c *Client) publishToRelay(ctx context.Context, relay string, e event.Event
 			result.Message = frame
 		}
 	}
+}
+
+// sendAuth answers one NIP-42 challenge and returns the id of the event it sent.
+//
+// The event is signed by the client's AuthKey and names the relay it was dialed at,
+// because a relay checks the tag against its own URL: an identity that could answer
+// a challenge meant for another relay would be reusable across relays, which is what
+// the tag exists to prevent. Its verdict is read by the caller's frame loop, not here:
+// one reader per connection is what keeps a relay's acknowledgements in order.
+func (c *Client) sendAuth(ctx context.Context, conn Conn, relay, challenge string) (string, error) {
+	if c.AuthKey == nil {
+		return "", fmt.Errorf("this relay asked for authentication and no identity is configured")
+	}
+
+	if challenge == "" {
+		return "", fmt.Errorf("this relay asked for authentication without a challenge")
+	}
+
+	signer, err := keys.FromSecretHex(c.AuthKey.Secret)
+
+	if err != nil {
+		return "", err
+	}
+
+	auth := event.Event{
+		Pubkey:    c.AuthKey.Public,
+		CreatedAt: c.now().Unix(),
+		Kind:      kindAuth,
+		Tags:      [][]string{{"relay", relay}, {"challenge", challenge}},
+	}
+
+	if err := event.Sign(&auth, signer); err != nil {
+		return "", err
+	}
+
+	payload, err := json.Marshal([]any{"AUTH", auth})
+
+	if err != nil {
+		return "", err
+	}
+
+	if err := conn.Send(ctx, string(payload)); err != nil {
+		return "", err
+	}
+
+	return auth.ID, nil
+}
+
+// mentionsAuth reports whether a relay's OK text blames authentication.
+func mentionsAuth(frame []any) bool {
+	for _, item := range frame {
+		if text, ok := item.(string); ok && strings.Contains(text, "auth-required") {
+			return true
+		}
+	}
+
+	return false
 }
 
 // Fetch queries every relay and returns the distinct events that verified.
@@ -964,6 +1107,24 @@ func (c *Client) fetchFromRelay(ctx context.Context, relay string, filters ...Fi
 
 		if err != nil {
 			return events, err
+		}
+
+		//
+		// A read can be challenged as well: a relay that authenticated the
+		// connection for one reason still expects the answer here, and a REQ it
+		// refuses for want of one arrives as CLOSED, which reads like an empty
+		// result to anyone who was not listening for the reason.
+		//
+		if len(frame) >= 2 && frame[0] == "AUTH" {
+			if c.AuthKey != nil {
+				challenge, _ := frame[1].(string)
+
+				if _, err := c.sendAuth(attemptCtx, conn, relay, challenge); err != nil {
+					return events, err
+				}
+			}
+
+			continue
 		}
 
 		if len(frame) < 2 || frame[1] != subscription {

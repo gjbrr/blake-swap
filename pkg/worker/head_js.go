@@ -673,7 +673,9 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 	engine.BlakeWatchWallet = "blake"
 	engine.BTCWatchWallet = "btc"
 	engine.Transport = &coord.NostrTransport{
-		Client:   &nostr.Client{Dialer: d.dialer, Relays: relays, Cache: nostr.NewMemoryCache()},
+		Client: &nostr.Client{
+			Dialer: d.dialer, Relays: relays, Cache: nostr.NewMemoryCache(), AuthKey: identity,
+		},
 		Identity: identity,
 	}
 

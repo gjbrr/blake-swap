@@ -234,11 +234,17 @@ func cacheMarketTakes(ctx context.Context, client *nostr.Client, events []event.
 
 // marketClient builds the relay client the market commands use.
 func marketClient() *nostr.Client {
-	return &nostr.Client{
+	client := &nostr.Client{
 		Dialer: dialRelay,
 		Relays: relayList(),
 		Cache:  dirCache{dir: cacheDirectory()},
 	}
+
+	if key, err := peerIdentity(); err == nil {
+		client.AuthKey = key
+	}
+
+	return client
 }
 
 // cacheDirectory is where verified relay events are kept between runs.

@@ -397,11 +397,23 @@ func (d *marketDomain) client(ctx context.Context) (*nostr.Client, error) {
 		return nil, err
 	}
 
-	return &nostr.Client{
+	client := &nostr.Client{
 		Dialer: d.dialer,
 		Relays: relays,
 		Cache:  nostr.NewMemoryCache(),
-	}, nil
+	}
+
+	//
+	// The publishing identity answers a NIP-42 challenge. A relay that requires
+	// authentication refuses the event rather than the message, and an operator
+	// reading "AUTH REQUIRED" about a message the policy allows has been told the
+	// wrong thing.
+	//
+	if key, err := d.identity(ctx); err == nil {
+		client.AuthKey = key
+	}
+
+	return client, nil
 }
 
 // relayList is the configured relay list, or the default.

@@ -1257,7 +1257,9 @@ func (d *engineDomain) build(ctx context.Context) (*swap.Engine, error) {
 	}
 
 	engine.Transport = &coord.NostrTransport{
-		Client:   &nostr.Client{Dialer: d.dialer, Relays: relays, Cache: nostr.NewMemoryCache()},
+		Client: &nostr.Client{
+			Dialer: d.dialer, Relays: relays, Cache: nostr.NewMemoryCache(), AuthKey: identity,
+		},
 		Identity: identity,
 	}
 

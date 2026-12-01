@@ -89,7 +89,9 @@ func peerTransport(encryption string) (*coord.NostrTransport, nostr.Mode, error)
 	}
 
 	return &coord.NostrTransport{
-		Client:   &nostr.Client{Dialer: dialRelay, Relays: relayList()},
+		Client: &nostr.Client{
+			Dialer: dialRelay, Relays: relayList(), AuthKey: key,
+		},
 		Identity: key,
 	}, mode, nil
 }

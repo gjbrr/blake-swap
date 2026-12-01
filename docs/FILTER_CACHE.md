@@ -249,8 +249,9 @@ fork and 5.0 s for Bitcoin.
 
 The peer is dialed on the first range the cache does not cover, not at the top of the call, so a
 range the cache holds in full needs no gateway at all and a gateway lookup or connect failure
-cannot fail a filter sync that did not need one. A wallet still needs the gateway for headers,
-which is where the tunnel belongs and where its cost actually is.
+cannot fail a filter sync that did not need one. A wallet still needs the gateway for headers and
+for the blocks a matched filter points at, which is where the tunnel belongs and where its cost
+actually is: the cache removes the per-block filter requests, not the gateway.
 
 `nostrino/pkg/filtercache` is the relay side of that interface: it asks the relay for the batches
 covering the window with `cfevents.Query`, decodes them, and returns the runs in height order.

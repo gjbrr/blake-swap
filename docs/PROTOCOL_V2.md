@@ -265,20 +265,24 @@ It is two separate jobs that were being described as one.
 | relay | carries kind 3050 batches alongside the deal messages |
 | client | asks the relay first, and verifies every batch against its own filter header chain |
 
-**The tunnel's remaining job is the filter feed, not its removal.** The first draft had this
-backwards: it said filters leave the tunnel and the tunnel keeps headers, blocks and broadcast.
-The direction is the other way round. The tunnel exists to maintain an updating feed of block
-filters, and the trade events do not need it at all, because they are identified by the deal code
-and carried by the relay.
+**The tunnel is unchanged, and that is the point.** It keeps doing what it did: headers, filters,
+blocks, and broadcast, because a client that has matched a filter still has to fetch the block
+that holds the transaction it cares about, and the relay carries no blocks. What has been
+eliminated is the tunnel's *other* job, the one it never should have had: a special position for
+tracking trades. Trades are events now, identified by the deal code, and the relay carries them.
 
-That makes the two filter paths a fallback pair rather than a migration from one to the other: the
-relay's cache is the fast path (`docs/FILTER_CACHE.md`, 14 requests against 1,504 measured), and
-the tunnel's feed is what answers a range the cache does not hold. `neutrino.Config.SourceOnly`
-(nostrino `83d0069`) exists for the deployment that has no tunnel at all: it turns a cache miss
-into `the filter source does not cover heights X..Y` instead of a per-block fetch. It is not
-switched on here, and the reason is now the opposite of what it was: with a tunnel that answers,
-a miss is not a failure, and the cache floor (979,346 XBT against a 961,631 checkpoint) never has
-to be the client's problem.
+So the two paths do different things and neither replaces the other:
+
+| path | carries | failure mode |
+|---|---|---|
+| relay | deal events (kind 30340..30350), filter batches (kind 3050) | a missing batch costs a fetch from the node |
+| tunnel | headers, filters, blocks, broadcast | a missing tunnel costs a session |
+
+`neutrino.Config.SourceOnly` (nostrino `83d0069`) exists for a deployment that has no tunnel at
+all: it turns a cache miss into `the filter source does not cover heights X..Y` instead of a
+per-block fetch. It is not switched on here, and it should not be: with a tunnel that answers, a
+miss is not a failure, and the cache floor (979,346 XBT against a 961,631 checkpoint) never has to
+be the client's problem.
 
 **Job two, the Start9 package, is a decision rather than an edit.** The package's service holds
 the swap CLI, its identity, its persistence marker and its wallet mapping; twenty-eight actions
@@ -382,9 +386,10 @@ byte-identical to the node's (`docs/FILTER_CACHE.md`, section 10).
 Answered on 2026-12-01; the answers are applied above and recorded here so the reasoning is not
 lost.
 
-1. **Blocks and broadcast.** The tunnel is required only to maintain an updating feed of block
-   filters; the trade events are identified by the deal code. Not node mode, and not a tunnel that
-   keeps the blocks: the filters are what it is for.
+1. **Blocks and broadcast.** The tunnel stays as it was, blocks included: the gateway has to allow
+   fetching the blocks that hold the chain transaction data. What is gone is the tunnel's special
+   position for tracking trades, because trades are events addressed by the deal code. Not node
+   mode, and not a tunnel that has lost its filters.
 2. **Who publishes the listing refresh?** The app, while it is open. An atomic swap requires the
    client to be open for the duration of the offer, so a listing that expires because the client
    was closed is not a market losing an offer, it is an offer nobody could have taken.
@@ -413,10 +418,11 @@ Relay: nothing was built. Addressable replacement and NIP-40 refusal were alread
 now covered by `internal/relaycheck`.
 
 Backend split (section 5): the chain-data half is running (filter-indexed nodes, sidecars
-publishing, relay carrying 3050, client verifying). The tunnel is the filter feed, as answered on
-2026-12-01, so nothing is being taken out of it; `SourceOnly` is for a deployment that has no
-tunnel at all and is not used here. The Start9 half is being built as its own package,
-`blake-swap-filters`, rather than by gutting the engine package: see section 5.
+publishing, relay carrying 3050, client verifying). The tunnel is unchanged by all of this, as
+answered on 2026-12-01: it still serves headers, filters, blocks and broadcast, and the only thing
+that left it is the role of tracking trades. `SourceOnly` is for a deployment with no tunnel and
+is not used here. The Start9 half is being built as its own package, `blake-swap-filters`, rather
+than by gutting the engine package: see section 5.
 
 ## 10. Cut-over
 

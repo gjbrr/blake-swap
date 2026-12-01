@@ -49,8 +49,11 @@ func checkClient(t *testing.T, relay string) (*nostr.Client, *nostr.Key) {
 		Dialer: func(ctx context.Context, raw string) (nostr.Conn, error) {
 			return platform.DialWebSocket(ctx, raw)
 		},
-		Relays:  []string{relay},
-		Timeout: 20 * time.Second,
+		Relays: []string{relay},
+		// One minute, not the client's fifteen seconds: this check is run against a
+		// relay across the public internet as well as one on the same LAN, and a
+		// conformance check that fails on a slow path says nothing about the relay.
+		Timeout: 60 * time.Second,
 		AuthKey: key,
 	}, key
 }

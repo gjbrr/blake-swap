@@ -403,15 +403,31 @@ What is left:
 Three independent places say whether the cache is being used, and they do not depend on each
 other.
 
-**What the relay holds.** The sidecar's own record:
+**What the relay holds.** The sidecar's own record, and a reader that asks the relay itself:
 
 ```bash
 nostrino-filtercache -chain btc -data <data dir> -status
+nostrino-filtercheck   -chain btc -relay wss://swaprelay.smesh.lol -from 976831 -to 978334
 ```
 
-`start`, `published_to` and `batches` are the coverage. If `published_to` is behind the node's
-`getblockcount` by more than one poll interval, the sidecar is not reaching the node or the relay,
-and the log line above it says which.
+`start`, `published_to` and `batches` are the sidecar's view. If `published_to` is behind the
+node's `getblockcount` by more than one poll interval, it is not reaching the node or the relay,
+and the log line above it says which. `nostrino-filtercheck` is the other side of that: it asks
+the relay what a client would ask and prints how many heights came back, in how many requests, at
+what rate, and where the gaps are. Its answers today:
+
+```
+chain=btc relay=wss://swaprelay.smesh.lol asking for 976831..978334 (1504 heights)
+covered 1504 of 1504 in 1 request(s), 27.89 MiB in 1.867s (14.94 MiB/s)
+
+chain=btc relay=... asking for 970000..970100 (101 heights)
+covered 0 of 101 in 1 request(s), 0.00 MiB in 404ms (0.00 MiB/s)
+gaps: 101 height(s), first [970000 970001 970002 ...]
+```
+
+The one-request figure is the tool asking for the whole range at once; a wallet asks in windows
+and takes fourteen for the same range, which is the difference between the relay's throughput and
+the client's.
 
 **What the client did.** In the app's worker console, once per hundred-block window:
 

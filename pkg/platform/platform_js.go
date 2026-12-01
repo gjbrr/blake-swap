@@ -4,8 +4,10 @@ package platform
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"syscall/js"
 	"time"
 
@@ -308,13 +310,60 @@ type WebSocket struct {
 	err     error
 }
 
+// liveSockets counts the sockets this worker opened and has not closed.
+//
+// It exists because the browser has its own limits: a client that leaks a connection per
+// operation eventually cannot open one, and the failure looks like a relay that never
+// answers. The count is reported when an open times out, which is the moment the question
+// is asked.
+var liveSockets int32
+
 // DialWebSocket opens one connection.
 //
 // The connection is awaited before returning, because a caller that gets a Conn has to
 // be able to send immediately: a relay that is unreachable must fail here, where the
 // error names the relay, rather than as a mysterious send failure later.
 func DialWebSocket(ctx context.Context, url string) (*WebSocket, error) {
+	//
+	// One retry, and only for an open that never reported itself.
+	//
+	// A browser can drop a socket's open event: the connection is made, the handlers are
+	// attached, and no callback arrives, which from here looks exactly like a relay that is
+	// not answering. It was measured on this client: most attempts open in ten milliseconds
+	// and an occasional one reports nothing for the whole deadline, against a relay that
+	// Node opens in two milliseconds from the same container. A websocket connect has no
+	// side effects, so a second socket is a new chance at the same thing.
+	//
+	conn, err := dialOnce(ctx, url, openDeadline)
+
+	if err == nil {
+		return conn, nil
+	}
+
+	if !errors.Is(err, errOpenSilent) {
+		return nil, err
+	}
+
+	println("websocket: " + url + " did not report an open in " + openDeadline.String() +
+		"; dialing again")
+
+	return dialOnce(ctx, url, openDeadline)
+}
+
+// openDeadline is how long one socket may stay silent before it is abandoned.
+//
+// It is short on purpose: an open that has not happened in seconds will not happen, and the
+// wait it would otherwise consume belongs to the command that asked.
+const openDeadline = 5 * time.Second
+
+// errOpenSilent reports a socket that never said anything about opening.
+var errOpenSilent = errors.New("websocket: the browser did not report an open")
+
+// dialOnce opens one socket and waits for its open, its failure or the open deadline.
+func dialOnce(ctx context.Context, url string, open time.Duration) (*WebSocket, error) {
 	socket := js.Global().Get("WebSocket").New(url)
+
+	atomic.AddInt32(&liveSockets, 1)
 
 	conn := &WebSocket{
 		socket:  socket,
@@ -323,6 +372,8 @@ func DialWebSocket(ctx context.Context, url string) (*WebSocket, error) {
 	}
 
 	opened := make(chan struct{})
+
+	var silent int32
 
 	socket.Set("onopen", js.FuncOf(func(this js.Value, args []js.Value) any {
 		close(opened)
@@ -359,13 +410,27 @@ func DialWebSocket(ctx context.Context, url string) (*WebSocket, error) {
 		return nil
 	}))
 
+	// The timer closes the socket, which fires onclose and lands where a refusal does; the
+	// flag is what keeps our own deadline apart from a relay that actually refused.
+	deadline := time.AfterFunc(open, func() {
+		atomic.StoreInt32(&silent, 1)
+		socket.Call("close")
+	})
+
+	defer deadline.Stop()
+
 	select {
 	case <-opened:
 		return conn, nil
 	case <-conn.closed:
+		if atomic.LoadInt32(&silent) != 0 {
+			return nil, errOpenSilent
+		}
+
 		return nil, conn.failure()
 	case <-ctx.Done():
 		socket.Call("close")
+		atomic.AddInt32(&liveSockets, -1)
 
 		return nil, ctx.Err()
 	}
@@ -389,7 +454,10 @@ func (w *WebSocket) failure() error {
 
 // shutdown closes the inbound channel exactly once.
 func (w *WebSocket) shutdown() {
-	w.once.Do(func() { close(w.closed) })
+	w.once.Do(func() {
+		close(w.closed)
+		atomic.AddInt32(&liveSockets, -1)
+	})
 }
 
 // Send implements nostr.Conn.

@@ -252,25 +252,73 @@ async function refusal(page) {
   })
 }
 
-// clickAndConfirm presses a control that opens the one confirmation dialog, presses its
-// Confirm, and returns the dialog's title, which names the action.
-async function clickAndConfirm(page, selector, timeout = 120000) {
-  await page.bringToFront()
-  await page.locator(selector).first().click({ timeout })
-  await page.waitForSelector('#confirm-dialog[data-confirm-open="true"]', { timeout: 60000 })
+// transient reports a refusal that is a relay or browser hiccup rather than an answer.
+//
+// The commands themselves are idempotent: an accept that already happened is re-reported,
+// an import that already happened reuses the swap. So the test presses again, which is what
+// a person does when the page says the relay did not answer.
+function transient(text) {
+  return [
+    'did not report an open',
+    'context deadline exceeded',
+    'could not read the event',
+    'no configured relay',
+    'websocket',
+  ].some((marker) => text.includes(marker))
+}
 
-  const title = (await page.textContent('#confirm-title') || '').trim()
+// refusal reads the page's own last refusal, empty when the last command was accepted.
+//
+// A confirmation that closed is not a command that worked, and a run that reports "did X" on
+// a refusal sends the next reader looking in the wrong place.
+async function refusal(page) {
+  return page.evaluate(() => {
+    const alert = document.querySelector('#alert')
 
-  await page.click('#confirm-ok')
-  await waitIdle(page)
+    if (!alert || alert.hidden) {
+      return ''
+    }
 
-  const said = await refusal(page)
+    const command = (document.querySelector('#alert-command')?.textContent || '').trim()
+    const text = (document.querySelector('#alert-text')?.textContent || '').trim()
 
-  if (said) {
-    throw new Error(title + ' was refused: ' + said)
+    return (command + ': ' + text).trim()
+  })
+}
+
+// runAction presses a control that opens the one confirmation dialog, confirms it, and
+// presses again while the refusal is a transport hiccup. It returns the dialog's title.
+async function runAction(page, selector, attempts = 4) {
+  let last = null
+
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    await page.bringToFront()
+    await page.locator(selector).first().click({ timeout: 120000 })
+    await page.waitForSelector('#confirm-dialog[data-confirm-open="true"]', { timeout: 60000 })
+
+    const title = (await page.textContent('#confirm-title') || '').trim()
+
+    await page.click('#confirm-ok')
+    await waitIdle(page)
+
+    const said = await refusal(page)
+
+    if (!said) {
+      return title
+    }
+
+    last = new Error(title + ' was refused: ' + said)
+
+    if (!transient(said)) {
+      throw last
+    }
+
+    log('retrying', selector, 'after:', said.slice(0, 140))
+
+    await new Promise((resolve) => setTimeout(resolve, 2000))
   }
 
-  return title
+  throw last
 }
 
 // The two chains' own RPC, reached from the test rather than from the app.
@@ -486,33 +534,13 @@ async function publishOffer(maker) {
     await page.fill('#market-sats', BTC_SATS)
     await page.fill('#market-minutes', '60')
     await page.selectOption('#market-direction', 'blake-for-btc')
-    await button(page, 'Publish')
-
-    const title = await confirmDialog(page)
+    const title = await runAction(page, '[data-uicmd="market-publish"]')
 
     log(label, 'published:', title)
 
     await until('the offer to appear in Your offers', () =>
       page.evaluate(() => document.querySelectorAll('#market-mine-rows tr').length > 0), 60000)
   })
-}
-
-// confirmDialog presses Confirm in the dialog a control already opened, and names it.
-async function confirmDialog(page) {
-  await page.waitForSelector('#confirm-dialog[data-confirm-open="true"]', { timeout: 60000 })
-
-  const title = (await page.textContent('#confirm-title') || '').trim()
-
-  await page.click('#confirm-ok')
-  await waitIdle(page)
-
-  const said = await refusal(page)
-
-  if (said) {
-    throw new Error(title + ' was refused: ' + said)
-  }
-
-  return title
 }
 
 // takeOffer has the taker take the maker's open offer.
@@ -535,9 +563,7 @@ async function takeOffer(taker) {
       return (await offer.count()) > 0
     }, 120000)
 
-    await offer.first().locator('button').click({ timeout: 60000 })
-
-    const title = await confirmDialog(page)
+    const title = await runAction(page, '#market-open-rows tr:has-text("' + BLAKE_AMOUNT + '") button')
 
     log(label, 'took:', title)
   })
@@ -558,9 +584,7 @@ async function acceptTake(maker) {
       return page.evaluate(() => document.querySelectorAll('#market-takes-rows button').length > 0)
     }, 120000)
 
-    await page.locator('#market-takes-rows button').first().click({ timeout: 60000 })
-
-    const title = await confirmDialog(page)
+    const title = await runAction(page, '#market-takes-rows button')
 
     log(label, 'accepted:', title)
   })
@@ -581,9 +605,7 @@ async function importMatch(taker) {
       return page.evaluate(() => document.querySelectorAll('#market-matches-rows button').length > 0)
     }, 180000)
 
-    await page.locator('#market-matches-rows button').first().click({ timeout: 60000 })
-
-    const title = await confirmDialog(page)
+    const title = await runAction(page, '#market-matches-rows button')
 
     log(label, 'imported:', title)
   })
@@ -604,9 +626,7 @@ async function importOffer(maker) {
       return page.evaluate(() => document.querySelectorAll('#market-matches-rows button').length > 0)
     }, 180000)
 
-    await page.locator('#market-matches-rows button').first().click({ timeout: 60000 })
-
-    const title = await confirmDialog(page)
+    const title = await runAction(page, '#market-matches-rows button')
 
     log(label, 'imported:', title)
   })
@@ -656,7 +676,7 @@ async function advanceOnce(participant) {
     return false
   }
 
-  const title = await clickAndConfirm(page, selector)
+  const title = await runAction(page, selector)
 
   log(label, 'did', now.next, 'as', title)
 

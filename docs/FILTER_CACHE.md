@@ -370,10 +370,12 @@ What exists, where, and what it does:
 | public policy | `/etc/torly/policy/swaprelay.json` on the forge | done, verified by publishing |
 | coverage at 2026-12-01 | `btc` 976,831..978,331, `xbt` 979,346..984,354 | following the tip |
 
-Deployed 2026-12-01 from blake-swap `3adb023` and nostrino `fccd5d6`, with TinyGo 0.43.0:
-`page.wasm` 2,176,259 bytes (`8fbc9c49`) and `worker.wasm` 10,414,151 (`3a44c49f`). The same two files are served from both
+Deployed 2026-12-01 from blake-swap `81b0574` and nostrino `10b4a5a`, with TinyGo 0.43.0:
+`page.wasm` 2,176,259 bytes and `worker.wasm` 10,414,152. The same two files are served from both
 origins, `blake-swap.smesh.lol` and `swaprelay.smesh.lol`, so an operator cannot end up on one
-build while reading the other.
+build while reading the other; `sha256sum` both roots to confirm. The sizes are recorded rather
+than the digests because the digests change with every rebuild, and a document that chases them is
+a document that is wrong between builds.
 
 The relay origin serves the application itself: `TORLY_STATIC_DIR=/var/www/swaprelay` in
 `/etc/torly/swaprelay.env`, so the page, its worker, the relay it publishes to and the filter

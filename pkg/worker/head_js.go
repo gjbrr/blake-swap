@@ -10,6 +10,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"git.smesh.lol/nostrino/pkg/chain"
@@ -674,6 +675,7 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 	engine.BTCWatchWallet = "btc"
 	engine.Transport = &coord.NostrTransport{
 		Client: &nostr.Client{
+			Timeout: relayTimeout, DialTimeout: relayDialTimeout,
 			Dialer: d.dialer, Relays: relays, Cache: nostr.NewMemoryCache(), AuthKey: identity,
 		},
 		Identity: identity,
@@ -692,6 +694,33 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 	}
 
 	return engine, nil
+}
+
+// syncHeadChains advances both head chains to their tips.
+//
+// It is what the market domain calls before it builds a swap: a swap's locktimes are
+// absolute heights derived from this wallet's position, and a peer nets them against its
+// own height, so a head that is one block behind offers a window that is a block short and
+// the peer refuses it. A chain another command is syncing is left to that command; its
+// position is fresh anyway.
+func (d *engineDomain) syncHeadChains(ctx context.Context) {
+	if _, err := d.build(ctx); err != nil {
+		return
+	}
+
+	d.headMu.Lock()
+	dom := d.headDomain
+	d.headMu.Unlock()
+
+	if dom == nil {
+		return
+	}
+
+	for _, name := range []string{"btc", "blake"} {
+		if _, err := dom.Sync(name, 0); err != nil && !errors.Is(err, twdomain.ErrSyncInProgress) {
+			println("head catch-up " + name + ": " + err.Error())
+		}
+	}
 }
 
 // headService follows both chains for the life of the worker.
@@ -714,6 +743,10 @@ func (d *engineDomain) headService() {
 // It holds headMu for the whole pass, so a vault import or a new plan waits for
 // it instead of closing the wallet store it is writing to.
 func (d *engineDomain) syncHeadServiceOnce() {
+	if atomic.LoadInt32(&d.commanding) > 0 {
+		return
+	}
+
 	d.headMu.Lock()
 	defer d.headMu.Unlock()
 

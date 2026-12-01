@@ -60,7 +60,8 @@ func Domain(_ struct{}, ch Chans) {
 
 	// The market's connection is that dialer over the vault's relay list. Its accept path
 	// also needs the engine, because accepting a take creates a swap.
-	market := newMarketDomain(vault, dialer).withEngine(engine.build)
+	market := newMarketDomain(vault, dialer).withEngine(engine.build).
+		withCatchUp(engine.syncHeadChains)
 
 	// The settlement transport is the same dialer and the same relay list, with the
 	// seven message types the engine already knows how to build and check.

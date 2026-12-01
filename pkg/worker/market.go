@@ -50,11 +50,33 @@ type marketDomain struct {
 	engine func(ctx context.Context) (*swap.Engine, error)
 	// now is the clock, for evidence-based expiry decisions.
 	now func() time.Time
+	// syncCatchUp advances the chains a swap's timeouts will be built from. It is nil on a
+	// deployment that reads heights from a node, because a node is already at its tip.
+	//
+	// A swap's locktimes are absolute heights computed from this wallet's chain position,
+	// and the counterparty nets them against its own height. A head that is one block
+	// behind therefore offers a window that is already a block short, and the other side
+	// refuses it with a safety failure: the plan has to be built from the tip.
+	syncCatchUp func(context.Context)
 }
 
 // newMarketDomain builds the market domain over a vault and a dialer.
 func newMarketDomain(vault *vaultDomain, dialer nostr.Dialer) *marketDomain {
 	return &marketDomain{vault: vault, dialer: dialer, now: time.Now}
+}
+
+// withCatchUp returns the domain with the chain catch-up the accept path needs.
+func (d *marketDomain) withCatchUp(sync func(context.Context)) *marketDomain {
+	d.syncCatchUp = sync
+
+	return d
+}
+
+// catchUp advances the chains before a swap is built from their heights.
+func (d *marketDomain) catchUp(ctx context.Context) {
+	if d.syncCatchUp != nil {
+		d.syncCatchUp(ctx)
+	}
 }
 
 // withEngine returns the domain with the engine builder the accept path needs.
@@ -200,13 +222,82 @@ func (d *marketDomain) list(ctx context.Context, request proto.Request) proto.Re
 		}
 	}
 
+	//
+	// The maker's screen has to show the takes on its own offers, and the book read above
+	// cannot: a book is offers, cancellations and matches, and a take is none of those. The
+	// take is also not in any market filter, because a take only means something relative
+	// to the offer it names, so it is asked for by that offer's id.
+	//
+	// One round trip covers every open offer this participant made: the filter carries all
+	// of their ids, and each take is then validated against the offer it claims.
+	//
+	takes, err := d.takesOn(ctx, client, mine)
+
+	if err != nil {
+		return failed(request.Command, err)
+	}
+
 	relays, _ := d.relayList(ctx)
 
 	return withView(proto.Result{
 		Command: request.Command,
 		OK:      true,
 		Text:    read + "\n" + renderBrowserMarket(open, d.now().Unix()),
-	}, view.Market(read, relays, open, mine, nil, nil, nil, me))
+	}, view.Market(read, relays, open, mine, takes, nil, nil, me))
+}
+
+// takesOn reads the valid takes of this participant's open offers.
+//
+// A take names its offer in an e tag, so one filter with every open offer id answers the
+// whole screen. Everything the read returns is a candidate: TakesFor validates each one
+// against the offer's terms, direction, roles and slot, and a take that fails any of those
+// is not a take of that offer.
+func (d *marketDomain) takesOn(
+	ctx context.Context, client *nostr.Client, mine []marketflow.Entry,
+) ([]marketflow.TakeEntry, error) {
+	open := make([]marketflow.Entry, 0, len(mine))
+
+	ids := make([]string, 0, len(mine))
+
+	for _, entry := range mine {
+		if !entry.Open() {
+			continue
+		}
+
+		open = append(open, entry)
+		ids = append(ids, entry.EventID())
+	}
+
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
+	report, err := client.FetchReport(ctx, nostr.Filter{
+		Kinds: event.ReadingKinds(event.TypeMarketTake),
+		ETags: ids,
+		Limit: 200,
+	})
+
+	if err != nil {
+		return nil, err
+	}
+
+	for _, seen := range report.Events {
+		_ = client.Cache.Put(ctx, seen)
+	}
+
+	evidence := append([]event.Event{}, report.Events...)
+	evidence = append(evidence, cachedEvents(ctx, client.Cache)...)
+
+	var out []marketflow.TakeEntry
+
+	now := d.now()
+
+	for index := range open {
+		out = append(out, marketflow.TakesFor(&open[index].Offer, evidence, now)...)
+	}
+
+	return out, nil
 }
 
 // publish advertises one offer signed by this participant.
@@ -398,6 +489,7 @@ func (d *marketDomain) client(ctx context.Context) (*nostr.Client, error) {
 	}
 
 	client := &nostr.Client{
+		Timeout: relayTimeout, DialTimeout: relayDialTimeout,
 		Dialer: d.dialer,
 		Relays: relays,
 		Cache:  nostr.NewMemoryCache(),
@@ -790,6 +882,11 @@ func (d *marketDomain) matches(ctx context.Context, request proto.Request) proto
 
 // acceptTake turns a signed take into a swap, as the offer's maker.
 func (d *marketDomain) acceptTake(ctx context.Context, request proto.Request) proto.Result {
+	// The swap this creates has absolute timeouts built from the chain heights, so the
+	// chains are brought to their tips first: a plan built from a stale tip is a plan the
+	// counterparty refuses.
+	d.catchUp(ctx)
+
 	takeID := strings.ToLower(strings.TrimSpace(request.Args["take_id"]))
 
 	if len(takeID) != 64 {
@@ -867,6 +964,11 @@ func (d *marketDomain) acceptTake(ctx context.Context, request proto.Request) pr
 
 // acceptMatch imports the swap a market match binds, as the taker.
 func (d *marketDomain) acceptMatch(ctx context.Context, request proto.Request) proto.Result {
+	// The swap this creates has absolute timeouts built from the chain heights, so the
+	// chains are brought to their tips first: a plan built from a stale tip is a plan the
+	// counterparty refuses.
+	d.catchUp(ctx)
+
 	matchID := strings.ToLower(strings.TrimSpace(request.Args["match_id"]))
 
 	if len(matchID) != 64 {
@@ -918,6 +1020,11 @@ func (d *marketDomain) acceptMatch(ctx context.Context, request proto.Request) p
 // where the taker creates the secret against deadlines it derived itself — which is why it
 // is a separate command rather than a flag on the forward one.
 func (d *marketDomain) acceptReverseMatch(ctx context.Context, request proto.Request) proto.Result {
+	// The swap this creates has absolute timeouts built from the chain heights, so the
+	// chains are brought to their tips first: a plan built from a stale tip is a plan the
+	// counterparty refuses.
+	d.catchUp(ctx)
+
 	matchID := strings.ToLower(strings.TrimSpace(request.Args["match_id"]))
 
 	if len(matchID) != 64 {
@@ -970,6 +1077,11 @@ func (d *marketDomain) acceptReverseMatch(ctx context.Context, request proto.Req
 // fund. The state machine is shared with the CLI, including the crash window where his keys
 // are durable and his accept message never left.
 func (d *marketDomain) acceptReverseOffer(ctx context.Context, request proto.Request) proto.Result {
+	// The swap this creates has absolute timeouts built from the chain heights, so the
+	// chains are brought to their tips first: a plan built from a stale tip is a plan the
+	// counterparty refuses.
+	d.catchUp(ctx)
+
 	matchID := strings.ToLower(strings.TrimSpace(request.Args["match_id"]))
 
 	if len(matchID) != 64 {

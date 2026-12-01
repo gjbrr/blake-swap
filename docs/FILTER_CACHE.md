@@ -137,7 +137,10 @@ One process, one node, one relay list.
 - Backpressure: publish is `Publish` (waiting for the relay's OK) with exponential backoff and
   `-attempts` tries, then a non-zero exit so a supervisor restarts it with the watermark unmoved.
   A rate limit resolves inside the backoff; a policy refusal does not, and the operator sees the
-  relay's own words.
+  relay's own words. The policy's 20/s with a burst of 100 is not the binding constraint at
+  mainnet sizes: measured on the rig, 132 blocks went out as 50 batches in two seconds and 1,501
+  blocks as 472 batches with no refusal, because reading 3,000 filters from the node costs more
+  than publishing 472 events.
 - Catch-up: after the backfill it polls the tip every `-poll`.
 - It never reads from the cache, only from the node. A cache built from a cache would let one bad
   batch poison every client that trusts relays.
@@ -337,7 +340,7 @@ to do once a range is backfilled.
 | cache serves a filter that does not verify | `DoubleHashH` mismatch | dropped, and the peer fetches from that height |
 | cache serves another chain's batch | `Take` refuses on the first hash | nothing stored, peer fetches |
 | relay refuses the REQ (rate limit, down) | subscribe error | logged, peer fetches the range |
-| relay returns more events than the window | queue is sized at `MaxBlocks * 2` | the relay's overflow would be dropped, so the queue is not tight |
+| more events than the window names | queue is `neutrino.SourceMaxWindow * 3` | sized from the client's own window cap, with slack for a range published twice under different batch boundaries, which makes two events match one height. The relay drops rather than blocks when a queue fills, and a dropped event is a filter the peer serves instead |
 | sidecar behind the node | coverage status | clients fall back for the gap |
 | sidecar publishes a bad batch | its own node is the source, so this is a bug not an attack | clients reject it, nothing spreads |
 | event exceeds 128 KiB | `Encode` refuses before signing | the sidecar exits with the batch size that did not fit |

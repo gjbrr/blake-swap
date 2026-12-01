@@ -230,15 +230,19 @@ type Filters struct {
 }
 ```
 
-In `SyncFilters`, per range: the source is asked for a window of at most 100 heights, every filter
-it returns is checked with the existing `DoubleHashH` against the stored `FilterHash`, and the
-contiguous run from the current start is stored. The loop then re-cuts from the new start, so a
+In `SyncFilters`, per range: the source is asked for a window of heights, every filter it returns
+is checked with the existing `DoubleHashH` against the stored `FilterHash`, and the contiguous run
+from the current start is stored. The loop then re-cuts from the new start, so a
 run that covers part of the range leaves a contiguous remainder for the peer. The direct route is
 not removed and is not conditional: it fetches whatever the cache did not supply, which is also
 how a cache is proven wrong.
 
-The window is deliberate. A run is three to five filters, so asking for a thousand heights would
-hold twenty megabytes to use a hundred kilobytes: 100 heights is two megabytes at the tip.
+The window is a byte budget with a height cap: the first window is 100 heights because nothing is
+known yet, and after that the client aims at 2 MiB using the size of what it just received, capped
+at 400 heights. A fixed count is wrong for one of the two chains, and the measurement says which:
+5,014 fork blocks in 51 requests of about 213 KB each is 11.6 s of mostly latency, while the same
+shape on Bitcoin is bandwidth-bound. With the budget both chains take 14 requests, 2.4 s for the
+fork and 5.0 s for Bitcoin.
 
 The peer is dialed on the first range the cache does not cover, not at the top of the call, so a
 range the cache holds in full needs no gateway at all and a gateway lookup or connect failure
@@ -290,15 +294,20 @@ First over one window: 100 filters in 660 ms, zero dials, every filter byte for 
 Then over the entire covered range, which is the scan a wallet actually performs:
 
 ```
-node: 1504 filters 976831..978334, 27.9 MiB
-SyncFilters: stored=1504 bytes=29241678 in 4.399s (6.3 MiB/s)
-verify: matched=1504 missing=0 wrong=0 windows=16 dialed=0
+node: 1504 btc filters 976831..978334, 27.89 MiB
+SyncFilters: stored=1504 bytes=29241678 in 4.956s (5.63 MiB/s)
+verify: matched=1504 missing=0 wrong=0 windows=14 dialed=0
+
+node: 5014 xbt filters 979346..984359, 10.86 MiB
+SyncFilters: stored=5014 bytes=11383170 in 2.381s (4.56 MiB/s)
+verify: matched=5014 missing=0 wrong=0 windows=14 dialed=0
 ```
 
-Sixteen requests where the gateway route needs 1,504, four and a half seconds for a scan that
-would otherwise be 1,504 round trips through the tunnel at whatever the link's latency is. The
-cache turns a latency-bound operation into a bandwidth-bound one, which is the whole argument for
-it, now measured rather than asserted.
+Fourteen requests where the gateway route needs 1,504 and 5,014. The fork's numbers are the ones
+that justify the byte budget: the same scan took 51 requests and 11.6 s before the window followed
+the filter size, because a hundred heights of a 2.5 KB filter is a small answer and the round trip
+dominates. The cache turns a latency-bound operation into a bandwidth-bound one, which is the
+whole argument for it, now measured rather than asserted.
 
 Measured end to end on the rig, 2026-12-01:
 
@@ -358,8 +367,8 @@ What exists, where, and what it does:
 | public policy | `/etc/torly/policy/swaprelay.json` on the forge | done, verified by publishing |
 | coverage at 2026-12-01 | `btc` 976,831..978,331, `xbt` 979,346..984,354 | following the tip |
 
-Deployed 2026-12-01 from blake-swap `db75e2a` and nostrino `f3155a9`, with TinyGo 0.43.0:
-`page.wasm` 2,176,259 bytes (`8fbc9c49`) and `worker.wasm` 10,413,699 (`677b2698`). The same two files are served from both
+Deployed 2026-12-01 from blake-swap `3adb023` and nostrino `fccd5d6`, with TinyGo 0.43.0:
+`page.wasm` 2,176,259 bytes (`8fbc9c49`) and `worker.wasm` 10,414,151 (`3a44c49f`). The same two files are served from both
 origins, `blake-swap.smesh.lol` and `swaprelay.smesh.lol`, so an operator cannot end up on one
 build while reading the other.
 

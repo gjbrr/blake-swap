@@ -519,11 +519,13 @@ func PublishMatch(ctx context.Context, env *Env, takeID string) (MatchPublicatio
 
 	publishedAt := env.now().Unix()
 
-	expiration, err := record.MessageExpiry("market-match", publishedAt)
-
-	if err != nil {
-		return MatchPublication{}, err
-	}
+	//
+	// The match is a market act, so it gets the market's liveness window rather
+	// than the deal's: a week from signing, longer than the HTLCs the deal carries,
+	// so a participant who comes back after a settlement can still read what was
+	// agreed.
+	//
+	expiration := publishedAt + marketflow.MarketMessageSeconds
 
 	built, _, err := marketflow.BuildMatch(key, marketflow.BuildMatchOptions{
 		Offer:       *listed,

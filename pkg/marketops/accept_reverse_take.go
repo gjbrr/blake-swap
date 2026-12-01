@@ -140,7 +140,7 @@ func acceptReverseTake(
 		SwapID:      swapID,
 		BlakeAmount: terms.BlakeAmount,
 		BTCSats:     terms.BTCSats,
-		Expiration:  terms.ExpiresAt + marketflow.ActGraceSeconds,
+		Expiration:  reverseMatchExpiry(terms, publishedAt),
 		CreatedAt:   publishedAt,
 	})
 
@@ -282,4 +282,21 @@ func sameSelection(left, right map[string]any) bool {
 	}
 
 	return true
+}
+
+// reverseMatchExpiry is the market lifetime of a match whose deal has no timeouts
+// yet: a week from signing, never shorter than the listing it seals.
+//
+// In the reverse direction the maker is Bob and Alice's settlement offer, with its
+// block heights, has not arrived: there is no deal deadline to derive, so the match
+// gets the market's own liveness window, which is a week and longer than any HTLC
+// the deal can carry.
+func reverseMatchExpiry(terms *marketflow.ListedOffer, publishedAt int64) int64 {
+	expiry := publishedAt + marketflow.MarketMessageSeconds
+
+	if expiry < terms.ExpiresAt {
+		expiry = terms.ExpiresAt
+	}
+
+	return expiry
 }

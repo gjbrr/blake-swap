@@ -101,8 +101,8 @@ The value is derived from the deal, never from a constant:
 | kind | expiration | where it is computed |
 |---|---|---|
 | 30340 market listing | the offer's own `expires_at` | `marketflow.BuildOffer` |
-| 30341, 30342 market take, cancel | the listing's `expires_at` plus one hour | `marketflow.BuildTake`, `BuildCancel` |
-| 30343 market match | the deal's last timeout | `marketops` from the swap record |
+| 30341, 30342 market take, cancel | a week from signing, never before the listing expires | `marketflow.BuildTake`, `BuildCancel` |
+| 30343 market match | a week from signing | `marketops` at accept time |
 | 30344 settlement offer, 30345 accept | the deal's last timeout | `model.Swap.MessageExpiry` |
 | 30346, 30347 funded | the deal's last timeout | `model.Swap.MessageExpiry` |
 | 30348, 30349 claimed, 30350 refunded | `published_at` plus seven days | `model.Swap.MessageExpiry` |
@@ -112,11 +112,17 @@ the refund margin. A take and a cancel are signed before any deal exists: the li
 economics and a lifetime, not block heights, and the timeouts are agreed in the settlement offer
 after the match. There is nothing to derive from at that point.
 
-The rule that replaces it is the listing's own expiry plus `ActGraceSeconds` (one hour). A take
-can only be accepted while the listing is live and a match can only be made while it is live, so
-the grace covers a reader that is minutes behind, not a counterparty who is away for a day. The
-match is the exception, and it is not a correction: it is published at accept time, when the swap
-record exists, so it uses the deal's last timeout.
+The rule that replaces it was given rather than derived: **a week** for a take, a cancellation and
+a match, from the moment each is signed. The reason is the one that matters for a courtesy
+message: a market act has to outlive the HTLCs the deal it describes can carry, so a participant
+who comes back after a settlement can still read what was agreed. It is also the reason the
+listing keeps its maker's own `expires_at` instead: an atomic swap requires both clients to be
+open for the duration of the offer, so an offer whose client was closed is not a lost trade, it is
+a trade nobody was there to make.
+
+`marketflow.MarketMessageSeconds` is that week. A take is never given an expiry earlier than the
+listing it answers, which cannot happen while the week is longer than any listing lifetime and is
+checked anyway so that a longer listing cannot make its takes expire first.
 
 The deal's last timeout is `swap.created_at + blake_timeout_window_seconds`, which is the point at
 which both recovery paths are closed. Everything derived from the record uses it, and a message
@@ -259,21 +265,20 @@ It is two separate jobs that were being described as one.
 | relay | carries kind 3050 batches alongside the deal messages |
 | client | asks the relay first, and verifies every batch against its own filter header chain |
 
-The one thing that did not change is the tunnel's filter role, and that is the deliberate part:
-`neutrino.Config.SourceOnly` now exists (nostrino `83d0069`) and turns a cache miss into
-`the filter source does not cover heights X..Y` instead of one `getcfilters` per block over a
-connection that exists for headers, blocks and broadcast. It is **not switched on**, because the
-cache floor is above the app's checkpoint: XBT coverage starts at 979,346 and the fork checkpoint
-is 961,631, so a wallet restored from the checkpoint would meet a named failure where it used to
-meet a slow scan. The precondition for switching it on is a backfill of the gap:
+**The tunnel's remaining job is the filter feed, not its removal.** The first draft had this
+backwards: it said filters leave the tunnel and the tunnel keeps headers, blocks and broadcast.
+The direction is the other way round. The tunnel exists to maintain an updating feed of block
+filters, and the trade events do not need it at all, because they are identified by the deal code
+and carried by the relay.
 
-```
-nostrino-filtercache -chain blake -from 961631 ... -once    # 17,715 heights, about 34 MiB
-nostrino-filtercheck -chain blake -from 961631 ... -to 984388
-```
-
-Then `SourceOnly: true` in `pkg/worker/head_js.go` where the filter source is built, and the
-tunnel keeps headers, blocks and broadcast.
+That makes the two filter paths a fallback pair rather than a migration from one to the other: the
+relay's cache is the fast path (`docs/FILTER_CACHE.md`, 14 requests against 1,504 measured), and
+the tunnel's feed is what answers a range the cache does not hold. `neutrino.Config.SourceOnly`
+(nostrino `83d0069`) exists for the deployment that has no tunnel at all: it turns a cache miss
+into `the filter source does not cover heights X..Y` instead of a per-block fetch. It is not
+switched on here, and the reason is now the opposite of what it was: with a tunnel that answers,
+a miss is not a failure, and the cache floor (979,346 XBT against a 961,631 checkpoint) never has
+to be the client's problem.
 
 **Job two, the Start9 package, is a decision rather than an edit.** The package's service holds
 the swap CLI, its identity, its persistence marker and its wallet mapping; twenty-eight actions
@@ -284,22 +289,25 @@ runs swaps nor publishes filters, and it cannot be built or run anywhere in this
 is no StartOS host here, and the image would need a Go stage to build the sidecar against a pinned
 nostrino commit.
 
-So the package change is written down and not applied. The two options:
+So the package change is written down and not applied here. The two options:
 
 1. **Replace.** `main.ts` runs two sidecar subcontainers (one per chain) instead of the CLI; the
    CLI image stays for the operator actions, which keep working because they exec their own temp
-   subcontainer. File models gain `filterPublish` (relay URL, from heights, chain RPC selections);
-   actions gain `filterStatus` and lose nothing. The node requirement is `blockfilterindex=1`,
-   `peerblockfilters=1`, an index above the filter floor, and a cookie the sidecar can read.
+   subcontainer. File models gain a publisher config (relay URL, from heights, chain RPC
+   selections); actions gain a status report and lose nothing. The node requirement is
+   `blockfilterindex=1`, `peerblockfilters=1`, an index above the filter floor, and a cookie the
+   sidecar can read.
 2. **Add.** Leave this package alone and ship the sidecar as its own package that depends on the
    node provider. Smaller, reversible, and the engine package keeps working for whoever uses it.
 
-The first is what "the backend only provides filters" asks for. The second is what can be verified
-without a Start9 box. Neither is implemented here.
+Option 2 was chosen on 2026-12-01, and the package exists: `blake-swap-filters`, which runs one
+`nostrino-filtercache` per enabled chain, shares one identity between them, publishes to the
+relay named in its settings, and reports coverage and the identity a relay policy has to
+authorise. It typechecks and bundles against the StartOS SDK 2.0.9; it has not been run on a
+StartOS host, which is the one thing this workspace cannot do.
 
-What is unchanged and still true: filters are a demotion of the tunnel, not its removal. The
-tunnel keeps headers, blocks and broadcast, because the relay carries none of them and a browser
-that has matched a filter still has to fetch the block.
+What is unchanged and still true: a browser that has matched a filter still has to fetch the
+block, and the relay does not carry blocks.
 
 The destination beyond that is node mode: the app server owns one RPC connection per chain and the
 browser talks to it, so the tunnel disappears entirely. That is a larger change (the browser head
@@ -371,12 +379,15 @@ byte-identical to the node's (`docs/FILTER_CACHE.md`, section 10).
 
 ## 8. Open questions
 
-1. **Blocks and broadcast.** Does the tunnel keep them (the table above), or does the app move to
-   node mode and drop the tunnel? The first is a smaller change and leaves a gateway in the
-   deployment; the second is the destination and is a separate plan.
-2. **Who publishes the listing refresh?** The app on a timer while it is open, or an operator
-   action? A listing that silently expires because the app was closed is a market that empties
-   when people stop looking at it, which may be exactly right or exactly wrong.
+Answered on 2026-12-01; the answers are applied above and recorded here so the reasoning is not
+lost.
+
+1. **Blocks and broadcast.** The tunnel is required only to maintain an updating feed of block
+   filters; the trade events are identified by the deal code. Not node mode, and not a tunnel that
+   keeps the blocks: the filters are what it is for.
+2. **Who publishes the listing refresh?** The app, while it is open. An atomic swap requires the
+   client to be open for the duration of the offer, so a listing that expires because the client
+   was closed is not a market losing an offer, it is an offer nobody could have taken.
 3. **The claim observation window.** Claims and refunds are on-chain facts; the message is a
    courtesy. How long does the courtesy need to live for a counterparty that is offline? Set to
    seven days (`model.ClaimMessageSeconds`): long enough for a weekend and a restart, short enough
@@ -402,10 +413,10 @@ Relay: nothing was built. Addressable replacement and NIP-40 refusal were alread
 now covered by `internal/relaycheck`.
 
 Backend split (section 5): the chain-data half is running (filter-indexed nodes, sidecars
-publishing, relay carrying 3050, client verifying), and the switch that takes filters out of the
-tunnel exists and is off for a stated reason (`SourceOnly`, cache floor above the app's
-checkpoint). The Start9 package half is a decision between replacing and adding, written down in
-section 5 and not applied, because there is no StartOS host here to build or run against.
+publishing, relay carrying 3050, client verifying). The tunnel is the filter feed, as answered on
+2026-12-01, so nothing is being taken out of it; `SourceOnly` is for a deployment that has no
+tunnel at all and is not used here. The Start9 half is being built as its own package,
+`blake-swap-filters`, rather than by gutting the engine package: see section 5.
 
 ## 10. Cut-over
 

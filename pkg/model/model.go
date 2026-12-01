@@ -560,7 +560,7 @@ const ClaimMessageSeconds = 7 * 24 * 60 * 60
 // never see it.
 func (s Swap) MessageExpiry(messageType string, publishedAt int64) (int64, error) {
 	switch messageType {
-	case "offer", "accept", "blake-funded", "btc-funded", "market-match":
+	case "offer", "accept", "blake-funded", "btc-funded":
 		if s.BlakeTimeoutWindowSeconds == nil || *s.BlakeTimeoutWindowSeconds <= 0 {
 			//
 			// A record from before the timeout policy carried its own windows. The

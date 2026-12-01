@@ -19,14 +19,19 @@ const (
 	TakeTag   = "blake-swap-market-take"
 )
 
-// ActGraceSeconds is how long a take, a cancellation or a match stays readable
-// past the offer's own expiry.
+// MarketMessageSeconds is how long a take, a cancellation or a match stays
+// readable from the moment it was signed.
 //
-// A take can only be accepted while the offer is live, and a match can only be
-// made while it is live, so the grace covers a reader that is minutes behind and
-// a relay that is slow to answer, not a counterparty who is away for a day. A
-// cancellation of an expired offer is history, and the local cache keeps it.
-const ActGraceSeconds = 3600
+// A week, and the number is a decision rather than an arithmetic: a market act has
+// to outlive the HTLCs the deal it describes can carry, so that a participant who
+// comes back after a settlement can still read what was agreed, and it has to be
+// no longer, because the listing itself carries the trade's own deadline and an
+// expired listing is not made live again by a take that refers to it.
+//
+// A cancellation is the one exception to the length and not to the rule: it lives
+// the same week, because its job is to keep a withdrawn listing out of view until
+// the listing itself expires.
+const MarketMessageSeconds = 7 * 24 * 60 * 60
 
 // BuildCancelOptions is what a maker decides when withdrawing an offer.
 type BuildCancelOptions struct {
@@ -75,7 +80,7 @@ func BuildCancel(key *nostr.Key, opts BuildCancelOptions) (event.Event, market.C
 	expiry := opts.ExpiresAt
 
 	if expiry <= 0 {
-		expiry = createdAt + ActGraceSeconds
+		expiry = createdAt + MarketMessageSeconds
 	}
 
 	message := map[string]any{
@@ -223,7 +228,17 @@ func BuildTake(key *nostr.Key, opts BuildTakeOptions) (event.Event, market.Take,
 		slot = opts.Offer.EventID
 	}
 
-	expiry := opts.Offer.ExpiresAt + ActGraceSeconds
+	//
+	// A take lives a week from its own signature, and always beyond the listing it
+	// answers. The two rules cannot disagree in practice, because a take is only
+	// accepted while its listing is live, and the week is longer than any listing
+	// lifetime the market allows; the comparison is here so a longer listing cannot
+	// make its takes expire first.
+	//
+	expiry := createdAt + MarketMessageSeconds
+	if expiry < opts.Offer.ExpiresAt {
+		expiry = opts.Offer.ExpiresAt
+	}
 
 	tags := [][]string{
 		{"d", slot},

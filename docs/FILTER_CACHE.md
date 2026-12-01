@@ -383,3 +383,55 @@ What is left:
   is a claim that needs a browser.
 - A node on the forge, if the cache should not depend on the host that has the nodes today.
 - The same cache for blocks, which section 8 names and which needs the same measurement first.
+
+## 10. How to see it working
+
+Three independent places say whether the cache is being used, and they do not depend on each
+other.
+
+**What the relay holds.** The sidecar's own record:
+
+```bash
+nostrino-filtercache -chain btc -data <data dir> -status
+```
+
+`start`, `published_to` and `batches` are the coverage. If `published_to` is behind the node's
+`getblockcount` by more than one poll interval, the sidecar is not reaching the node or the relay,
+and the log line above it says which.
+
+**What the client did.** In the app's worker console, once per hundred-block window:
+
+```
+filter cache: 29 batches holding 101 filters for 976831..976930
+```
+
+`no batch for X..Y` means that window is outside the coverage: below `start`, above
+`published_to`, or on a relay that carries no cache for that chain. The gateway answers it, which
+is the pre-cache behaviour and costs nothing but round trips.
+
+**What crossed the wire.** The relay's access log records each WebSocket session's total bytes
+when it closes, so a scan is visible from the server side. This prints every session from the
+last hour that moved more than a megabyte:
+
+```bash
+python3 - <<'SNIP'
+import json, time
+now = time.time()
+with open("/var/log/caddy/swaprelay.smesh.lol.log", "rb") as f:
+    f.seek(0, 2); size = f.tell(); f.seek(max(0, size - 4_000_000))
+    for line in f.read().splitlines():
+        try:
+            e = json.loads(line)
+        except Exception:
+            continue
+        if now - (e.get("ts") or 0) < 3600 and (e.get("size") or 0) > 1_000_000:
+            print(round(now - e["ts"]), e["request"]["remote_ip"], e.get("size"))
+SNIP
+```
+
+A browser session that pulls tens of megabytes in seconds is a scan read from the cache. A
+session that stays under a megabyte while a wallet syncs is a scan read from the gateway.
+
+Expected numbers, from section 6: 1,504 blocks is sixteen requests and 28 MiB, about four and a
+half seconds on a link that delivers six megabytes a second. The same range through the gateway
+is 1,504 round trips.

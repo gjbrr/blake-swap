@@ -210,6 +210,11 @@ how a cache is proven wrong.
 The window is deliberate. A run is three to five filters, so asking for a thousand heights would
 hold twenty megabytes to use a hundred kilobytes: 100 heights is two megabytes at the tip.
 
+The peer is dialed on the first range the cache does not cover, not at the top of the call, so a
+range the cache holds in full needs no gateway at all and a gateway lookup or connect failure
+cannot fail a filter sync that did not need one. A wallet still needs the gateway for headers,
+which is where the tunnel belongs and where its cost actually is.
+
 `nostrino/pkg/filtercache` is the relay side of that interface: it asks the relay for the batches
 covering the window with `cfevents.Query`, decodes them, and returns the runs in height order.
 `pkg/worker/head_js.go` builds one per chain from the plan's relay, `jsws.Dial`, and
@@ -245,6 +250,12 @@ All of these exist and pass.
 - `nostrino/cmd/nostrino-filtercache`: batches tile the range with no gap and no repeat; a restart
   publishes nothing already published; two runs over the same range produce identical ids; a
   batch stays inside the content cap.
+
+The full client path was then run against the production relay, not a fixture: a store anchored
+one block below height 976,831 with the filter hashes those 100 real filters commit to, the relay
+as the filter source, and a dialer that refuses every connection. `SyncFilters` stored all 100
+filters in 660 ms with zero dials and every stored filter was byte for byte the node's. That is
+the client's own code, its own store and its own verification, reading the live relay.
 
 Measured end to end on the rig, 2026-12-01:
 

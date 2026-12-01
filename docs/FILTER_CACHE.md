@@ -376,8 +376,9 @@ What exists, where, and what it does:
 | public policy | `/etc/torly/policy/swaprelay.json` on the forge | done, verified by publishing |
 | coverage at 2026-12-01 | `btc` 976,831..978,331, `xbt` 979,346..984,354 | following the tip |
 
-Deployed 2026-12-01 from blake-swap `81b0574` and nostrino `10b4a5a`, with TinyGo 0.43.0:
-`page.wasm` 2,176,259 bytes and `worker.wasm` 10,414,152. The same two files are served from both
+Deployed 2026-12-01: the running wasm was built from blake-swap `80197e7` and nostrino
+`d4d2e52`, with TinyGo 0.43.0. `page.wasm` is 2,176,259 bytes and `worker.wasm` 10,413,592; both
+later commits in either tree are documentation and tests and change neither module. The same two files are served from both
 origins, `blake-swap.smesh.lol` and `swaprelay.smesh.lol`, so an operator cannot end up on one
 build while reading the other; `sha256sum` both roots to confirm. The sizes are recorded rather
 than the digests because the digests change with every rebuild, and a document that chases them is

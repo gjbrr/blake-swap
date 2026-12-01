@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+#
+# Measure BIP157 compact filter sizes on a node that has a block filter index.
+#
+# The numbers size everything in docs/FILTER_CACHE.md: the batch size, the
+# event count, the storage estimate and the backfill time.
+#
+# Filter sizes grow with the number of scripts spent in a block, so the answer
+# depends on the range: an early block is a few hundred bytes and a busy tip
+# block is kilobytes. Sample every step blocks and report the distribution
+# rather than one number.
+#
+# Usage:
+#   scripts/filter-size-survey <bitcoin-cli> <datadir> <from> <to> [step]
+#
+# Example:
+#   scripts/filter-size-survey ~/s/bitcoin-core/bin/bitcoin-cli ~/.bitcoin-core 960000 978300 100
+#
+# Sizes are printed one per line as "<height> <bytes>" on stdout; the summary
+# goes to stderr so `> sizes.txt` keeps the raw data.
+
+set -uo pipefail
+
+CLI="${1:?bitcoin-cli path}"
+DATADIR="${2:?datadir}"
+FROM="${3:?first height}"
+TO="${4:?last height}"
+STEP="${5:-100}"
+
+cli() { "$CLI" -datadir="$DATADIR" "$@"; }
+
+info="$(cli getblockchaininfo)" || { echo "cannot reach the node at $DATADIR" >&2; exit 2; }
+
+tip="$(sed -n 's/^ *"blocks": \([0-9]*\).*/\1/p' <<<"$info" | head -1)"
+chain="$(sed -n 's/^ *"chain": "\([a-z]*\)".*/\1/p' <<<"$info" | head -1)"
+
+if [[ -z "$tip" ]]; then
+    echo "could not read the block height from getblockchaininfo" >&2
+    exit 2
+fi
+
+if (( TO > tip )); then
+    echo "clamping the last height to the node tip $tip" >&2
+    TO="$tip"
+fi
+
+echo "chain=$chain tip=$tip range=$FROM..$TO step=$STEP" >&2
+
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT
+
+h="$FROM"
+while (( h <= TO )); do
+    hash="$(cli getblockhash "$h")" || { echo "no block at $h" >&2; break; }
+    # The filter comes back as hex, so the byte count is half the hex length.
+    hex="$(cli getblockfilter "$hash" | sed -n 's/^ *"filter": "\([0-9a-f]*\)".*/\1/p')"
+    if [[ -z "$hex" ]]; then
+        echo "no filter for $h (blockfilterindex off?)" >&2
+        exit 2
+    fi
+    printf '%s %s\n' "$h" $(( ${#hex} / 2 )) | tee -a "$tmp"
+    h=$(( h + STEP ))
+done
+
+if [[ ! -s "$tmp" ]]; then
+    echo "no samples collected" >&2
+    exit 2
+fi
+
+awk '
+{
+    n++; s += $2; a[n] = $2
+}
+END {
+    for (i = 2; i <= n; i++) {
+        v = a[i]
+        for (j = i - 1; j >= 1 && a[j] > v; j--) a[j + 1] = a[j]
+        a[j + 1] = v
+    }
+    med = (n % 2) ? a[(n + 1) / 2] : int((a[n / 2] + a[n / 2 + 1]) / 2)
+    i95 = int(n * 0.95); if (i95 < 1) i95 = 1
+    printf "n=%d mean=%d median=%d p95=%d max=%d min=%d\n", n, s / n, med, a[i95], a[n], a[1]
+}
+' function_of_q=1 "$tmp" >&2

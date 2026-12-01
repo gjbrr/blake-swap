@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"git.smesh.lol/nostrino/pkg/chain"
+	"git.smesh.lol/nostrino/pkg/filtercache"
 	"git.smesh.lol/nostrino/pkg/idbstore"
 	"git.smesh.lol/nostrino/pkg/jsws"
 	"git.smesh.lol/nostrino/pkg/neutrino"
@@ -297,6 +298,19 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 
 		println("head " + name + ": chain store open")
 
+		//
+		// The relay caches compact filters for the chains it carries, and a cached
+		// filter is one the gateway does not have to serve. Turning the cache on is
+		// not a trust decision: neutrino checks every filter against the filter hash
+		// this client's own header chain commits to, so a cache that is wrong is a
+		// cache that costs a fallback fetch. A head with no relay simply has no cache.
+		//
+		filterSource, closeFilters := openFilterCache(plan.Relay, chainProfileName(name, plan.Network))
+
+		if closeFilters != nil {
+			d.headShutdown = append(d.headShutdown, closeFilters)
+		}
+
 		if d.headStores == nil {
 			d.headStores = map[string]any{}
 		}
@@ -357,6 +371,7 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 					d.reportThrottled(name, phase+" "+name+" at "+
 						itoa(tip)+" ("+itoa(filters)+" filters)")
 				},
+				FilterSource: filterSource,
 			})
 
 			if err != nil {
@@ -904,6 +919,39 @@ func (d *engineDomain) headStatus(ctx context.Context, request proto.Request) pr
 	return withView(proto.Result{
 		Command: request.Command, OK: true, Text: strings.Join(lines, "\n"),
 	}, proto.SetupView{Heights: heights, ProxyHealthy: true})
+}
+
+// openFilterCache points one chain's filter source at the relay's cache.
+//
+// The returned source is nil when there is no relay to ask, which is the normal
+// case for a head dialed by a direct ws:// peer: the gateway answer is then the
+// whole story and neutrino's own peer route does all the work. The second return
+// is the shutdown for the connections, nil when nothing was opened.
+func openFilterCache(relayURL, chainName string) (neutrino.FilterSource, func()) {
+	relayURL = strings.TrimSpace(relayURL)
+
+	if relayURL == "" || strings.TrimSpace(chainName) == "" {
+		return nil, nil
+	}
+
+	cache, err := filtercache.New(filtercache.Config{
+		Chain:  chainName,
+		Relays: []string{relayURL},
+		Dial:   func(url string) (relay.Transport, error) { return jsws.Dial(url) },
+		Logf: func(format string, args ...any) {
+			println("filter cache: " + fmt.Sprintf(format, args...))
+		},
+	})
+
+	if err != nil {
+		println("head: no filter cache (" + err.Error() + ")")
+
+		return nil, nil
+	}
+
+	println("head " + chainName + ": reading compact filters from " + relayURL + " when it has them")
+
+	return cache.Filters, cache.Close
 }
 
 // dialPeer opens the chain-data connection a head follows. A gateway URI is

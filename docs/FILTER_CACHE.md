@@ -24,20 +24,44 @@ fetch. The relay's position is the same as the gateway's: it can deny service, n
 
 ## 0. Measure before sizing anything
 
-Filter size sets the batch size, the event count, the storage estimate and the backfill time.
-It has not been measured. One command on a filter-indexed node:
+Measured 2026-12-01 with `scripts/filter-size-survey` against the two mainnet nodes on the rig
+host: Bitcoin Core 30.3 at height 978,329 for `btc`, and Bitcoin Knots v29.4.3 with the BLAKE2b
+hardfork at 984,346 for `blake`. Sizes are the byte length of `getblockfilter`'s `filter` field,
+sampled every 500 blocks except where the step says 20.
 
-```bash
-for h in $(seq 970000 100 984000); do
-  hash=$(bitcoin-cli getblockhash $h)
-  bitcoin-cli getblockfilter $hash | jq -r .filter | wc -c
-done | sort -n | awk '{a[NR]=$1} END {print "n="NR, "median="a[int(NR/2)], "p95="a[int(NR*0.95)], "max="a[NR]}'
-```
+| chain | range | step | n | min | median | mean | p95 | max |
+|---|---|---|---|---|---|---|---|---|
+| btc | 200,000..202,000 | 500 | 5 | 832 | 1,061 | 1,499 | 2,360 | 2,398 |
+| btc | 500,000..502,500 | 500 | 6 | 20,750 | 27,667 | 27,226 | 30,925 | 31,609 |
+| btc | 700,000..702,500 | 500 | 6 | 15,793 | 27,074 | 25,298 | 31,244 | 34,481 |
+| btc | 900,000..902,500 | 500 | 6 | 7 | 20,084 | 19,147 | 31,280 | 32,847 |
+| btc | 961,631..978,300 | 500 | 34 | 872 | 21,396 | 19,736 | 31,863 | 34,042 |
+| btc | 968,329..978,329 | 20 | 501 | 4 | 19,876 | 19,164 | 35,817 | 39,956 |
+| blake | 961,631..984,300 | 500 | 46 | 9 | 1,185 | 2,191 | 5,879 | 13,444 |
+| blake | 974,346..984,346 | 20 | 501 | 12 | 2,132 | 2,562 | 6,024 | 11,419 |
 
-Divide by two for bytes (hex). Record mean, median, p95 and max for both chains, and the same
-over an early range, because old blocks are small and tip blocks are not.
+The size steps up by an order of magnitude after 2015 and then stays flat: a modern block's filter
+is around 20 KiB, the 95th percentile is 36 KiB, and the maximum over 10,000 sampled blocks is
+40 KiB. The 7-byte and 4-byte samples are real: an empty block's filter holds one element, the
+coinbase output script.
 
-Deliverable: a table in this document. Everything in steps 1 to 4 depends on it.
+What the numbers decide:
+
+- **Batch size is a byte budget, not a count.** An event body of 73,728 bytes (98,304 after
+  base64) holds 3 to 5 `btc` filters at the tip and about 35 `blake` ones. A fixed count would
+  either overflow the relay's 128 KiB ceiling on a busy block or waste nine tenths of the event
+  on a block from 2012.
+- **One event per 3.7 blocks at the `btc` tip**, so 10,000 blocks is about 2,700 events carrying
+  192 MB of filters, 256 MB after base64. `blake` is 26 MB, 34 MB after base64, about 340 events.
+  That is the storage a relay takes on, and it is the headline: the cache saves round trips, not
+  bytes. The direct route downloads the same 192 MB, one block at a time.
+- **Round trips are what it saves.** The peer route is one `getcfilters` per block: 10,000 round
+  trips for 10,000 blocks, which through a tunnel at 100 ms each is 17 minutes of nothing but
+  latency. The cache answers 100 blocks per REQ (the client's window), so the same range is 100
+  requests, and the filters inside a response arrive as fast as the socket delivers them.
+- **A backfill from the checkpoint is not a 40-second job.** 16,700 `btc` blocks is about 4,500
+  events, which at 20 events/s of publish rate is nearly four minutes of publishing, over 33,000
+  node RPCs to read the filters in the first place.
 
 ## 1. Wire format: `nostrino/pkg/cfevents`
 
@@ -45,60 +69,88 @@ One implementation of encode, decode and verify, used by both the sidecar and th
 second implementation of the same format is how the two ends drift.
 
 ```go
-// Event is one batch of filters, as published to a relay.
+// Build one batch.
 type Batch struct {
-    Chain   string            // "btc", "blake": the chain profile name
-    From    uint32            // first height in the batch
-    BlockAt map[uint32]string // height -> block hash, hex, for the batch's first and last
+    Chain   string            // "btc", "xbt": the chain profile name
+    From    uint32            // height of Filters[0]
+    At      int64             // created_at: the last block's header time
+    Hashes  []chainhash.Hash  // the filter hash each height commits to
     Filters [][]byte          // the filters, in height order
-    Headers [][32]byte        // filter headers for the same heights
 }
 
-func Encode(batch Batch) (event.Event, error)
-func Decode(e event.Event) (Batch, error)
-func (b Batch) Verify(headers func(height uint32) ([32]byte, bool)) ([]Filter, error)
+func (b *Batch) Add(hash chainhash.Hash, filter []byte) error
+func (b *Batch) Encode() (nostr.Event, error)
+func Decode(e *nostr.Event) (Batch, error)
+func (b *Batch) Take(committed func(uint32) (chainhash.Hash, bool)) (map[uint32][]byte, error)
+func Query(chain string, from, to uint32) nostr.Filter
 ```
 
 Layout:
 
-- kind: one new kind, fixed as a constant in the package. 30334 is proposed; it must not
-  collide with the kinds the market or the gateway already use (30333, 23194-23199).
-- tags: `["chain","btc"]`, `["from","961631"]`, `["to","961731"]`, and
-  `["h","<height>","<blockhash>"]` for the first and last height of the batch.
-- content: a single base64 blob of `[u32 count][per filter: u32 length][32-byte header][bytes]`.
-  Base64 because the event body is JSON and the relay caps it at `TORLY_MAX_EVENT_BYTES`.
+- kind 3050, a regular kind, clear of the kinds the market and the gateway use (30333,
+  23194-23199). It cannot be addressable: a kind in 30000..39999 is stored under
+  (kind, pubkey, d-tag), so every batch one producer published would replace the last one. The
+  first real run did exactly that, publishing three batches and keeping the third, with the relay
+  answering `replaced: a newer event was already stored` for the others.
+- tags: `["c","btc"]` once, `["from","961631"]`, `["to","961634"]`, and `["h","961631"]` for
+  every height in the batch.
+- content: base64 of `[u32 count][per filter: u32 length][32-byte filter hash][bytes]`.
+- body budget 73,728 bytes, which is 98,304 after base64 and leaves 32 KiB of the relay's 128 KiB
+  event ceiling for the tags, id, pubkey and signature. `MaxBlocks` caps a batch at 200 heights so
+  the tag list cannot outgrow that slack when the filters are tiny.
 
-The filter headers travel with the filters so a batch is self-checking for a client that holds
-its own headers, and usable as a starting point for one that accepts a checkpoint.
+Two choices here were forced by how a relay actually matches, and both are worth stating because
+the obvious design is unusable:
+
+**Every height is tagged, and the tags are single letters.** A NIP-01 filter matches tag values
+exactly and only for single-letter tag names, so a batch that named its first and last height
+could only be found by asking for everything since the range's first block time and discarding
+almost all of it: at mainnet sizes that is megabytes to answer a question about five blocks. With
+a tag per height the client asks `{"#c":["btc"],"#h":["961631",...,"961634"]}` and a relay returns
+exactly the batches that contain those blocks. `Query` builds that filter so the two ends cannot
+disagree about it.
+
+**The filter hash travels, not the filter header.** A filter header is `SHA256d(filter hash ||
+previous filter header)`, so it carries no information the hash does not, and the hash is the
+value the client already holds per height: it is what `filterheader` peels down to. The client
+therefore compares like with like, and a batch is self-checking without a second lookup.
 
 ## 2. Sidecar: `cmd/nostrino-filtercache`
 
 One process, one node, one relay list.
 
-- Inputs: `-node <rpc url>` (needs `blockfilterindex`), `-chain <name>`, `-relay <url>` (repeatable),
-  `-key <hex>` for its identity, `-from <height>` (default: the chain profile's checkpoint),
-  `-data <dir>` for progress and an outbox.
-- Loop: for each height with a filter it has not published, `getblockfilter <hash>`, accumulate
-  until the batch fills (batch size from step 0), publish, record the height as done.
-- Determinism: `created_at` is the last block's header time, so the same batch always produces
-  the same event id. A restart cannot publish a duplicate, and a relay that already holds the
-  event answers `duplicate:` and costs nothing.
-- Backpressure: publish rate is bounded by the relay policy. With 5/s burst 20 and 200 batches
-  for 20,000 blocks, a backfill is about 40 seconds; unbounded batches, 66 minutes. Batch size
-  is the knob.
-- Catch-up: it follows the tip after the backfill, one batch per new block group.
-- It never reads from the cache, only from the node. A cache built from a cache would let one
-  bad batch poison every client that trusts relays.
+- Inputs: `-node <rpc url>` (with `-cookie` or credentials in the URL), `-chain <profile>`,
+  `-relay <url>` (repeatable), `-from <height>`, `-data <dir>` (progress and identity),
+  `-poll` for the tip interval, `-once` for a single pass, `-status` for coverage.
+- `-from` defaults to the profile's checkpoint, which is the lowest height a light client can
+  verify. A chain with no checkpoint (Bitcoin has none: only the fork's history is pinned) starts
+  at the node's tip on the first run, because publishing every filter since genesis is a different
+  program and has not been sized.
+- Loop: for each height past the watermark, `getblockhash` then `getblockfilter`, `Batch.Add`
+  until it returns `ErrFull`, then `created_at` from `getblockheader` of the last block, encode,
+  sign, publish, and record the watermark.
+- Determinism: `created_at` is the last block's header time, so the same run rebuilds the same
+  event ids. A restart cannot publish a duplicate, and a relay that already holds one answers
+  `duplicate:` for the price of one frame.
+- The outbox is the watermark. A batch that was built but not published is rebuilt from the node
+  on the next pass, which costs a few RPCs and cannot diverge from what was published.
+- Backpressure: publish is `Publish` (waiting for the relay's OK) with exponential backoff and
+  `-attempts` tries, then a non-zero exit so a supervisor restarts it with the watermark unmoved.
+  A rate limit resolves inside the backoff; a policy refusal does not, and the operator sees the
+  relay's own words.
+- Catch-up: after the backfill it polls the tip every `-poll`.
+- It never reads from the cache, only from the node. A cache built from a cache would let one bad
+  batch poison every client that trusts relays.
 
 Deliverable: a binary that fills the relay for one chain, plus `-status` printing coverage
-(lowest and highest published height, count, last error).
+(lowest and highest published height, batches, last error).
 
 ## 3. Relay policy
 
 One rule per relay, added to the swap relay policy on the forge and to the rig's copy:
 
 ```json
-{"kinds": [30334], "require_auth": true, "authors": ["<sidecar pubkey>"],
+{"kinds": [3050], "require_auth": true, "authors": ["<sidecar pubkey>"],
  "rate": {"per_second": 20, "burst": 100}}
 ```
 
@@ -107,7 +159,14 @@ plausible-looking batches, and a client that falls back on a bad batch spends a 
 find out. Rate above the default because the point is a backfill.
 
 The read side needs nothing: `TORLY_MAX_LIMIT=2000` per REQ and `TORLY_QUERY_PER_SEC=10` are
-already enough for 200 events per 20,000 blocks.
+already enough, because a REQ now covers a hundred blocks rather than one event.
+
+Status: the rule is in the rig relay's policy (`~/.config/torly/swaprelay.json` on the rig host)
+and the sidecar publishes through it. It is **not** in the forge's relay policy: the forge has no
+filter-indexed mainnet node, because the `bitcoind` instances there were stopped by instruction,
+and a rule that guards a key no process holds is a rule that hides the missing half of the
+deployment. The forge needs, in this order: a mainnet node with `blockfilterindex=1`, a sidecar
+identity, and then this rule with that identity's pubkey.
 
 ## 4. Client integration
 
@@ -118,23 +177,33 @@ live. A source above neutrino would have to re-implement the verification.
 // Config gains one optional field.
 type Config struct {
     ...
-    // FilterSource, when set, is asked for filters before the peer is. Anything it returns is
-    // verified against the stored filter headers and dropped if it does not match; the rest is
-    // fetched from the peer as it is now.
-    FilterSource func(ctx context.Context, from, to uint32) ([][]byte, [][32]byte, error)
+    FilterSource FilterSource
+}
+
+// FilterSource supplies compact filters from somewhere other than the peer.
+type FilterSource func(ctx context.Context, from, to uint32) ([]Filters, error)
+
+// Filters is one contiguous run of compact filters.
+type Filters struct {
+    From    uint32
+    Filters [][]byte
 }
 ```
 
-In `SyncFilters`, per range: if `FilterSource` is set, call it for the missing sub-ranges, verify
-each returned filter with the existing `DoubleHashH` check, `store.PutFilter` the ones that pass,
-count the rest as misses, then fetch the remainder from the peer as today. The direct route is
+In `SyncFilters`, per range: the source is asked for a window of at most 100 heights, every filter
+it returns is checked with the existing `DoubleHashH` against the stored `FilterHash`, and the
+contiguous run from the current start is stored. The loop then re-cuts from the new start, so a
+run that covers part of the range leaves a contiguous remainder for the peer. The direct route is
 not removed and is not conditional: it fetches whatever the cache did not supply, which is also
 how a cache is proven wrong.
 
-The wasm wiring in `pkg/worker/head_js.go` supplies the source: dial the same relay the head
-already uses, `relay.Subscribe` with the batch kind and a height range, decode with
-`pkg/cfevents`, return the filters. `nostrino/pkg/relay` and `pkg/jsws` already do this in the
-browser, so no new transport.
+The window is deliberate. A run is three to five filters, so asking for a thousand heights would
+hold twenty megabytes to use a hundred kilobytes: 100 heights is two megabytes at the tip.
+
+`nostrino/pkg/filtercache` is the relay side of that interface: it asks the relay for the batches
+covering the window with `cfevents.Query`, decodes them, and returns the runs in height order.
+`pkg/worker/head_js.go` builds one per chain from the plan's relay, `jsws.Dial`, and
+`chainProfileName`, and hands `cache.Filters` to `neutrino.Config`.
 
 ## 5. Order and dependencies
 
@@ -150,25 +219,51 @@ Step 4 is testable before step 2 exists, against a relay filled by a test fixtur
 
 ## 6. Tests
 
-- `pkg/cfevents`: round-trip encode/decode; a batch whose header does not match its filter is
-  rejected by `Verify`; a batch with a truncated content blob is rejected.
-- `neutrino.SyncFilters` with a `FilterSource` that returns a wrong filter: the wrong one is
-  dropped and the peer supplies the right one, so the scan completes.
-- The same with a source that returns nothing: behaviour identical to no source at all.
-- Sidecar: two runs over the same range produce identical event ids.
-- Sidecar: a range already published is skipped on restart.
+All of these exist and pass.
+
+- `pkg/cfevents`: round trip, including that the same batch encodes to the same event id twice; a
+  corrupted filter is dropped by `Take` and the untouched ones kept; a batch from another chain is
+  refused whole; a truncated body is refused; a body whose count disagrees with its tags is
+  refused; `Query` matches the batches it was built for and no others; `Add` stops at the budget.
+- `neutrino`: a run the source supplies is stored and advances the tip; a wrong filter stops the
+  run at that height and the tip does not move past it; a run starting above the request stores
+  nothing; several runs are consumed in order; an empty source and a failed source both leave the
+  store untouched; the window is bounded.
+- `filtercache`: stored runs come back in ascending order; the REQ names the chain and every
+  height; another chain's batch is ignored; an undecodable event is skipped and the rest kept; an
+  empty relay is a miss and not an error; the second relay is used when the first fails.
+- `cmd/nostrino-filtercache`: batches tile the range with no gap and no repeat; a restart
+  publishes nothing already published; two runs over the same range produce identical ids; a
+  batch stays inside the content cap.
+
+Measured end to end on the rig, 2026-12-01:
+
+- The sidecar published heights 978,320..978,331 in four batches (90.2, 68.3, 91.4 and 10.8 KiB)
+  through the rig relay with auth on, and `-status` reported `published_to: 978331, batches: 4`.
+- A reader asked the relay for those twelve heights with `cfevents.Query` and got all twelve
+  filters back in four runs, byte for byte identical to what `getblockfilter` returns on the node
+  itself, in 1.05 s and one REQ. That is the whole path: node, sidecar, relay tag index, client
+  query, decode.
+- The same run found the addressable-kind bug, which no unit test could have: the relay kept one
+  batch out of three and refused the rest with `replaced`.
+
+Not yet exercised end to end: a browser head reading a range back from the relay. That needs a
+cache covering the head's whole scan window rather than twelve blocks, and it is the first thing
+to do once a range is backfilled.
 
 ## 7. Failure modes
 
 | failure | observable | behaviour |
 |---|---|---|
 | cache has no batch for a range | source returns nothing | peer fetches it, as today |
-| cache serves a filter that does not verify | `DoubleHashH` mismatch | dropped, counted, peer fetches it |
-| relay refuses the REQ (rate limit) | subscribe error | logged, peer fetches the range |
+| cache serves a filter that does not verify | `DoubleHashH` mismatch | dropped, and the peer fetches from that height |
+| cache serves another chain's batch | `Take` refuses on the first hash | nothing stored, peer fetches |
+| relay refuses the REQ (rate limit, down) | subscribe error | logged, peer fetches the range |
+| relay returns more events than the window | queue is sized at `MaxBlocks * 2` | the relay's overflow would be dropped, so the queue is not tight |
 | sidecar behind the node | coverage status | clients fall back for the gap |
 | sidecar publishes a bad batch | its own node is the source, so this is a bug not an attack | clients reject it, nothing spreads |
-| event exceeds 128 KiB | publish refused by the relay | batch size reduction (step 0) |
-| relay down | dial error | direct route only, no action needed |
+| event exceeds 128 KiB | `Encode` refuses before signing | the sidecar exits with the batch size that did not fit |
+| node is not the profile's chain | genesis mismatch at startup | refused before anything is published |
 
 ## 8. What this does not fix
 

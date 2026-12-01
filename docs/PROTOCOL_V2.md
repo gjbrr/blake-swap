@@ -157,7 +157,10 @@ market traffic from notes. After this change the policy is a kind list:
   {"kinds": [30344, 30345, 30346, 30347, 30348, 30349, 30350],
    "rate": {"per_second": 5, "burst": 20}},
   {"kinds": [30333], "require_auth": true, "authors": ["<gateway>"]},
-  {"kinds": [3050], "require_auth": true, "authors": ["<sidecar>"]}
+  {"kinds": [23197], "require_auth": true, "authors": ["<gateway>"]},
+  {"kinds": [23196], "rate": {"per_second": 100, "burst": 400}},
+  {"kinds": [3050], "require_auth": true, "authors": ["<sidecar>"]},
+  {"kinds": [5], "require_auth": true, "rate": {"per_second": 5, "burst": 20}}
 ]}
 ```
 
@@ -175,6 +178,46 @@ The policy lives outside this repository, in `/etc/torly/policy/swaprelay.json` 
 host, because it is the deployment's rule about who may use its resources. The rules above are
 what the deployment runs; the file is not copied here, because a copy that drifts is worse than a
 pointer.
+
+### The events on this relay that are not deal messages
+
+The relay carries three kinds of traffic, and the first draft of this document accounted for one
+of them. The other two are not protocol messages and must not be given deal semantics: they have
+no deal, no expiry, and their reader trusts arithmetic or a pinned author rather than a
+counterparty.
+
+**Chain data: kind 3050.** One event is one batch of BIP157 compact filters, published by the
+filter sidecar.
+
+- It is a **regular** kind, not addressable, and that is not a preference. An addressable kind
+  keeps one slot per `(kind, author, d)`, so every batch would replace the last: the first real
+  run of the sidecar published three batches and the relay kept the third, answering "replaced: a
+  newer event was already stored". Batches accumulate, deduplicate by event id, and the sidecar's
+  `created_at` per height is deterministic, so re-publishing a covered height is the same event.
+- Tags are `c` for the chain and `h` for **every** height in the batch. A Nostr filter matches tag
+  values, not ranges, so a batch that named only its first and last height could only be found by
+  fetching everything and discarding most of it. `nostrino/pkg/cfevents` is the format both ends
+  use, and `docs/FILTER_CACHE.md` is its specification.
+- **No `expiration`.** This is the one place where "nothing historical" is wrong: the filter is
+  the chain's own history, and deleting it deletes the cache. Retention belongs to the relay's
+  policy, not to the message.
+- It is trusted by arithmetic, not by authorship. The sidecar's key is pinned because anyone who
+  can write batches can make every client spend a round trip on a batch that does not match the
+  chain it claims, but even that key cannot forge one: every filter's hash is committed by the
+  filter header chain the client verified against its own checkpoint. The relay can withhold a
+  batch; it cannot change one.
+- Its size is not a note's size. `cfevents.MaxContent` is 96 KiB and a batch may cover 200
+  heights, which is why this relay's event ceiling is 131072 bytes rather than a few KiB.
+
+**Tunnel frames and gateway presence: kinds 23196, 23197, 30333.** The tunnel's frames and the
+gateway's presence record. The app never parses them as protocol messages; they are pinned by
+author because a gateway is the only thing that may speak for its own tunnel. If filters leave
+the tunnel (section 5), 23197 stops carrying them, which is the only change these kinds see.
+
+So the policy has four groups rather than one: deal messages by kind, chain data by kind and
+author, transport by kind and author, and deletions. After the migration none of them needs a tag
+predicate on kind 1, which is the point of the change.
+
 
 ## 4. What the client does differently
 
@@ -201,42 +244,66 @@ after expiry. A listing edited after its expiry is a new listing, which is corre
 
 ## 5. The backend split
 
-Today the Start9 package runs the engine and a Knots node for BLAKE, with an external Core RPC for
-BTC. The web app runs a head that dials a gateway over a Nostr tunnel, and that gateway loads the
-chain through public P2P peers, one `getcfilters` per block.
+The first draft of this section described a Start9 package that does not exist. It said the
+package runs a gateway for the web app. It does not: `blake-swap-startos` is an operator-driven
+CLI package with twenty-eight actions and no network interfaces at all, and the browser app dials
+a nostrino gateway that runs elsewhere. The split is therefore not a rearrangement of one package.
+It is two separate jobs that were being described as one.
 
-Target shape:
+**Job one, the chain data, is done.** The shape the plan asked for is running:
 
-| component | before | after |
-|---|---|---|
-| Start9 node | chain data for the app through a gateway | RPC with `blockfilterindex=1`, read by the sidecar |
-| Start9 package | engine, node, relay identity | node, sidecar, relay identity for publishing filters |
-| filter cache sidecar | runs beside the relay on the rig host | runs beside the node, or beside the relay reading the node's RPC |
-| relay | messages, gateway rendezvous | messages, filters, gateway rendezvous for what is left |
-| gateway / tunnel | headers, filters, blocks, broadcast | headers, blocks, broadcast (no filters) |
+| component | state |
+|---|---|
+| node | a filter-indexed node per chain, both indices synced (`getindexinfo`: 978,357 BTC and 984,388 XBT on 2026-12-01) |
+| sidecar | `nostrino-filtercache` per chain, publishing batches to the relay; coverage 976,831..978,357 BTC (498 batches) and 979,346..984,388 XBT (194 batches) |
+| relay | carries kind 3050 batches alongside the deal messages |
+| client | asks the relay first, and verifies every batch against its own filter header chain |
 
-The split is therefore a demotion, not a removal: filters leave the tunnel, and the tunnel keeps
-the three things the relay does not carry. This is the honest reading of "the backend only
-provides filters", and it is the only one that does not leave the browser with no way to fetch a
-block it has matched.
+The one thing that did not change is the tunnel's filter role, and that is the deliberate part:
+`neutrino.Config.SourceOnly` now exists (nostrino `83d0069`) and turns a cache miss into
+`the filter source does not cover heights X..Y` instead of one `getcfilters` per block over a
+connection that exists for headers, blocks and broadcast. It is **not switched on**, because the
+cache floor is above the app's checkpoint: XBT coverage starts at 979,346 and the fork checkpoint
+is 961,631, so a wallet restored from the checkpoint would meet a named failure where it used to
+meet a slow scan. The precondition for switching it on is a backfill of the gap:
 
-The alternative, and the one to take if the app is to be hosted centrally rather than served to
-browsers, is node mode: the app server owns one RPC connection per chain and the browser talks to
-the app server. Then the tunnel disappears entirely and Start9 provides RPC and nothing else. That
-is a larger change (the browser head becomes a server-mediated client) and it belongs in its own
-plan, but it is the destination this split points at.
+```
+nostrino-filtercache -chain blake -from 961631 ... -once    # 17,715 heights, about 34 MiB
+nostrino-filtercheck -chain blake -from 961631 ... -to 984388
+```
 
-Requirements the sidecar places on the node, which Start9's package must meet:
+Then `SourceOnly: true` in `pkg/worker/head_js.go` where the filter source is built, and the
+tunnel keeps headers, blocks and broadcast.
 
-- `blockfilterindex=1` and `peerblockfilters=1`, and the index synced. A node without the index
-  answers `getblockfilter` with an empty result and the sidecar stops with a named error.
-- RPC credentials that the sidecar can read: the cookie file is enough, and it is what the rig
-  uses.
-- The genesis check the sidecar already performs: pointing it at the wrong chain is refused before
-  anything is published.
-- A filter floor. The sidecar's default is the profile's checkpoint, which for the fork is
-  961,631; a node that has pruned or rebuilt its index below the current coverage will publish a
-  hole, and the sidecar's `-status` is the only place that shows it.
+**Job two, the Start9 package, is a decision rather than an edit.** The package's service holds
+the swap CLI, its identity, its persistence marker and its wallet mapping; twenty-eight actions
+depend on that service having run. Making the package "only provide filters" means replacing its
+service with the sidecar, and the sidecar needs the node's RPC, an identity key of its own, and a
+relay URL, none of which the package has today. Half of that change leaves a package that neither
+runs swaps nor publishes filters, and it cannot be built or run anywhere in this workspace: there
+is no StartOS host here, and the image would need a Go stage to build the sidecar against a pinned
+nostrino commit.
+
+So the package change is written down and not applied. The two options:
+
+1. **Replace.** `main.ts` runs two sidecar subcontainers (one per chain) instead of the CLI; the
+   CLI image stays for the operator actions, which keep working because they exec their own temp
+   subcontainer. File models gain `filterPublish` (relay URL, from heights, chain RPC selections);
+   actions gain `filterStatus` and lose nothing. The node requirement is `blockfilterindex=1`,
+   `peerblockfilters=1`, an index above the filter floor, and a cookie the sidecar can read.
+2. **Add.** Leave this package alone and ship the sidecar as its own package that depends on the
+   node provider. Smaller, reversible, and the engine package keeps working for whoever uses it.
+
+The first is what "the backend only provides filters" asks for. The second is what can be verified
+without a Start9 box. Neither is implemented here.
+
+What is unchanged and still true: filters are a demotion of the tunnel, not its removal. The
+tunnel keeps headers, blocks and broadcast, because the relay carries none of them and a browser
+that has matched a filter still has to fetch the block.
+
+The destination beyond that is node mode: the app server owns one RPC connection per chain and the
+browser talks to it, so the tunnel disappears entirely. That is a larger change (the browser head
+becomes a server-mediated client) and belongs in its own plan.
 
 ## 6. Migration
 
@@ -334,11 +401,11 @@ Client, in this repository:
 Relay: nothing was built. Addressable replacement and NIP-40 refusal were already there and are
 now covered by `internal/relaycheck`.
 
-Backend split (section 5): not done. This is the remaining work in this plan, it lives in
-`blake-swap-startos` and `nostrino`, and it is a deployment change rather than a protocol one:
-the node serves `blockfilterindex`, the sidecar publishes filters, and the Start9 package stops
-running the engine. Until it is done the tunnel keeps its filter fallback, which
-`docs/FILTER_CACHE.md` already made the slow path.
+Backend split (section 5): the chain-data half is running (filter-indexed nodes, sidecars
+publishing, relay carrying 3050, client verifying), and the switch that takes filters out of the
+tunnel exists and is off for a stated reason (`SourceOnly`, cache floor above the app's
+checkpoint). The Start9 package half is a decision between replacing and adding, written down in
+section 5 and not applied, because there is no StartOS host here to build or run against.
 
 ## 10. Cut-over
 

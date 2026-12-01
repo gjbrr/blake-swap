@@ -72,3 +72,9 @@ bin/
 
 # A stray `go build ./cmd/server` output at the repository root.
 /server
+
+# Compiled binaries belong in bin/, not in the tree: a go build at the repository root
+# writes one named after the package, and one of those was committed by accident.
+/v2check
+/blake-swap-cli
+/blake-swap-relay

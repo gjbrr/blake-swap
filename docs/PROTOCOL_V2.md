@@ -276,11 +276,16 @@ after expiry. A listing edited after its expiry is a new listing, which is corre
 
 ## 5. The backend split
 
-The first draft of this section described a Start9 package that does not exist. It said the
-package runs a gateway for the web app. It does not: `blake-swap-startos` is an operator-driven
-CLI package with twenty-eight actions and no network interfaces at all, and the browser app dials
-a nostrino gateway that runs elsewhere. The split is therefore not a rearrangement of one package.
-It is two separate jobs that were being described as one.
+The first draft of this section had the direction of the split wrong. It said filters leave the
+tunnel and the tunnel keeps headers, blocks and broadcast. The answer on 2026-12-01 is the other
+way round: the tunnel stays exactly as it is, blocks included, because a client that has matched
+a filter still has to fetch the block that holds the transaction it cares about. What is gone is
+the tunnel's *other* job, the one it never should have had: a special position for tracking
+trades. Trades are events now, identified by the deal code, and the relay carries them.
+
+The gateway also lives on the Start9 box, which is the second correction. The package there is
+where the nostrino gateway runs, so the filter publisher belongs beside it rather than in a
+package of its own; the standalone package was built and then removed once that was clear.
 
 **Job one, the chain data, is done.** The shape the plan asked for is running:
 
@@ -330,12 +335,34 @@ So the package change is written down and not applied here. The two options:
 2. **Add.** Leave this package alone and ship the sidecar as its own package that depends on the
    node provider. Smaller, reversible, and the engine package keeps working for whoever uses it.
 
-Option 2 was chosen on 2026-12-01, and the package exists at
-`https://git.smesh.lol/blake-swap-filters`: it runs one `nostrino-filtercache` per enabled
-chain, shares one identity between them, publishes to the relay named in its settings, and
-reports coverage and the identity a relay policy has to authorise. It typechecks and bundles
-against the StartOS SDK 2.0.9; it has not been run on a StartOS host, which is the one thing
-this workspace cannot do.
+Neither option is what happened, because the question had a wrong premise. The
+gateway belongs in this package: `blake-swap-startos` is where the nostrino gateway
+runs, so the publisher joins it rather than shipping as a second package with its own
+dependency, volume and key to authorise. The standalone package was built, then
+removed once the premise was corrected.
+
+So `blake-swap-startos` (commit `7acc8e1`) now runs three kinds of process:
+
+| daemon | what it is | key the relay policy needs |
+|---|---|---|
+| `blake-swap` | the existing swap CLI, unchanged | the participant's own identity |
+| `gateway` | `nostrino-bridge`, one tunnel per enabled chain | authorise kind 30333 |
+| `filters-<chain>` | `nostrino-filtercache`, one per enabled chain | authorise kind 3050 |
+
+The two identities are separate on purpose: one key for both roles would work at the
+relay and would make the roles indistinguishable in a policy. Both are shown, with
+each chain's coverage, by the Publisher Status action, and both are configured in
+`config/publisher.json`, which is seeded with the shape a single box with the fork's
+node can run today (BLAKE through the dependency bridge, Bitcoin off until an
+operator names a node that serves it).
+
+The gateway needs the node's peer-to-peer address, not its RPC: it is a P2P proxy,
+and the package's file model says so by asking for `p2p` per chain. That is the one
+place the provider's exposure matters, and a chain with no P2P address gets no
+gateway rather than an announcement for a tunnel that cannot open.
+
+It typechecks and bundles against the StartOS SDK 2.0.9. It has not been run on a
+StartOS host, which is the one thing this workspace cannot do.
 
 What is unchanged and still true: a browser that has matched a filter still has to fetch the
 block, and the relay does not carry blocks.

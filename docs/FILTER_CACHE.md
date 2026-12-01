@@ -161,12 +161,22 @@ find out. Rate above the default because the point is a backfill.
 The read side needs nothing: `TORLY_MAX_LIMIT=2000` per REQ and `TORLY_QUERY_PER_SEC=10` are
 already enough, because a REQ now covers a hundred blocks rather than one event.
 
-Status: the rule is in the rig relay's policy (`~/.config/torly/swaprelay.json` on the rig host)
-and the sidecar publishes through it. It is **not** in the forge's relay policy: the forge has no
-filter-indexed mainnet node, because the `bitcoind` instances there were stopped by instruction,
-and a rule that guards a key no process holds is a rule that hides the missing half of the
-deployment. The forge needs, in this order: a mainnet node with `blockfilterindex=1`, a sidecar
-identity, and then this rule with that identity's pubkey.
+Status: the rule is in both relay policies. The rig relay has one for the test sidecar key, and
+the public swap relay (torly-swap on the forge) has one for the production key
+`19f98b264291a0aa694b96ec83e7e06396429545085f26017674549b167fd1a3`, added 2026-12-01 with
+`per_second: 20, burst: 100`.
+
+The sidecar runs on the host that holds the nodes, as two user units, publishing to
+`wss://swaprelay.smesh.lol`:
+
+- `filtercache-btc`: the `btc` chain, node RPC on 8432, data in the `prod-btc` directory.
+- `filtercache-blake`: the `xbt` chain, node RPC on 8332, the same identity, data in `prod-blake`.
+
+That placement is the compromise the deployment forced: the forge has no filter-indexed node, and
+a sidecar needs one, so the cache is built where the node is and published over the network. The
+consequence is that the cache only advances while that host and its nodes are up. A gap is a
+range the client fetches from the gateway exactly as before, so the failure is a slow scan and
+never a wrong one. Moving the cache to the forge is a node decision, not a code one.
 
 ## 4. Client integration
 
@@ -275,3 +285,35 @@ to do once a range is backfilled.
 Fetching a *block* for a matched filter is still one node request per match, and that was the
 last failure before this plan: a block read timing out at 60 seconds through the tunnel. If
 block availability matters, it is the next cache, and it needs the same measurement first.
+
+## 9. Status after execution
+
+What exists, where, and what it does:
+
+| piece | location | state |
+|---|---|---|
+| measurements | section 0, `scripts/filter-size-survey` | done, both chains |
+| wire format | `nostrino/pkg/cfevents` | done, 8 tests |
+| sidecar | `nostrino/cmd/nostrino-filtercache` | done, 8 tests, `-status` reports coverage |
+| relay source | `nostrino/pkg/filtercache` | done, 8 tests |
+| client seam | `nostrino/pkg/neutrino` `Config.FilterSource` | done, 7 tests |
+| head wiring | `pkg/worker/head_js.go` | done, builds under TinyGo |
+| rig policy | rig relay policy file | done, verified by publishing |
+| public policy | `/etc/torly/policy/swaprelay.json` on the forge | done, verified by publishing |
+| coverage at 2026-12-01 | `btc` 976,831..978,331, `xbt` 979,346..984,354 | following the tip |
+
+Deployed 2026-12-01: `web/page.wasm` 2,176,259 bytes and `web/worker.wasm` 10,409,125 bytes, both
+built from commit `804e230` with TinyGo 0.43.0. The artifacts they replaced were 3,229,301 and
+11,576,454 bytes, and a clean build of the commit they were served alongside produces 2,176,237
+bytes, so those files did not correspond to any commit in the repository: about four thousand
+symbols of code that is not in git were being served. Both new modules instantiate and start
+under node against the loader before reaching their first host call, which is as far as a
+non-browser can take them.
+
+What is left:
+
+- A first browser scan that reads from the cache. The roll-out is transparent by construction
+  (the source is consulted before the peer and falls back to it), but "it works in the browser"
+  is a claim that needs a browser.
+- A node on the forge, if the cache should not depend on the host that has the nodes today.
+- The same cache for blocks, which section 8 names and which needs the same measurement first.

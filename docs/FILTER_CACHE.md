@@ -282,10 +282,23 @@ All of these exist and pass.
   batch stays inside the content cap.
 
 The full client path was then run against the production relay, not a fixture: a store anchored
-one block below height 976,831 with the filter hashes those 100 real filters commit to, the relay
-as the filter source, and a dialer that refuses every connection. `SyncFilters` stored all 100
-filters in 660 ms with zero dials and every stored filter was byte for byte the node's. That is
-the client's own code, its own store and its own verification, reading the live relay.
+one block below height 976,831 with the filter hashes those filters commit to, the relay as the
+filter source, and a dialer that refuses every connection.
+
+First over one window: 100 filters in 660 ms, zero dials, every filter byte for byte the node's.
+
+Then over the entire covered range, which is the scan a wallet actually performs:
+
+```
+node: 1504 filters 976831..978334, 27.9 MiB
+SyncFilters: stored=1504 bytes=29241678 in 4.399s (6.3 MiB/s)
+verify: matched=1504 missing=0 wrong=0 windows=16 dialed=0
+```
+
+Sixteen requests where the gateway route needs 1,504, four and a half seconds for a scan that
+would otherwise be 1,504 round trips through the tunnel at whatever the link's latency is. The
+cache turns a latency-bound operation into a bandwidth-bound one, which is the whole argument for
+it, now measured rather than asserted.
 
 Measured end to end on the rig, 2026-12-01:
 

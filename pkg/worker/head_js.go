@@ -305,7 +305,14 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 		// this client's own header chain commits to, so a cache that is wrong is a
 		// cache that costs a fallback fetch. A head with no relay simply has no cache.
 		//
-		filterSource, closeFilters := openFilterCache(plan.Relay, chainProfileName(name, plan.Network))
+		//
+		// The cache tag is the profile's own name, not the name the application calls
+		// the chain. A sidecar writes profile.Name, and the application's name is not
+		// always the profile's: "blake" is "xbt", and a testnet head asks for
+		// "testnet" while the profile is "testnet3". Resolving the alias here means
+		// one spelling reaches the cache, whichever one the plan was sealed with.
+		//
+		filterSource, closeFilters := openFilterCache(plan.Relay, source.Name)
 
 		if closeFilters != nil {
 			d.headShutdown = append(d.headShutdown, closeFilters)

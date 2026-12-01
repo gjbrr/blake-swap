@@ -3,6 +3,7 @@ package worker
 import (
 	"testing"
 
+	"git.smesh.lol/nostrino/pkg/chain"
 	"git.smesh.lol/tinywallet/pkg/mnemonic"
 	"git.smesh.lol/tinywallet/pkg/wallet"
 )
@@ -56,5 +57,34 @@ func TestTwoChainsOnePhraseGiveDifferentAddresses(t *testing.T) {
 	// mainnet Bitcoin address, or a wallet sending to it sends to the wrong chain.
 	if btc[:3] != "bc1" {
 		t.Fatalf("btc address = %q, want a bc1 address", btc)
+	}
+}
+
+// TestCacheTagIsTheProfileName: the filter cache is tagged with the chain profile's own name,
+// and the head asks with whatever chainProfileName gives for the app's chain and network. Those
+// are two different spellings for the same chain wherever the application abbreviates: the
+// application calls the fork "blake" and the profile is "xbt", and a testnet head names
+// "testnet" while the profile is "testnet3".
+//
+// Resolving the alias before the cache is asked for keeps one spelling in the tags. This pins
+// the invariant so a new network name cannot quietly make the cache unreachable.
+func TestCacheTagIsTheProfileName(t *testing.T) {
+	cases := []struct{ app, network, want string }{
+		{"btc", "mainnet", "btc"},
+		{"blake", "mainnet", "xbt"},
+		{"btc", "regtest", "regtest"},
+		{"blake", "regtest", "regtest"},
+		{"btc", "testnet", "testnet3"},
+	}
+
+	for _, tc := range cases {
+		profile, err := chain.ByName(chainProfileName(tc.app, tc.network))
+		if err != nil {
+			t.Fatalf("%s on %s: %v", tc.app, tc.network, err)
+		}
+
+		if profile.Name != tc.want {
+			t.Fatalf("%s on %s resolves to profile %q, want %q", tc.app, tc.network, profile.Name, tc.want)
+		}
 	}
 }

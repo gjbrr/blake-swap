@@ -330,11 +330,12 @@ So the package change is written down and not applied here. The two options:
 2. **Add.** Leave this package alone and ship the sidecar as its own package that depends on the
    node provider. Smaller, reversible, and the engine package keeps working for whoever uses it.
 
-Option 2 was chosen on 2026-12-01, and the package exists: `blake-swap-filters`, which runs one
-`nostrino-filtercache` per enabled chain, shares one identity between them, publishes to the
-relay named in its settings, and reports coverage and the identity a relay policy has to
-authorise. It typechecks and bundles against the StartOS SDK 2.0.9; it has not been run on a
-StartOS host, which is the one thing this workspace cannot do.
+Option 2 was chosen on 2026-12-01, and the package exists at
+`https://git.smesh.lol/blake-swap-filters`: it runs one `nostrino-filtercache` per enabled
+chain, shares one identity between them, publishes to the relay named in its settings, and
+reports coverage and the identity a relay policy has to authorise. It typechecks and bundles
+against the StartOS SDK 2.0.9; it has not been run on a StartOS host, which is the one thing
+this workspace cannot do.
 
 What is unchanged and still true: a browser that has matched a filter still has to fetch the
 block, and the relay does not carry blocks.

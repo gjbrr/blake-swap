@@ -179,6 +179,46 @@ async function marker(page, attribute, value, timeout = 60000) {
   )
 }
 
+// The two chains' own RPC, reached from the test rather than from the app.
+//
+// Funding a wallet is something a person does from another wallet, so the test does it
+// from each node's own wallet: the address the page showed is the address paid, and no
+// call reaches into the client. The URLs are the compose service names, the credentials
+// are the compose file's, and the wallet is the one mine.sh creates.
+const RPC_URL = {
+  btc: process.env.BTC_RPC || 'http://btc:18443',
+  blake: process.env.XBT_RPC || 'http://xbt:18443',
+}
+
+async function rpc(chain, method, params = []) {
+  const base = RPC_URL[chain]
+
+  if (!base) {
+    throw new Error('no RPC endpoint for ' + chain)
+  }
+
+  const auth = Buffer.from(
+    (process.env.RPC_USER || 'e2e') + ':' + (process.env.RPC_PASSWORD || 'e2e'),
+  ).toString('base64')
+
+  const response = await fetch(base + '/wallet/' + (process.env.RPC_WALLET || 'e2e'), {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: 'Basic ' + auth,
+    },
+    body: JSON.stringify({ jsonrpc: '1.0', id: chain, method, params }),
+  })
+
+  const body = await response.json()
+
+  if (body.error) {
+    throw new Error(chain + ' ' + method + ': ' + (body.error.message || JSON.stringify(body.error)))
+  }
+
+  return body.result
+}
+
 // flow is the swap flow.
 async function flow(page) {
   log('network', NETWORK, 'relay', RELAY_URL)
@@ -258,53 +298,130 @@ async function flow(page) {
     // and the veil it raises is what a click would hit.
   })
 
-  await step('wait for the chain to verify', async () => {
-    // The head writes progress and then a result into #head-out, in a wording this test
-    // does not own. So the wait is for the text to settle: unchanged across three polls
-    // and not the initial placeholder. What it says is then reported, and the assertion
-    // is that it said something final at all.
-    const settled = await page.evaluate(async () => {
-      const out = () => (document.querySelector('#head-out')?.textContent || '').trim()
+  await step('wait for the wallet read', async () => {
+    // The page switches to the swap view and reads the wallets as soon as the head is
+    // configured, and that read is the one command that cannot succeed without a built
+    // head and a live gateway for each chain. Its marker is the assertion: a head that
+    // was stored but never verified leaves the marker false and this step times out,
+    // which is the failure the earlier text-only check could not see.
+    await marker(page, 'data-wallets-loaded', 'true', 600000)
 
-      let previous = ''
-      let stable = 0
+    const head = await page.evaluate(() =>
+      (document.querySelector('#head-out')?.textContent || '').trim(),
+    )
 
-      for (let i = 0; i < 240; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 500))
+    log('head:', head)
 
-        const text = out()
+    await showView(page, 'Swap')
+    await shot(page, 'wallets')
+  })
 
-        if (text !== '' && text === previous) {
-          stable++
-        } else {
-          stable = 0
-        }
+  const cards = await step('read both deposit addresses', async () => {
+    // The cards are the only place a browser wallet can learn where to receive coins,
+    // so this reads them through the document exactly as a person would, and refuses a
+    // card that is blank. The bech32 prefix is the one the head was configured with.
+    const read = await page.evaluate(() => {
+      const text = (id) => (document.querySelector('#' + id)?.textContent || '').trim()
 
-        previous = text
-
-        if (stable >= 3 && text !== 'not configured') {
-          return text
-        }
+      return {
+        btcAddress: text('wallet-address-btc'),
+        blakeAddress: text('wallet-address-blake'),
+        btcBalance: text('wallet-balance-btc'),
+        blakeBalance: text('wallet-balance-blake'),
       }
-
-      return out()
     })
 
-    log('head:', settled)
+    log('cards:', JSON.stringify(read))
 
-    if (!settled.startsWith('head configured: ' + NETWORK)) {
-      throw new Error('the head was not configured for ' + NETWORK + ': ' + settled)
-    }
-
-    // Both chains, both through the gateway: a head that verified one chain is a head
-    // that will fail at funding time, which is later and more expensive.
-    for (const chain of ['chains=btc', 'chains=blake']) {
-      if (!settled.includes(chain)) {
-        throw new Error('the head did not take a ' + chain + ' gateway: ' + settled)
+    for (const [chain, address] of [
+      ['btc', read.btcAddress],
+      ['blake', read.blakeAddress],
+    ]) {
+      if (!address.startsWith('bcrt1')) {
+        throw new Error(
+          'the ' + chain + ' card shows no regtest address: ' + JSON.stringify(address),
+        )
       }
     }
 
-    await shot(page, 'head-verified')
+    return read
+  })
+
+  await step('fund both chain wallets at those addresses', async () => {
+    // A person funding a swap sends coins to the address the card shows. The test does
+    // the same thing from each chain's own node wallet, so the address is used and not
+    // merely displayed; nothing here reaches past the page into the app.
+    const amount = process.env.FUND_AMOUNT || '0.5'
+
+    for (const [chain, address] of [
+      ['btc', cards.btcAddress],
+      ['blake', cards.blakeAddress],
+    ]) {
+      const txid = await rpc(chain, 'sendtoaddress', [address, amount])
+
+      log('funded', chain, address, txid)
+
+      // One block confirms the payment, and a fresh address keeps the node's own wallet
+      // from reusing one: the block is the chain's, not the app's.
+      const reward = await rpc(chain, 'getnewaddress', [])
+
+      await rpc(chain, 'generatetoaddress', [1, reward])
+    }
+  })
+
+  await step('see the funded balances in the cards', async () => {
+    await showView(page, 'Setup')
+
+    // The head sees the coins only when a sync has passed the block that carries them, and
+    // a sync pressed a moment too early scans the old tip and reports zero. So the read is
+    // repeated on a deadline rather than assumed to be right the first time.
+    const read = () =>
+      page.evaluate(() => {
+        const text = (id) => (document.querySelector('#' + id)?.textContent || '').trim()
+
+        return {
+          btc: text('wallet-balance-btc'),
+          blake: text('wallet-balance-blake'),
+        }
+      })
+
+    const deadline = Date.now() + 300000
+    let balances = { btc: '', blake: '' }
+
+    while (Date.now() < deadline) {
+      await button(page, 'Refresh wallets')
+      await waitIdle(page)
+
+      balances = await read()
+
+      if (Number(balances.btc) > 0 && Number(balances.blake) > 0) {
+        log('balances:', JSON.stringify(balances))
+
+        await showView(page, 'Swap')
+        await shot(page, 'funded')
+
+        // The address is on screen and one click hands it to the clipboard. The page
+        // reports its own outcome on the button, which is the only observable a broken
+        // copy path would fail to produce.
+        await page.click('#wallet-copy-btc')
+
+        const label = (await page.textContent('#wallet-copy-btc')).trim()
+
+        if (label !== 'copied') {
+          throw new Error('the copy control said ' + JSON.stringify(label) + ' after a click')
+        }
+
+        log('copy control: copied the btc address')
+
+        return
+      }
+
+      log('balances not yet:', JSON.stringify(balances))
+
+      await new Promise((resolve) => setTimeout(resolve, 5000))
+    }
+
+    throw new Error('the cards never showed the funded balances: ' + JSON.stringify(balances))
   })
 
   await shot(page, 'after-connect')

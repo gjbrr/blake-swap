@@ -177,9 +177,9 @@ const (
 	// The per-chain address, balance and copy control are built by renderWalletCards,
 	// not by index.html, so their ids are the suffix an id is made from: the swap view's
 	// card for "btc" carries wallet-address-btc and wallet-balance-btc.
-	ElementWalletAddress = "wallet-address-"
-	ElementWalletBalance = "wallet-balance-"
-	ElementWalletCopy    = "wallet-copy-"
+	ElementWalletAddress   = "wallet-address-"
+	ElementWalletBalance   = "wallet-balance-"
+	ElementWalletCopy      = "wallet-copy-"
 	ElementWalletSlotEmpty = "wallet-slots-empty"
 	ElementWalletAction    = "wallets-action-out"
 	ElementActivityRows    = "activity-rows"
@@ -2171,4 +2171,3 @@ func (s *app) queueOn(request proto.Request) {
 
 // defaultHeadRelay is the relay the card carries for the deployed app.
 const defaultHeadRelay = "wss://swaprelay.smesh.lol"
-

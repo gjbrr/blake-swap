@@ -1972,8 +1972,6 @@ func applyMatches(state *app, result proto.Result) {
 		return
 	}
 
-	println("page: matches view: " + strconv.Itoa(len(market.Matches)) + " rows")
-
 	state.market.Matches = market.Matches
 
 	renderMatches(state.market)

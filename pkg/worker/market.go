@@ -999,12 +999,6 @@ func (d *marketDomain) matches(ctx context.Context, request proto.Request) proto
 			(record.NostrBobPub == nil || record.BlakeBobPub == nil || record.BTCBobPub == nil)
 	}
 
-	for _, item := range market.Matches {
-		println("matches view: id=" + item.EventID[:12] + " mine=" + strconv.FormatBool(item.Mine) +
-			" reverse=" + strconv.FormatBool(item.Reverse) + " imported=" +
-			strconv.FormatBool(item.Imported) + " awaits=" + strconv.FormatBool(item.AwaitsOffer))
-	}
-
 	return withView(proto.Result{Command: request.Command, OK: true, Text: text}, market)
 }
 

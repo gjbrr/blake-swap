@@ -319,4 +319,4 @@ seed, so there is nothing to ask a stranger for and nobody to ask it of. Keep th
 | 4 expiry tags and grace | done, with the settlement-offer deviation above |
 | 5 per-listing key and identity proof | done, with the derivation and proof-placement changes above |
 | 6 NIP-65 relay list | done |
-| 7 first-contact proof of work | built on both sides at 12 bits; the live app and the live policy rule are the remaining deployment |
+| 7 first-contact proof of work | built on both sides at 12 bits; enforced by the e2e relay, which accepted the client's mined offer and take; the live app and the live policy rule are the remaining deployment |

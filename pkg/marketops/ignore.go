@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -144,7 +145,13 @@ func MatchesNaming(ctx context.Context, env *Env, limit int) ([]marketflow.Match
 		evidence = append(evidence, dependencies...)
 	}
 
-	return marketflow.MatchesFor(me, evidence, env.now()), nil
+	out := marketflow.MatchesFor(me, evidence, env.now())
+
+	println("matches: fetched=" + strconv.Itoa(len(report.Events)) + " missing=" +
+		strconv.Itoa(len(missing)) + " evidence=" + strconv.Itoa(len(evidence)) + " kept=" +
+		strconv.Itoa(len(out)))
+
+	return out, nil
 }
 
 // addressedToTaker keeps the matches this participant is the taker of.

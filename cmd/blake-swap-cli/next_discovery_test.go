@@ -215,6 +215,39 @@ func newNextRig(t *testing.T) *nextRig {
 	}
 }
 
+// listingSigner is the key that signed the listing behind an event id.
+//
+// The maker line in a take's confirmation block names the listing key, not the identity: a
+// listing is signed by a key derived for it, so the maker of an offer is not the participant
+// who posted it.
+func (r *nextRig) listingSigner(who *nextParticipant, offerID string) *nostr.Key {
+	r.t.Helper()
+
+	for _, stored := range r.stub.Events() {
+		if stored.ID != offerID {
+			continue
+		}
+
+		dealID, ok := stored.TagValue("d")
+
+		if !ok || dealID == "" {
+			r.t.Fatalf("the offer %s has no deal id", offerID)
+		}
+
+		signing, err := marketflow.SigningKey(who.key, dealID)
+
+		if err != nil {
+			r.t.Fatal(err)
+		}
+
+		return signing
+	}
+
+	r.t.Fatalf("the offer %s is not on the relay", offerID)
+
+	return nil
+}
+
 // publishOffer advertises an offer from one participant and returns its event id.
 //
 // The id is read from the command's own confirmation block rather than from the relay,
@@ -509,7 +542,8 @@ func TestNextTakesTheOnlyOpenOffer(t *testing.T) {
 		"Nostr market read: 2 unique event(s) from 1/1 relay(s)\n" +
 		"Nostr event found on: " + rig.stub.URL + "\n" +
 		nextRelayReport(t, rig, rig.bob, take.ID) +
-		renderTaken(offerID, take.ID, rig.alice.key.PublicKey(), rig.bob.key.PublicKey(),
+		renderTaken(offerID, take.ID, rig.listingSigner(rig.alice, offerID).Public,
+			rig.bob.key.PublicKey(),
 			blakeUnits(t, "10"), 50_000)
 
 	assertOutputIs(t, output, want+nextTail)

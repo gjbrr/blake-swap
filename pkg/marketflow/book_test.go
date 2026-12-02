@@ -66,7 +66,7 @@ func TestBookOpenOfferIsOpen(t *testing.T) {
 		t.Fatalf("entries = %d, want 1", len(entries))
 	}
 
-	if entries[0].State != StateOpen {
+	if entries[0].State != StatePending {
 		t.Fatalf("state = %q, want OPEN", entries[0].State)
 	}
 
@@ -115,7 +115,7 @@ func TestBookPrefersTheAuthenticCopy(t *testing.T) {
 	} {
 		entries := bookAt(t, order)
 
-		if len(entries) != 1 || entries[0].State != StateOpen {
+		if len(entries) != 1 || entries[0].State != StatePending {
 			t.Fatalf("entries = %+v, want the authentic offer regardless of arrival order", entries)
 		}
 
@@ -133,7 +133,7 @@ func TestBookMatchedOfferStaysMatched(t *testing.T) {
 
 	entries := bookAt(t, []event.Event{f.offerEvent, f.takeEvent, match})
 
-	if len(entries) != 1 || entries[0].State != StateMatched {
+	if len(entries) != 1 || entries[0].State != StateInProgress {
 		t.Fatalf("entries = %+v, want one MATCHED", entries)
 	}
 
@@ -152,7 +152,7 @@ func TestBookCancelledOfferIsHidden(t *testing.T) {
 	f := buildStateFixture(t)
 
 	cancel, _, err := BuildCancel(maker(t), BuildCancelOptions{
-		OfferID: f.offerEvent.ID, CreatedAt: 1_700_000_250,
+		OfferID: f.offerEvent.ID, DealID: f.offer.DealID, CreatedAt: 1_700_000_250,
 	})
 
 	if err != nil {
@@ -161,7 +161,7 @@ func TestBookCancelledOfferIsHidden(t *testing.T) {
 
 	entries := bookAt(t, []event.Event{f.offerEvent, cancel})
 
-	if len(entries) != 1 || entries[0].State != StateCancelled {
+	if len(entries) != 1 || entries[0].State != StateCanceled {
 		t.Fatalf("entries = %+v, want one CANCELLED", entries)
 	}
 
@@ -180,7 +180,7 @@ func TestBookCancellationFromAStrangerIsNotEvidence(t *testing.T) {
 	f := buildStateFixture(t)
 
 	forged, _, err := BuildCancel(taker(t), BuildCancelOptions{
-		OfferID: f.offerEvent.ID, CreatedAt: 1_700_000_250,
+		OfferID: f.offerEvent.ID, DealID: f.offer.DealID, CreatedAt: 1_700_000_250,
 	})
 
 	if err != nil {
@@ -189,7 +189,7 @@ func TestBookCancellationFromAStrangerIsNotEvidence(t *testing.T) {
 
 	entries := bookAt(t, []event.Event{f.offerEvent, forged})
 
-	if len(entries) != 1 || entries[0].State != StateOpen {
+	if len(entries) != 1 || entries[0].State != StatePending {
 		t.Fatalf("a stranger's cancellation changed the state: %+v", entries)
 	}
 }
@@ -244,7 +244,7 @@ func TestBookIgnoresEvidenceAboutNothing(t *testing.T) {
 	f := buildStateFixture(t)
 
 	cancel, _, err := BuildCancel(maker(t), BuildCancelOptions{
-		OfferID: f.offerEvent.ID, CreatedAt: 1_700_000_250,
+		OfferID: f.offerEvent.ID, DealID: f.offer.DealID, CreatedAt: 1_700_000_250,
 	})
 
 	if err != nil {
@@ -465,7 +465,11 @@ func TestMatchesForResolvesBothReferencedEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, participant := range []string{f.offerEvent.Pubkey, f.takeEvent.Pubkey} {
+	//
+	// The maker's inbox is addressed by its identity, not by the listing key that signed the
+	// offer: a listing key is nobody a person can be found under.
+	//
+	for _, participant := range []string{maker(t).Public, f.takeEvent.Pubkey} {
 		matches := MatchesFor(participant, []event.Event{f.offerEvent, f.takeEvent, match, later}, now)
 
 		if len(matches) != 2 {

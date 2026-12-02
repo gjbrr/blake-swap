@@ -98,19 +98,17 @@ func MatchesNaming(ctx context.Context, env *Env, limit int) ([]marketflow.Match
 
 	me := env.Identity.Public
 
-	// Two filters, because a match is addressed to its taker and signed by its maker: the
-	// inbox query only carries one of those roles, and in the reverse direction the maker is
-	// the side that has work left.
+	//
+	// One filter, because a match addresses both parties: the taker in the tag that made the
+	// event an inbox item, and the maker's identity in a second one. The author is a listing
+	// key, which is derived rather than known, so it cannot be the filter's term — and the
+	// identity it stands for has to be nameable for the maker to find its own matches.
+	//
 	report, err := env.Client.FetchReport(ctx,
 		nostr.Filter{
 			Kinds: event.ReadingKinds(event.TypeMarketMatch),
 			PTags: []string{me},
 			Limit: limit,
-		},
-		nostr.Filter{
-			Kinds:   event.ReadingKinds(event.TypeMarketMatch),
-			Authors: []string{me},
-			Limit:   limit,
 		},
 	)
 
@@ -291,7 +289,7 @@ func IgnoreMatch(
 		"swap_id":      nilIfEmpty(swapID),
 		"offer_id":     entry.Match.OfferID,
 		"take_id":      entry.Match.TakeID,
-		"maker":        entry.Match.Maker,
+		"maker":        entry.Match.MakerIdentity,
 		"taker":        entry.Match.Taker,
 		"direction":    string(entry.Match.Direction),
 		"blake_amount": json.Number(entry.Match.BlakeAmount.Format()),

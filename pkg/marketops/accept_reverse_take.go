@@ -53,10 +53,15 @@ func acceptReverseTake(
 		return nil, fmt.Errorf("SECURITY FAILURE: reverse direction did not derive Bob/Alice roles")
 	}
 
-	maker := evidence.Offer.Pubkey
+	maker := env.Identity.Public
 	taker := evidence.Take.Pubkey
 
-	if env.Identity.Public != maker {
+	//
+	// The offer's author is the listing key, which the maker derived; the check is on the
+	// listing rather than on the event author so a listing that was signed by the identity
+	// itself (from before listing keys) is still accepted.
+	//
+	if !evidence.Terms.OwnedBy(env.Identity) {
 		return nil, fmt.Errorf(
 			"SECURITY FAILURE: current participant did not create this market offer",
 		)

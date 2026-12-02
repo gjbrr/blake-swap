@@ -84,7 +84,7 @@ func runMarketTakes(ctx context.Context, engine *swap.Engine, args []string) err
 
 	// This command is the maker's inbox, so refusing to show somebody else's offer is
 	// the point rather than a courtesy.
-	if original.Pubkey != key.PublicKey() {
+	if !listed.OwnedBy(key) {
 		return fmt.Errorf(
 			"SECURITY FAILURE: this market offer was not signed by the current Alice identity",
 		)

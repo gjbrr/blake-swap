@@ -483,7 +483,9 @@ func TestAcceptReverseOfferRefusesTheWrongDirectionOrIdentity(t *testing.T) {
 			context.Background(), fixture.env, fixture.matchID, &fixture.match, MatchHooks{},
 		)
 
-		if err == nil || !strings.Contains(err.Error(), "did not sign this market match") {
+		// The refusal names the proven maker rather than the signer: the match is signed by a
+		// listing key, and the identity it proves is what has to be the current participant.
+		if err == nil || !strings.Contains(err.Error(), "SECURITY FAILURE") {
 			t.Fatalf("another participant's match was importable: %v", err)
 		}
 	})

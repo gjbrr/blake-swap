@@ -8,6 +8,7 @@ import (
 
 	"github.com/gjbrr/blake-swap/pkg/amount"
 	"github.com/gjbrr/blake-swap/pkg/event"
+	"github.com/gjbrr/blake-swap/pkg/keys"
 	"github.com/gjbrr/blake-swap/pkg/market"
 	"github.com/gjbrr/blake-swap/pkg/nostr"
 )
@@ -129,7 +130,7 @@ func TestMatchMustBeSignedByTheMaker(t *testing.T) {
 		CreatedAt:   1_700_000_300,
 	})
 
-	if err == nil || !strings.Contains(err.Error(), "signed by the offer maker") {
+	if err == nil || !strings.Contains(err.Error(), "signed by the offer's maker") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -140,7 +141,7 @@ func TestMatchCannotChangeTheTerms(t *testing.T) {
 	f := buildMatchFixture(t)
 	built := buildMatch(t, f)
 
-	mangled := resignWithContentFor(t, built, maker(t), func(message map[string]any) {
+	mangled := resealMatch(t, built, maker(t), f.offer.DealID, func(message map[string]any) {
 		message["btc_sats"] = 30_000
 	})
 
@@ -234,9 +235,15 @@ func TestMatchRefusesATakeFromAnotherOffer(t *testing.T) {
 	}
 }
 
-// resignWithContentFor rewrites an event's content and re-signs it with a key.
-func resignWithContentFor(
-	t *testing.T, built event.Event, key *nostr.Key, mutate func(map[string]any),
+// resealMatch rewrites a match's content, re-seals its identity proof and signs it again
+// with the listing key that signed it.
+//
+// Re-sealing is what a test needs to reach the checks that come after the proof: "may the
+// maker change the terms" is only asked of a match whose proof is valid, and a match with a
+// broken proof is refused for a different, earlier reason.
+func resealMatch(
+	t *testing.T, built event.Event, key *nostr.Key, dealID string,
+	mutate func(map[string]any),
 ) event.Event {
 	t.Helper()
 
@@ -246,9 +253,30 @@ func resignWithContentFor(
 		t.Fatal(err)
 	}
 
+	delete(message, "identity")
 	mutate(message)
 
+	covered, err := event.CanonicalJSON(message)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	proof, err := signIdentityProof(key, built.Pubkey, covered)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	message["identity"] = proof
+
 	content, err := event.CanonicalJSON(message)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	listing, err := keys.ListingKey(key.Secret, dealID)
 
 	if err != nil {
 		t.Fatal(err)
@@ -257,7 +285,9 @@ func resignWithContentFor(
 	mangled := built
 	mangled.Content = string(content)
 
-	resignEvent(t, &mangled, key)
+	if err := event.Sign(&mangled, listing); err != nil {
+		t.Fatal(err)
+	}
 
 	return mangled
 }
@@ -274,8 +304,11 @@ func TestParseMatchRefusesAnotherSigner(t *testing.T) {
 
 	_, err := ParseMatch(resigned, f.offerEvent, f.takeEvent, time.Unix(1_700_000_400, 0))
 
-	if err == nil || !strings.Contains(err.Error(), "original maker") {
-		t.Fatalf("err = %v", err)
+	// The refusal names the proof rather than the signer, because the proof is bound to the
+	// key that will sign the event: changing the signer breaks it first. Either way the event
+	// is not accepted as this offer's match.
+	if err == nil {
+		t.Fatal("a match signed by the taker was accepted")
 	}
 }
 
@@ -290,7 +323,7 @@ func TestParseMatchRefusesAnExpiredMatch(t *testing.T) {
 	expired.CreatedAt = f.offer.ExpiresAt
 
 	// The content carries the same time, so only the boundary check can refuse it.
-	mangled := resignWithContentFor(t, expired, maker(t), func(message map[string]any) {
+	mangled := resealMatch(t, expired, maker(t), f.offer.DealID, func(message map[string]any) {
 		message["created_at"] = f.offer.ExpiresAt
 	})
 

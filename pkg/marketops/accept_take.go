@@ -138,7 +138,7 @@ func AcceptTake(
 	alice := env.Identity.Public
 	bob := takeEvent.Pubkey
 
-	if set.Offer.Pubkey != alice {
+	if !set.Listed.OwnedBy(env.Identity) {
 		return nil, fmt.Errorf(
 			"SECURITY FAILURE: current Alice identity did not create the referenced market offer",
 		)
@@ -487,8 +487,10 @@ func PublishMatch(ctx context.Context, env *Env, takeID string) (MatchPublicatio
 
 	alice, bob := env.Identity.Public, takeEvent.Pubkey
 
-	if offerEvent.Pubkey != alice {
-		return MatchPublication{}, fmt.Errorf("SECURITY FAILURE: market offer was not signed by current Alice")
+	if !listed.OwnedBy(env.Identity) {
+		return MatchPublication{}, fmt.Errorf(
+			"SECURITY FAILURE: market offer was not signed by current Alice's listing key",
+		)
 	}
 
 	if value, _ := selection["nostr_alice_pub"].(string); value != alice {
@@ -563,8 +565,21 @@ func PublishMatch(ctx context.Context, env *Env, takeID string) (MatchPublicatio
 		return MatchPublication{}, err
 	}
 
-	return MatchPublication{
+	publication := MatchPublication{
 		OfferID: offerID, TakeID: takeID, MatchID: built.ID, SwapID: record.SwapID,
 		Published: built, Report: report,
-	}, nil
+	}
+
+	//
+	// The listing stops being takeable the moment the match is signed, so the status is
+	// republished here rather than left to a sweep: a taker reading the market between
+	// the match and the next sweep would still see a pending offer.
+	//
+	if status, _, err := PublishListingStatus(ctx, env, *listed, market.StatusInProgress); err != nil {
+		publication.StatusErr = err.Error()
+	} else {
+		publication.Status = status
+	}
+
+	return publication, nil
 }

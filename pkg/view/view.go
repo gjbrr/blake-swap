@@ -17,6 +17,7 @@ import (
 	"github.com/gjbrr/blake-swap/pkg/market"
 	"github.com/gjbrr/blake-swap/pkg/marketflow"
 	"github.com/gjbrr/blake-swap/pkg/model"
+	"github.com/gjbrr/blake-swap/pkg/nostr"
 	"github.com/gjbrr/blake-swap/pkg/proto"
 	"github.com/gjbrr/blake-swap/pkg/reconcile"
 	"github.com/gjbrr/blake-swap/pkg/state"
@@ -532,13 +533,19 @@ func Market(
 	takes []marketflow.TakeEntry,
 	matches []marketflow.MatchEntry,
 	selections []proto.MarketSelection,
-	me string,
+	identity *nostr.Key,
 ) proto.MarketView {
+	me := ""
+
+	if identity != nil {
+		me = identity.Public
+	}
+
 	market := proto.MarketView{
 		Read:       read,
 		Relays:     relays,
-		Open:       offers(open, me),
-		Mine:       offers(mine, me),
+		Open:       offers(open, identity),
+		Mine:       offers(mine, identity),
 		Takes:      takeViews(takes),
 		Matches:    matchViews(matches, me),
 		Selections: selections,
@@ -548,7 +555,7 @@ func Market(
 }
 
 // offers renders a set of offers.
-func offers(entries []marketflow.Entry, me string) []proto.MarketOffer {
+func offers(entries []marketflow.Entry, identity *nostr.Key) []proto.MarketOffer {
 	if len(entries) == 0 {
 		return nil
 	}
@@ -563,9 +570,11 @@ func offers(entries []marketflow.Entry, me string) []proto.MarketOffer {
 			BlakeAmount: entry.Offer.BlakeAmount.Format(),
 			BTCSats:     sats(entry.Offer.BTCSats),
 			CreatedAt:   entry.Offer.CreatedAt,
+			PublishedAt: entry.Offer.Age(),
 			ExpiresAt:   entry.Offer.ExpiresAt,
 			State:       string(entry.State),
-			Mine:        me != "" && entry.Offer.Maker == me,
+			Takeable:    entry.Takeable(),
+			Mine:        entry.Offer.OwnedBy(identity),
 		})
 	}
 

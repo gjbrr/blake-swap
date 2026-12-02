@@ -47,6 +47,17 @@ type BuildOfferOptions struct {
 	// deal is addressed by, so a maker republishing the same trade keeps it and a
 	// maker advertising a different trade does not.
 	DealID string
+	// Status is the listing's state. Empty means pending: a new listing is pending
+	// until something happens to it.
+	Status market.Status
+	// PublishedAt is when the listing was first published. Zero means CreatedAt,
+	// which is right for a first publication and wrong for a republish: a republish
+	// that moved this field would reset the age of the offer and make an old listing
+	// look new.
+	PublishedAt int64
+	// ExpiresAt pins the deadline. Zero means CreatedAt plus Minutes. A republish
+	// pins it, because a state change does not buy the offer more time.
+	ExpiresAt int64
 }
 
 // BuildOffer builds and signs a version 2 market offer event.
@@ -67,7 +78,7 @@ func BuildOffer(key *nostr.Key, opts BuildOfferOptions) (event.Event, market.Off
 		return event.Event{}, market.Offer{}, fmt.Errorf("BTC sat amount must be positive")
 	}
 
-	if opts.Minutes <= 0 {
+	if opts.Minutes <= 0 && opts.ExpiresAt == 0 {
 		return event.Event{}, market.Offer{}, fmt.Errorf("offer lifetime must be positive")
 	}
 
@@ -81,8 +92,45 @@ func BuildOffer(key *nostr.Key, opts BuildOfferOptions) (event.Event, market.Off
 		createdAt = time.Now().Unix()
 	}
 
-	expiresAt := createdAt + opts.Minutes*60
+	status := opts.Status
 
+	if status == "" {
+		status = market.StatusPending
+	}
+
+	if _, err := market.ParseStatus(string(status)); err != nil {
+		return event.Event{}, market.Offer{}, err
+	}
+
+	publishedAt := opts.PublishedAt
+
+	if publishedAt == 0 {
+		publishedAt = createdAt
+	}
+
+	if publishedAt > createdAt {
+		return event.Event{}, market.Offer{}, fmt.Errorf(
+			"an offer cannot be published after it was created",
+		)
+	}
+
+	expiresAt := opts.ExpiresAt
+
+	if expiresAt == 0 {
+		expiresAt = createdAt + opts.Minutes*60
+	}
+
+	//
+	// The invariant is against the first publication, not against this event. A
+	// listing republished to report its own expiry is signed after its terms ran
+	// out on purpose; what must never happen is a listing whose deadline precedes the
+	// moment it was first offered.
+	//
+	if expiresAt <= publishedAt {
+		return event.Event{}, market.Offer{}, fmt.Errorf(
+			"offer lifetime must be positive",
+		)
+	}
 	nonce := opts.Nonce
 
 	if nonce == "" {
@@ -122,6 +170,7 @@ func BuildOffer(key *nostr.Key, opts BuildOfferOptions) (event.Event, market.Off
 		"blake_amount": opts.BlakeAmount.Decimal().String(),
 		"btc_sats":     opts.BTCSats,
 		"created_at":   createdAt,
+		"published_at": publishedAt,
 		"expires_at":   expiresAt,
 		"nonce":        nonce,
 	}
@@ -132,6 +181,18 @@ func BuildOffer(key *nostr.Key, opts BuildOfferOptions) (event.Event, market.Off
 		return event.Event{}, market.Offer{}, err
 	}
 
+	//
+	// Retention follows the later of the terms and this signature. A listing
+	// republished to report its own expiry is signed after its terms ended, and a
+	// relay that honoured a tag in the past would drop the event at ingest, which is
+	// exactly the report nobody would ever read.
+	//
+	retention := expiresAt
+
+	if createdAt > retention {
+		retention = createdAt
+	}
+
 	tags := [][]string{
 		// The addressable slot. One listing per (maker, deal id), replaced by a newer
 		// one instead of appended to: a market is a set of slots, not a log with a
@@ -140,14 +201,34 @@ func BuildOffer(key *nostr.Key, opts BuildOfferOptions) (event.Event, market.Off
 		{"base", "BLAKE"},
 		{"quote", "BTC"},
 		{"direction", string(opts.Direction)},
-		// NIP-40. An offer is a stored advertisement, and a relay that honours expiration can
-		// forget it at the maker's own deadline instead of keeping a stale trade for ever. The
-		// content's expires_at stays the authority; ParseOffer refuses an event whose tag and
-		// content disagree, so the relay's retention cannot outlive the offer's terms.
-		{"expiration", strconv.FormatInt(expiresAt, 10)},
 	}
 
-	built, err := event.Build(key.Public,
+	// NIP-69's `y`/`z`, then the listing's state. The status is a tag rather than a
+	// content field because it is the one thing that changes on a republish, and the
+	// content is what the terms are: rewriting the content to move a state would
+	// rewrite the terms with it.
+	tags = append(tags, event.PlatformTags(event.TypeMarketOffer)...)
+	tags = append(tags, []string{event.TagStatus, string(status)})
+
+	// NIP-40. An offer is a stored advertisement, and a relay that honours expiration
+	// can forget it after the maker's own deadline instead of keeping a stale trade for
+	// ever. The content's expires_at stays the authority; ParseOffer cross-checks the tag
+	// against it, so the relay's retention can neither cut the offer short nor outlive it
+	// by more than the grace.
+	tags = append(tags, event.ExpirationTag(event.ExpirationFor(retention)))
+
+	//
+	// The listing is signed by a key derived for this listing, not by the identity. A relay
+	// that saw the identity here would hold one key for every offer the maker ever posted,
+	// and the book would be a history of one person's advertising.
+	//
+	listing, err := keys.ListingKey(key.Secret, dealID)
+
+	if err != nil {
+		return event.Event{}, market.Offer{}, err
+	}
+
+	built, err := event.Build(listing.PublicHex(),
 		event.WithContent(canonical), event.WithTags(tags), event.WithKind(event.KindMarketOffer))
 
 	if err != nil {
@@ -158,21 +239,7 @@ func BuildOffer(key *nostr.Key, opts BuildOfferOptions) (event.Event, market.Off
 	// compares them is what stops a relay from redating a signed advertisement.
 	built.CreatedAt = createdAt
 
-	id, err := built.ComputeID()
-
-	if err != nil {
-		return event.Event{}, market.Offer{}, err
-	}
-
-	built.ID = id
-
-	signer, err := keys.FromSecretHex(key.Secret)
-
-	if err != nil {
-		return event.Event{}, market.Offer{}, err
-	}
-
-	if err := event.Sign(&built, signer); err != nil {
+	if err := event.Sign(&built, listing); err != nil {
 		return event.Event{}, market.Offer{}, err
 	}
 
@@ -182,11 +249,107 @@ func BuildOffer(key *nostr.Key, opts BuildOfferOptions) (event.Event, market.Off
 		BlakeAmount: opts.BlakeAmount,
 		BTCSats:     opts.BTCSats,
 		CreatedAt:   createdAt,
+		PublishedAt: publishedAt,
 		ExpiresAt:   expiresAt,
 		Nonce:       nonce,
 	}
 
 	return built, offer, nil
+}
+
+// RepublishOfferOptions is one state change on an existing listing.
+type RepublishOfferOptions struct {
+	// Offer is the listing as it currently stands.
+	Offer ListedOffer
+	// Status is the state the maker is moving it to.
+	Status market.Status
+	// CreatedAt pins the event time. Zero means now.
+	CreatedAt int64
+}
+
+// RepublishOffer signs the same listing in a new state.
+//
+// The terms, the deal id, the nonce and published_at carry over unchanged and the
+// deadline is not extended: a republish reports what happened to a listing, it does
+// not re-advertise it, and an extension would let a maker hold a slot for ever by
+// reporting on it.
+//
+// Only the maker may republish, and the check is not decoration: an event signed by
+// another key lands in a different addressable slot, so it is a second listing rather
+// than a state change, and the maker's listing would stay pending while a stranger's
+// copy said otherwise.
+func RepublishOffer(
+	key *nostr.Key, opts RepublishOfferOptions,
+) (event.Event, market.Offer, error) {
+	if key == nil {
+		return event.Event{}, market.Offer{}, fmt.Errorf("a market offer needs an identity")
+	}
+
+	if opts.Offer.EventID == "" {
+		return event.Event{}, market.Offer{}, fmt.Errorf("a republish needs an offer")
+	}
+
+	if opts.Offer.Version != 2 || opts.Offer.DealID == "" {
+		return event.Event{}, market.Offer{}, fmt.Errorf(
+			"a listing from before the addressable slot has no slot to republish in",
+		)
+	}
+
+	//
+	// The republish has to land in the same slot, which means the same signing key. A
+	// listing signed by the identity itself predates listing keys, and signing it again
+	// would move it to a second slot instead of replacing the first, so it is refused here
+	// rather than duplicated.
+	//
+	listing, err := keys.ListingKey(key.Secret, opts.Offer.DealID)
+
+	if err != nil {
+		return event.Event{}, market.Offer{}, err
+	}
+
+	if listing.PublicHex() != opts.Offer.Maker {
+		return event.Event{}, market.Offer{}, fmt.Errorf(
+			"SECURITY FAILURE: only the key that signed a listing may republish it",
+		)
+	}
+
+	if !market.CanTransition(opts.Offer.Status, opts.Status) {
+		return event.Event{}, market.Offer{}, fmt.Errorf(
+			"a listing cannot move from %s to %s", opts.Offer.Status, opts.Status,
+		)
+	}
+
+	return BuildOffer(key, BuildOfferOptions{
+		BlakeAmount: opts.Offer.BlakeAmount,
+		BTCSats:     opts.Offer.BTCSats,
+		Direction:   opts.Offer.Direction,
+		CreatedAt:   opts.CreatedAt,
+		Nonce:       opts.Offer.Nonce,
+		DealID:      opts.Offer.DealID,
+		Status:      opts.Status,
+		PublishedAt: opts.Offer.Age(),
+		ExpiresAt:   opts.Offer.ExpiresAt,
+	})
+}
+
+// SigningKey is the Nostr key that signs one listing.
+//
+// It is derived from the identity and the listing's deal id, and it is returned in the shape a
+// publisher takes because publishing also writes the migration's kind-1 twin: a twin has to
+// be signed by the same key as the event it mirrors, and only this key can do that for a
+// listing.
+func SigningKey(identity *nostr.Key, dealID string) (*nostr.Key, error) {
+	if identity == nil {
+		return nil, fmt.Errorf("a listing key needs an identity")
+	}
+
+	secret, err := keys.ListingSecretHex(identity.Secret, dealID)
+
+	if err != nil {
+		return nil, err
+	}
+
+	return nostr.NewKey(secret)
 }
 
 // ListedOffer is a parsed offer with the event facts a caller needs.
@@ -202,10 +365,36 @@ type ListedOffer struct {
 	// DealID is the addressable slot the listing occupies, from the signed `d`
 	// tag. It is empty for a pre-v2 listing, which had no slot.
 	DealID string
+	// Status is the listing's state from the signed `s` tag, or pending when the
+	// event predates the tag.
+	Status market.Status
 }
 
 // Expired reports whether the offer's lifetime has passed.
 func (o ListedOffer) ExpiredAt(now int64) bool { return o.Offer.Expired(now) }
+
+// OwnedBy reports whether this identity holds the listing.
+//
+// Two things count as holding it: the listing key derived from the identity and the deal
+// id, which is how every listing is signed now, and the identity itself, which is how a
+// listing from before listing keys was signed. The second case is not a loophole: the
+// signature proves the same person either way, and refusing it would strand the older
+// listing rather than protect anything.
+func (o ListedOffer) OwnedBy(identity *nostr.Key) bool {
+	if identity == nil || o.Maker == "" {
+		return false
+	}
+
+	if o.DealID != "" {
+		if listing, err := keys.ListingKey(identity.Secret, o.DealID); err == nil {
+			if listing.PublicHex() == o.Maker {
+				return true
+			}
+		}
+	}
+
+	return o.Maker == identity.Public
+}
 
 // ParseOffer verifies one market offer event and returns the offer it carries.
 //
@@ -235,6 +424,19 @@ func ParseOffer(e event.Event, now time.Time) (*ListedOffer, error) {
 		return nil, fmt.Errorf("market offer content is invalid JSON: %w", err)
 	}
 
+	//
+	// An offer carries no identity proof. A proof published with the listing would be the
+	// link the listing key exists to break: everybody reads the offer, so a pubkey inside it
+	// is a pubkey on the relay. The maker's identity is revealed by the match instead, and a
+	// content field claiming one here is refused rather than ignored, because a reader that
+	// found it would be tempted to trust it.
+	//
+	if _, present := message["identity"]; present {
+		return nil, fmt.Errorf(
+			"market offer carries an identity proof: a listing proves its maker by signing a match, not by publishing a name",
+		)
+	}
+
 	offer, err := market.ParseOffer(message)
 
 	if err != nil {
@@ -245,6 +447,16 @@ func ParseOffer(e event.Event, now time.Time) (*ListedOffer, error) {
 		return nil, fmt.Errorf("market offer created_at mismatch")
 	}
 
+	if err := event.CheckPlatform(e, event.TypeMarketOffer); err != nil {
+		return nil, fmt.Errorf("market offer: %w", err)
+	}
+
+	status, err := offerStatus(e)
+
+	if err != nil {
+		return nil, err
+	}
+
 	if offer.Version == 2 {
 		if value, ok := e.TagValue("direction"); !ok || value != string(offer.Direction) {
 			return nil, fmt.Errorf("market offer direction does not match Nostr direction tag")
@@ -252,11 +464,32 @@ func ParseOffer(e event.Event, now time.Time) (*ListedOffer, error) {
 	}
 
 	// The expiration tag is optional so that offers from before it existed, and from other
-	// producers, still parse; when it is there it must say the same thing as the content.
+	// producers, still parse. When it is there it must not cut the offer short: the tag is a
+	// deletion permit, and a relay that dropped the event before expires_at would hide a live
+	// trade. It must not outlive the terms by more than the grace either, or the event would
+	// sit on relays after every client had stopped acting on it.
 	if value, ok := e.TagValue("expiration"); ok {
-		if value != strconv.FormatInt(offer.ExpiresAt, 10) {
+		retention, err := strconv.ParseInt(value, 10, 64)
+
+		if err != nil {
+			return nil, fmt.Errorf("market offer expiration tag %q is not a number", value)
+		}
+
+		if retention < offer.ExpiresAt {
 			return nil, fmt.Errorf(
-				"market offer expiration tag %q does not match expires_at %d", value, offer.ExpiresAt,
+				"market offer expiration %d is before expires_at %d", retention, offer.ExpiresAt,
+			)
+		}
+
+		longest := offer.CreatedAt
+		if offer.ExpiresAt > longest {
+			longest = offer.ExpiresAt
+		}
+
+		if retention > event.ExpirationFor(longest) {
+			return nil, fmt.Errorf(
+				"market offer expiration %d outlives expires_at %d by more than the grace",
+				retention, offer.ExpiresAt,
 			)
 		}
 	}
@@ -274,7 +507,36 @@ func ParseOffer(e event.Event, now time.Time) (*ListedOffer, error) {
 		MakerRole: maker,
 		TakerRole: taker,
 		DealID:    dealID,
+		Status:    status,
 	}, nil
+}
+
+// offerStatus reads the listing's `s` tag in NIP-69's vocabulary.
+//
+// Absent means pending: every offer published before the tag existed was published
+// to be taken, and reading it as anything else would hide it. A value outside the
+// five is refused rather than ignored, and a swap state string is the case that
+// matters: a client that accepted BLAKE_FUNDED here would be treating a deal's state
+// as a listing's state, which is the confusion the two vocabularies exist to
+// prevent.
+func offerStatus(e event.Event) (market.Status, error) {
+	value, ok := e.TagValue(event.TagStatus)
+
+	if !ok {
+		return market.StatusPending, nil
+	}
+
+	status, err := market.ParseStatus(value)
+
+	if err != nil {
+		return "", fmt.Errorf(
+			"market offer has unknown status %q: a listing is pending, in-progress, "+
+				"success, canceled or expired, and a swap state is not a listing state",
+			value,
+		)
+	}
+
+	return status, nil
 }
 
 // marketEventSlot recognises a market event in either shape and returns its

@@ -35,6 +35,11 @@ const FutureSkewSeconds = 300
 // dual-write window. Nothing new is published under it once DualWrite is off.
 const KindTextNote uint16 = 1
 
+// KindRelayList is NIP-65's replaceable relay list. It is not a coordination message: it
+// is the document that says where this participant reads, so a second client does not
+// have to be told the relays by hand.
+const KindRelayList uint16 = 10002
+
 // The addressable coordination kinds.
 //
 // One kind per message type, because each type is a single fact about one deal:
@@ -252,7 +257,35 @@ const (
 	TagPubkey     = "p"
 	TagEncryption = "encryption"
 	TagExpiration = "expiration"
+
+	//
+	// The NIP-69 tags we borrow rather than invent. `y` is the platform and `z` the
+	// document type; both are in the clear, so a relay can write one policy rule
+	// against `y` instead of naming eleven kinds, and a client that does not know our
+	// kind table can still tell our events from somebody else's.
+	//
+	TagPlatform  = "y"
+	TagDocType   = "z"
+	TagStatus    = "s"
+	TagPublished = "published_at"
+	TagExpiresAt = "expires_at"
 )
+
+// Platform is the `y` value every event of this protocol carries.
+const Platform = "blake-swap"
+
+// ExpirationGrace is how long an event outlives the moment it stops mattering.
+//
+// NIP-40's `expiration` is a deletion permit for the relay, so the moment it names
+// has to be later than the moment the event stops being actionable. A relay that
+// forgot an offer at its own expiry would delete it while a taker was still reading
+// it; a day is long enough for a counterparty to come back from a weekend and short
+// enough that nothing lingers.
+const ExpirationGrace int64 = 24 * 60 * 60
+
+// ExpirationFor is the NIP-40 tag value for an event that stops mattering at
+// expiresAt.
+func ExpirationFor(expiresAt int64) int64 { return expiresAt + ExpirationGrace }
 
 // Well-known topic values.
 const (
@@ -386,7 +419,7 @@ func Verify(e Event, now time.Time) error {
 		return refuse("nostr event has malformed id, pubkey or signature")
 	}
 
-	if !IsCoordinationKind(e.Kind) {
+	if !IsCoordinationKind(e.Kind) && e.Kind != KindRelayList {
 		return refuse("nostr event kind %d is not a coordination kind", e.Kind)
 	}
 
@@ -522,7 +555,11 @@ func Build(pubkey string, options ...BuildOption) (Event, error) {
 		option(&opts)
 	}
 
-	if len(opts.content) == 0 {
+	//
+	// A relay list is a tag-only document: NIP-65 defines it with no content, and refusing
+	// an empty body would make this client unable to read or write one.
+	//
+	if len(opts.content) == 0 && opts.kind != KindRelayList {
 		return Event{}, refuse("event content is empty")
 	}
 
@@ -554,10 +591,40 @@ func Build(pubkey string, options ...BuildOption) (Event, error) {
 // be before it can read it. The kind-1 `t` topic tag is gone: the kind carries
 // the type now.
 func CoordinationTags(swapID, messageType string) [][]string {
-	return [][]string{
+	tags := [][]string{
 		{TagSwapID, swapID},
 		{TagType, messageType},
 	}
+
+	return append(tags, PlatformTags(messageType)...)
+}
+
+// PlatformTags are the `y` and `z` tags: which platform wrote the event and which
+// document type it is.
+func PlatformTags(messageType string) [][]string {
+	return [][]string{
+		{TagPlatform, Platform},
+		{TagDocType, messageType},
+	}
+}
+
+// CheckPlatform refuses an event whose platform tags name something else.
+//
+// The tags are optional on read. An event published before they existed, or by
+// another implementation, is still a valid message and must not be refused for
+// lacking a tag it predates. When one is present it has to agree with what the event
+// claims to be: a `z` that disagrees with the kind is how one document type would be
+// smuggled in as another.
+func CheckPlatform(e Event, messageType string) error {
+	if value, ok := e.TagValue(TagPlatform); ok && value != Platform {
+		return refuse("event is tagged y=%q, not this platform", value)
+	}
+
+	if value, ok := e.TagValue(TagDocType); ok && value != messageType {
+		return refuse("event is tagged z=%q, not a %s", value, messageType)
+	}
+
+	return nil
 }
 
 // ExpirationTag is the NIP-40 tag that tells a relay when it may forget an event.

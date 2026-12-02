@@ -214,12 +214,25 @@ func TestTags(t *testing.T) {
 	}
 
 	// Coordination tags have a fixed shape: the addressable slot, the type a reader
-	// needs before it can decrypt, and nothing else. The pre-v2 topic tag is gone.
+	// needs before it can decrypt, and the NIP-69 platform pair. The pre-v2 topic tag is
+	// gone.
 	tags := CoordinationTags("abcdef123456", "offer")
 
-	if len(tags) != 2 || tags[0][0] != TagSwapID || tags[0][1] != "abcdef123456" ||
-		tags[1][0] != TagType || tags[1][1] != "offer" {
+	want := [][]string{
+		{TagSwapID, "abcdef123456"},
+		{TagType, "offer"},
+		{TagPlatform, Platform},
+		{TagDocType, "offer"},
+	}
+
+	if len(tags) != len(want) {
 		t.Fatalf("coordination tags = %v", tags)
+	}
+
+	for i := range want {
+		if tags[i][0] != want[i][0] || tags[i][1] != want[i][1] {
+			t.Fatalf("coordination tag %d = %v, want %v", i, tags[i], want[i])
+		}
 	}
 
 	// Market tags include the direction only when one is given.
@@ -278,5 +291,54 @@ func TestCanonicalJSON(t *testing.T) {
 
 	if string(got) != `{"note":"héllo"}` {
 		t.Fatalf("non-ASCII canonical JSON = %s", got)
+	}
+}
+
+// TestPlatformTagsAreChecked: the `y`/`z` pair is written on every coordination event
+// and verified when present. Absence is allowed, because an event published before the
+// tags existed is still a valid message and refusing it would split the network by
+// version.
+func TestPlatformTagsAreChecked(t *testing.T) {
+	tags := PlatformTags("offer")
+
+	if len(tags) != 2 || tags[0][0] != TagPlatform || tags[0][1] != Platform ||
+		tags[1][0] != TagDocType || tags[1][1] != "offer" {
+		t.Fatalf("platform tags = %v", tags)
+	}
+
+	base := Event{Kind: KindSettlementOffer}
+
+	if err := CheckPlatform(base, "offer"); err != nil {
+		t.Fatalf("an event without the tags was refused: %v", err)
+	}
+
+	matching := Event{Kind: KindSettlementOffer, Tags: tags}
+
+	if err := CheckPlatform(matching, "offer"); err != nil {
+		t.Fatalf("an event with matching tags was refused: %v", err)
+	}
+
+	for _, wrong := range []Event{
+		{Kind: KindSettlementOffer, Tags: [][]string{{TagPlatform, "somebody-else"}}},
+		{Kind: KindSettlementOffer, Tags: [][]string{{TagDocType, "accept"}}},
+	} {
+		if err := CheckPlatform(wrong, "offer"); err == nil {
+			t.Fatalf("an event tagged %v was accepted as an offer", wrong.Tags)
+		}
+	}
+}
+
+// TestExpirationOutlivesTheTerms: the NIP-40 tag is a deletion permit, so it must name a
+// moment after the event stops mattering. A grace of zero would let a relay forget a
+// message while a counterparty was reading it.
+func TestExpirationOutlivesTheTerms(t *testing.T) {
+	const expires = int64(1_700_000_000)
+
+	if ExpirationFor(expires) <= expires {
+		t.Fatalf("expiration grace is %d seconds", ExpirationFor(expires)-expires)
+	}
+
+	if ExpirationFor(expires) != expires+ExpirationGrace {
+		t.Fatalf("expiration = %d, want expires+%d", ExpirationFor(expires), ExpirationGrace)
 	}
 }

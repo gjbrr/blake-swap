@@ -480,7 +480,7 @@ func renderMine(market proto.MarketView) {
 	for _, offer := range market.Mine {
 		actions := elem("td")
 
-		if offer.State == "OPEN" {
+		if offer.Takeable {
 			actions = actions.child(elem("button").attr("type", "button").
 				onCmd(cmdMarketTakes + offer.EventID).text("Takes"))
 			actions = actions.child(elem("button").attr("type", "button").

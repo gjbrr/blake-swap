@@ -26,7 +26,7 @@ func listed(id, maker string, direction market.Direction, blake float64, sats, c
 			MakerRole: "alice",
 			TakerRole: "bob",
 		},
-		State: marketflow.StateOpen,
+		State: marketflow.StatePending,
 	}
 }
 
@@ -115,15 +115,15 @@ func TestPythonFloat(t *testing.T) {
 func TestRenderMarketStateMatchesTheReference(t *testing.T) {
 	open := listed(strings.Repeat("ab", 32), strings.Repeat("cd", 32), market.BlakeForBTC, 0.1, 25_000, 1_700_000_000, 1_700_003_600)
 	matched := listed(strings.Repeat("ef", 32), strings.Repeat("01", 32), market.BTCForBlake, 2.5, 1_000_000, 1_700_000_000, 1_700_000_090)
-	matched.State = marketflow.StateMatched
+	matched.State = marketflow.StateInProgress
 	matched.MatchID = strings.Repeat("99", 32)
 
 	want := `
 BLAKE/BTC MARKET STATE
 ======================
 
-abababababab OPEN blake-for-btc 0.1 BLAKE 25,000 sats
-efefefefefef MATCHED btc-for-blake 2.5 BLAKE 1,000,000 sats
+abababababab pending blake-for-btc 0.1 BLAKE 25,000 sats
+efefefefefef in-progress btc-for-blake 2.5 BLAKE 1,000,000 sats
 `
 
 	if got := renderMarketState([]marketflow.Entry{open, matched}); got != want {

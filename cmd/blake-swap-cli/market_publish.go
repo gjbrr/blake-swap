@@ -13,6 +13,7 @@ import (
 	"github.com/gjbrr/blake-swap/pkg/event"
 	"github.com/gjbrr/blake-swap/pkg/market"
 	"github.com/gjbrr/blake-swap/pkg/marketflow"
+	"github.com/gjbrr/blake-swap/pkg/marketops"
 	"github.com/gjbrr/blake-swap/pkg/nostr"
 	"github.com/gjbrr/blake-swap/pkg/swap"
 )
@@ -95,7 +96,15 @@ func runPublishMarketOffer(ctx context.Context, engine *swap.Engine, args []stri
 		return err
 	}
 
-	report, err := marketClient().PublishPair(ctx, built, key)
+	dealID, _ := built.TagValue("d")
+
+	signing, err := marketflow.SigningKey(key, dealID)
+
+	if err != nil {
+		return err
+	}
+
+	report, err := marketClient().PublishPair(ctx, built, signing)
 
 	if err != nil {
 		return err
@@ -141,23 +150,33 @@ func runCancelMarketOffer(ctx context.Context, engine *swap.Engine, args []strin
 		return err
 	}
 
-	if _, err := marketflow.ParseOffer(*original, time.Now()); err != nil {
+	listed, err := marketflow.ParseOffer(*original, time.Now())
+
+	if err != nil {
 		return fmt.Errorf("Referenced event is not a market offer")
 	}
 
-	if original.Pubkey != key.PublicKey() {
+	if !listed.OwnedBy(key) {
 		return fmt.Errorf(
 			"SECURITY FAILURE: current Nostr identity is not the maker of this offer",
 		)
 	}
 
-	built, _, err := marketflow.BuildCancel(key, marketflow.BuildCancelOptions{OfferID: offerID})
+	built, _, err := marketflow.BuildCancel(key, marketflow.BuildCancelOptions{
+		OfferID: offerID, DealID: listed.DealID, ExpiresAt: listed.ExpiresAt,
+	})
 
 	if err != nil {
 		return err
 	}
 
-	report, err := client.PublishPair(ctx, built, key)
+	signing, err := marketflow.SigningKey(key, listed.DealID)
+
+	if err != nil {
+		return err
+	}
+
+	report, err := client.PublishPair(ctx, built, signing)
 
 	if err != nil {
 		return err
@@ -165,6 +184,20 @@ func runCancelMarketOffer(ctx context.Context, engine *swap.Engine, args []strin
 
 	if err := reportPublished(ctx, built, report); err != nil {
 		return err
+	}
+
+	//
+	// The listing is republished as canceled beside the cancellation event. The event is
+	// the record of what happened; the status is the one place a client prefers to read it,
+	// and a reader that has the republished listing needs no second event.
+	//
+	if status, accepted, err := marketops.PublishListingStatus(
+		ctx, &marketops.Env{Client: client, Identity: key}, *listed, market.StatusCanceled,
+	); err != nil {
+		fmt.Print("warning: the listing status was not republished: " + err.Error() + "\n")
+	} else {
+		fmt.Print("listing status: canceled (" + status.ID + ", " +
+			strconv.Itoa(accepted) + " relay(s))\n")
 	}
 
 	fmt.Print(renderCancelledOffer(offerID, built.ID, key.PublicKey()))

@@ -141,7 +141,7 @@ func TestNostrMarketOfferLifecycle(t *testing.T) {
 	// A cancellation by the maker ends the offer, and the state is derived from the
 	// evidence rather than from the clock.
 	cancelEvent, _, err := BuildCancel(maker(t), BuildCancelOptions{
-		OfferID: offerEvent.ID, CreatedAt: now.Unix() + 2,
+		OfferID: offerEvent.ID, DealID: listed.DealID, CreatedAt: now.Unix() + 2,
 	})
 
 	if err != nil {
@@ -158,7 +158,7 @@ func TestNostrMarketOfferLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if derived.State != StateCancelled {
+	if derived.State != StateCanceled {
 		t.Fatalf("state = %s, want CANCELLED from the published cancellation", derived.State)
 	}
 

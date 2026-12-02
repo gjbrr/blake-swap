@@ -227,16 +227,16 @@ func readTakeSet(
 		return nil, fmt.Errorf("Original offer is expired")
 	}
 
-	if derived.State == marketflow.StateCancelled {
+	if derived.State == marketflow.StateCanceled {
 		return nil, fmt.Errorf(
 			"Original offer was cancelled by maker: %s", derived.CancelID,
 		)
 	}
 
-	matchedOK := allowMatched && derived.State == marketflow.StateMatched
+	matchedOK := allowMatched && derived.State == marketflow.StateInProgress
 	expiredOK := allowExpired && derived.State == marketflow.StateExpired
 
-	if derived.State != marketflow.StateOpen && !matchedOK && !expiredOK {
+	if derived.State != marketflow.StatePending && !matchedOK && !expiredOK {
 		return nil, fmt.Errorf("Unknown market offer state: %s", derived.State)
 	}
 

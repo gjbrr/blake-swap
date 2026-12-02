@@ -17,7 +17,7 @@ func TestMarketStateTerminalEvidenceOutlivesExpiry(t *testing.T) {
 	f := buildStateFixture(t)
 
 	cancel, _, err := BuildCancel(maker(t), BuildCancelOptions{
-		OfferID: f.offer.EventID, CreatedAt: f.now,
+		OfferID: f.offer.EventID, DealID: f.offer.DealID, CreatedAt: f.now,
 	})
 
 	if err != nil {
@@ -31,7 +31,7 @@ func TestMarketStateTerminalEvidenceOutlivesExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if result.State != StateCancelled {
+	if result.State != StateCanceled {
 		t.Fatalf("state = %s, want CANCELLED long after expiry", result.State)
 	}
 }
@@ -42,7 +42,7 @@ func TestMarketStateCancellationAtExpiryCannotOverrideExpiry(t *testing.T) {
 	f := buildStateFixture(t)
 
 	atExpiry, _, err := BuildCancel(maker(t), BuildCancelOptions{
-		OfferID: f.offer.EventID, CreatedAt: f.offer.ExpiresAt,
+		OfferID: f.offer.EventID, DealID: f.offer.DealID, CreatedAt: f.offer.ExpiresAt,
 	})
 
 	if err != nil {
@@ -66,7 +66,7 @@ func TestMarketStateTieBreakIsDeterministic(t *testing.T) {
 	f := buildStateFixture(t)
 
 	cancel, _, err := BuildCancel(maker(t), BuildCancelOptions{
-		OfferID: f.offer.EventID, CreatedAt: f.now,
+		OfferID: f.offer.EventID, DealID: f.offer.DealID, CreatedAt: f.now,
 	})
 
 	if err != nil {
@@ -90,10 +90,10 @@ func TestMarketStateTieBreakIsDeterministic(t *testing.T) {
 	}
 
 	// One of the two ids is lower; that one wins, whatever order they arrive in.
-	want := StateCancelled
+	want := StateCanceled
 
 	if match.ID < cancel.ID {
-		want = StateMatched
+		want = StateInProgress
 	}
 
 	for _, evidence := range [][]event.Event{
@@ -123,7 +123,7 @@ func TestMarketStateWithoutEvidenceUsesTheClock(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if result.State != StateOpen {
+	if result.State != StatePending {
 		t.Fatalf("state = %s, want OPEN before expiry", result.State)
 	}
 

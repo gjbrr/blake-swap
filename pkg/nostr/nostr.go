@@ -137,7 +137,10 @@ type BuildOptions struct {
 	CreatedAt int64
 	// Expiration is the unix second after which the message cannot matter. A
 	// settlement message published without one is refused: the relay would keep
-	// it for ever, which is the behaviour docs/PROTOCOL_V2.md removes.
+	// it for ever, which is the behaviour docs/PROTOCOL_V2.md removes. The tag
+	// written is event.ExpirationFor(Expiration): the relay may forget the event
+	// once it has stopped mattering, and not while a counterparty is still acting
+	// on it.
 	Expiration int64
 }
 
@@ -181,7 +184,8 @@ func BuildCoordinationEvent(
 		return event.Event{}, err
 	}
 
-	tags := append(event.CoordinationTags(swapID, messageType), event.ExpirationTag(opts.Expiration))
+	tags := append(event.CoordinationTags(swapID, messageType),
+		event.ExpirationTag(event.ExpirationFor(opts.Expiration)))
 	content := canonical
 
 	if RequiresEncryption(opts.Mode, messageType) {
@@ -714,6 +718,16 @@ func (c *Client) PublishPair(ctx context.Context, e event.Event, key *Key) (Repo
 
 	if key == nil {
 		return report, fmt.Errorf("a legacy twin needs the signing identity")
+	}
+
+	//
+	// A twin is the same message in the old envelope, signed by the same key as the event.
+	// This call only holds the identity, so it can twin what the identity signed and nothing
+	// else: a listing is signed by a key derived for it, and a twin signed by the identity
+	// would be a second event claiming to be the same advertisement from another author.
+	//
+	if e.Pubkey != key.Public {
+		return report, nil
 	}
 
 	signer, err := keys.FromSecretHex(key.Secret)

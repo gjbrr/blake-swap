@@ -94,15 +94,12 @@ func AcceptReverseOffer(
 		return nil, fmt.Errorf("Referenced event is not a market match")
 	}
 
+	//
 	// In the reverse direction the current participant must be the market *maker*: the
-	// taker is Alice, and she is the one whose offer is being imported here.
-	if candidate.Pubkey != bob {
-		return nil, fmt.Errorf("SECURITY FAILURE: current participant did not sign this market match")
-	}
-
-	if maker, _ := message["maker"].(string); maker != bob {
-		return nil, fmt.Errorf("SECURITY FAILURE: market match maker identity mismatch")
-	}
+	// taker is Alice, and she is the one whose offer is being imported here. The signer is
+	// the listing key, so the identity check is on the proof that validateMatch verifies,
+	// not on the event author.
+	//
 
 	expectedTaker, ok := message["taker"].(string)
 
@@ -128,7 +125,7 @@ func AcceptReverseOffer(
 		return nil, fmt.Errorf("SECURITY FAILURE: taker did not derive to protocol Alice")
 	}
 
-	if item.Maker != bob {
+	if item.MakerIdentity != bob {
 		return nil, fmt.Errorf("SECURITY FAILURE: validated maker is not current Bob")
 	}
 

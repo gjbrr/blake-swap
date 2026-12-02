@@ -120,6 +120,11 @@ listing keeps its maker's own `expires_at` instead: an atomic swap requires both
 open for the duration of the offer, so an offer whose client was closed is not a lost trade, it is
 a trade nobody was there to make.
 
+Every value in that table is now the *moment the message stops mattering*, and the tag written is
+`event.ExpirationFor(moment)`: that moment plus a day of grace. The tag is a deletion permit, and a
+relay that forgot an event at the moment it stopped mattering would delete it while a counterparty
+was still acting on it. The grace is one constant for the whole protocol, not a per-kind argument.
+
 `marketflow.MarketMessageSeconds` is that week. A take is never given an expiry earlier than the
 listing it answers, which cannot happen while the week is longer than any listing lifetime and is
 checked anyway so that a longer listing cannot make its takes expire first.
@@ -520,3 +525,65 @@ When both sides are known to be on this build:
    false and delete the legacy branches it guards.
 
 Steps 1 and 2 must land together. Step 3 is not urgent and nothing breaks if it is late.
+
+## 11. The market lane: tags, status and the listing key
+
+This section records what the market lane carries now, after `docs/INTEROP_PLAN.md` was applied. The
+reasoning and the refusals are in that document; this is the wire shape.
+
+**Every coordination event** carries `["y", "blake-swap"]` and `["z", "<type>"]`, where `<type>` is
+the same string as the content's `type`. The settlement lane's types are `offer`, `accept`,
+`blake-funded`, `btc-funded`, `btc-claimed`, `blake-claimed` and `btc-refunded`; the market lane's are
+`market-offer`, `market-take`, `market-cancel` and `market-match`. A reader refuses a `y` or `z` that
+disagrees with what the event claims to be, and tolerates their absence so a message from before they
+existed still reads.
+
+**A listing** (30340) additionally carries:
+
+```
+["d", "<deal id>"]            the addressable slot, 12 lowercase hex
+["base", "BLAKE"]
+["quote", "BTC"]
+["direction", "<direction>"]
+["y", "blake-swap"]
+["z", "market-offer"]
+["s", "<pending|in-progress|success|canceled|expired>"]
+["expiration", "<expires_at plus the grace>"]
+```
+
+and its content carries `published_at` beside `created_at`. `published_at` is written once and
+carried through every republish; the book sorts and ages by it, because a republish moves `created_at`
+and a listing whose age moved with it could be bumped to the top of the book for free.
+
+`s` is the listing's state and only the listing's state. `market.CanTransition` is the state machine:
+pending moves to in-progress, canceled or expired; in-progress moves to success or canceled; the
+other three do not move. The reader prefers the signed status over anything it can infer, and the
+maker's client republishes the two states that have no moment of their own: expired when a pending
+listing passes its deadline, and success or canceled when its own swap record says how the deal ended.
+
+**A listing is signed by a key derived for it**, not by the merchant's identity:
+`HMAC-SHA256(identity secret, "blake-swap-listing-key:" + deal id)`. Two offers by one merchant
+therefore share no key and cannot be linked from a relay's view. There is no identity proof in the
+offer, and `ParseOffer` refuses an offer whose content claims one; the maker recognises its own
+listings by re-deriving the key for the deal id (`ListedOffer.OwnedBy`), which needs nothing
+published and nothing stored. A cancellation is signed by the same listing key, so it checks against
+the listing's author without revealing who that is.
+
+**A match** (30343) is signed by the listing key and reveals the identity, which is the point at
+which the maker becomes known to the taker. It carries `maker_identity` and
+`{"pubkey", "sig"}` over
+
+```
+sha256("blake-swap-identity:" + <match signer pubkey> + ":" + <content without the proof>)
+```
+
+and two `p` tags: the taker, as before, and the maker's identity, so the maker can find the matches it
+published with one subscription (the author is a listing key, which no filter can name). `ParseMatch`
+checks the proof before reading any other field, refuses a proof bound to another signing key, and
+requires the proven identity to be one of the `p` tags. A take keeps the taker's identity signature:
+the maker binds the swap to that identity, and a per-take key would have to be revealed one message
+later anyway.
+
+**A relay list** (10002, NIP-65) is published when the participant sets its relays, and read back when
+nothing is configured. It is the one event whose meaning is entirely in its tags: `["r", "<url>"]` per
+relay, empty content.

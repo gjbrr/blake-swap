@@ -402,9 +402,16 @@ type MarketOffer struct {
 	BlakeAmount string `json:"blake_amount"`
 	BTCSats     string `json:"btc_sats"`
 	CreatedAt   int64  `json:"created_at"`
-	ExpiresAt   int64  `json:"expires_at"`
-	// State is open, matched, cancelled or expired, from the evidence.
+	// PublishedAt is when the listing was first advertised. It survives a republish
+	// and is what the screen ages an offer by.
+	PublishedAt int64 `json:"published_at"`
+	ExpiresAt   int64 `json:"expires_at"`
+	// State is pending, in-progress, success, canceled or expired.
 	State string `json:"state"`
+	// Takeable reports whether the offer can still be taken. It is carried rather than
+	// derived on the page: the page renders, and the state's meaning is the market
+	// package's to define.
+	Takeable bool `json:"takeable"`
 	// Mine reports whether this participant signed it.
 	Mine bool `json:"mine"`
 }

@@ -338,8 +338,9 @@ func resign(t *testing.T, e *event.Event) {
 }
 
 // TestOfferCarriesAnExpirationTag: an offer is a stored advertisement, so it says when a relay
-// may forget it. NIP-40's expiration tag repeats the content's expires_at, and the two are held
-// together: a maker cannot keep an offer on a relay past the terms it signed.
+// may forget it. NIP-40's expiration tag is the content's expires_at plus the grace, and the two
+// are held together: a maker cannot keep an offer on a relay past the terms it signed, and a
+// relay cannot forget it while a taker is still reading it.
 func TestOfferCarriesAnExpirationTag(t *testing.T) {
 	built, offer := buildTestOffer(t)
 
@@ -349,8 +350,8 @@ func TestOfferCarriesAnExpirationTag(t *testing.T) {
 		t.Fatal("the offer carries no expiration tag")
 	}
 
-	if value != strconv.FormatInt(offer.ExpiresAt, 10) {
-		t.Fatalf("expiration tag %q, want %d", value, offer.ExpiresAt)
+	if want := strconv.FormatInt(event.ExpirationFor(offer.ExpiresAt), 10); value != want {
+		t.Fatalf("expiration tag %q, want %s", value, want)
 	}
 
 	parsed, err := ParseOffer(built, time.Unix(1_700_000_100, 0))
@@ -364,38 +365,53 @@ func TestOfferCarriesAnExpirationTag(t *testing.T) {
 	}
 
 	// A tag that disagrees with the content is refused even though the signature is valid:
-	// the signer is the same key, the terms are not.
-	forged := built
-	forged.Tags = make([][]string, len(built.Tags))
+	// the signer is the same key, the terms are not. Both disagreements are tested, because
+	// they are two different failures: a tag before the terms would have a relay delete a
+	// live offer, and a tag past the grace would keep a dead one.
+	for _, forgedExpiry := range []int64{
+		offer.ExpiresAt - 1,
+		event.ExpirationFor(offer.ExpiresAt) + 1,
+	} {
+		forged := built
+		forged.Tags = make([][]string, len(built.Tags))
 
-	for i, tag := range built.Tags {
-		forged.Tags[i] = append([]string(nil), tag...)
+		for i, tag := range built.Tags {
+			forged.Tags[i] = append([]string(nil), tag...)
 
-		if tag[0] == "expiration" {
-			forged.Tags[i][1] = strconv.FormatInt(offer.ExpiresAt+3600, 10)
+			if tag[0] == "expiration" {
+				forged.Tags[i][1] = strconv.FormatInt(forgedExpiry, 10)
+			}
 		}
-	}
 
-	id, err := forged.ComputeID()
+		id, err := forged.ComputeID()
 
-	if err != nil {
-		t.Fatal(err)
-	}
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	forged.ID = id
+		forged.ID = id
 
-	signer, err := keys.FromSecretHex(maker(t).Secret)
+		//
+		// The forgery is signed by the listing key, because that is the only key whose
+		// signature over this event can verify. The point of the test is the expiration
+		// cross-check, not the signature.
+		//
+		dealID, _ := built.TagValue("d")
 
-	if err != nil {
-		t.Fatal(err)
-	}
+		signer, err := keys.ListingKey(maker(t).Secret, dealID)
 
-	if err := event.Sign(&forged, signer); err != nil {
-		t.Fatal(err)
-	}
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	if _, err := ParseOffer(forged, time.Unix(1_700_000_100, 0)); err == nil {
-		t.Fatal("an offer whose expiration tag disagrees with its content was accepted")
+		if err := event.Sign(&forged, signer); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := ParseOffer(forged, time.Unix(1_700_000_100, 0)); err == nil {
+			t.Fatalf("an offer with expiration %d against expires_at %d was accepted",
+				forgedExpiry, offer.ExpiresAt)
+		}
 	}
 }
 

@@ -12,10 +12,10 @@ import (
 
 // Entry is one advertisement with the state the evidence supports.
 //
-// The point of an entry is that a client never derives state itself: OPEN, MATCHED,
-// CANCELLED and EXPIRED are decided here, from authenticated events, and a UI renders
-// what it is told. Two clients that each re-derived the rules would eventually
-// disagree about whether an offer was still takeable.
+// The point of an entry is that a client never derives state itself: pending,
+// in-progress, success, canceled and expired are decided here, from authenticated
+// events, and a UI renders what it is told. Two clients that each re-derived the rules
+// would eventually disagree about whether an offer was still takeable.
 type Entry struct {
 	// Offer is the parsed, authenticated advertisement.
 	Offer ListedOffer
@@ -29,8 +29,8 @@ type Entry struct {
 // EventID is the offer event's id.
 func (e Entry) EventID() string { return e.Offer.EventID }
 
-// Open reports whether the offer can still be taken.
-func (e Entry) Open() bool { return e.State == StateOpen }
+// Takeable reports whether the offer can still be taken.
+func (e Entry) Takeable() bool { return e.State.Takeable() }
 
 // Book derives canonical state for every valid offer in a set of market events.
 //
@@ -120,13 +120,15 @@ func Book(events []event.Event, now time.Time) ([]Entry, error) {
 		})
 	}
 
-	// Newest first, and by id within the same second, so two clients listing the same
-	// evidence produce the same order.
+	// Newest first by the moment the listing was first published, and by id within the
+	// same second, so two clients listing the same evidence produce the same order. The
+	// sort is by published_at, not created_at: every republish moves created_at, and
+	// sorting by it would let a maker bump an old offer to the top by reporting on it.
 	sort.SliceStable(entries, func(i, j int) bool {
 		left, right := entries[i].Offer, entries[j].Offer
 
-		if left.CreatedAt != right.CreatedAt {
-			return left.CreatedAt > right.CreatedAt
+		if left.Age() != right.Age() {
+			return left.Age() > right.Age()
 		}
 
 		return left.EventID > right.EventID
@@ -165,16 +167,17 @@ func supersedes(a, b event.Event) bool {
 	return a.ID > b.ID
 }
 
-// OpenOffers returns the entries that are open now, in book order.
+// OpenOffers returns the entries that can be taken now, in book order.
 //
 // This is the older, human-facing view of the market: expired offers and valid
 // cancellations are hidden, because somebody looking for a trade is not helped by
-// either.
+// either. An offer whose maker has accepted a take is hidden by the same rule: it is
+// no longer advertised, whatever the taker's event says.
 func OpenOffers(entries []Entry) []Entry {
 	open := make([]Entry, 0, len(entries))
 
 	for _, entry := range entries {
-		if entry.Open() {
+		if entry.Takeable() {
 			open = append(open, entry)
 		}
 	}
@@ -186,7 +189,7 @@ func OpenOffers(entries []Entry) []Entry {
 //
 // Cancellations and matches are asked for in larger numbers than offers, and that is
 // not a tuning choice: they are the evidence that settles offers, so a window sized for
-// advertisements would routinely hide the events that make one MATCHED or CANCELLED.
+// advertisements would routinely hide the events that make one in-progress or canceled.
 // The reference sizes them the same way.
 func MarketFilters(limit int) []nostr.Filter {
 	if limit <= 0 {
@@ -399,7 +402,11 @@ func MatchesFor(participant string, evidence []event.Event, now time.Time) []Mat
 			continue
 		}
 
-		if parsed.Maker != participant && parsed.Taker != participant {
+		//
+		// The party is the identity, not the listing key that signed the match: a taker's
+		// inbox is a list of trades with people, and the listing key is not a person.
+		//
+		if parsed.MakerIdentity != participant && parsed.Taker != participant {
 			continue
 		}
 

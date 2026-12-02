@@ -8,6 +8,7 @@ import (
 
 	"github.com/gjbrr/blake-swap/pkg/amount"
 	"github.com/gjbrr/blake-swap/pkg/event"
+	"github.com/gjbrr/blake-swap/pkg/keys"
 	"github.com/gjbrr/blake-swap/pkg/market"
 	"github.com/gjbrr/blake-swap/pkg/nostr"
 )
@@ -49,11 +50,13 @@ func BuildMatch(key *nostr.Key, opts BuildMatchOptions) (event.Event, market.Mat
 
 	//
 	// Only the original maker may seal the trade. A taker that could publish a
-	// match would be able to choose which take it is matched with.
+	// match would be able to choose which take it is matched with. The check is on the
+	// listing rather than on the key, because the listing is signed by a key derived for it
+	// and the identity that holds it is what the match is about to reveal.
 	//
-	if opts.Offer.Maker != key.Public {
+	if !opts.Offer.OwnedBy(key) {
 		return event.Event{}, market.Match{}, fmt.Errorf(
-			"SECURITY FAILURE: market match must be signed by the offer maker",
+			"SECURITY FAILURE: market match must be signed by the offer's maker",
 		)
 	}
 
@@ -96,30 +99,32 @@ func BuildMatch(key *nostr.Key, opts BuildMatchOptions) (event.Event, market.Mat
 	}
 
 	match := market.Match{
-		Version:     opts.Offer.Version,
-		OfferID:     opts.Offer.EventID,
-		TakeID:      opts.TakeEvent.ID,
-		SwapID:      opts.SwapID,
-		Maker:       opts.Offer.Maker,
-		Taker:       opts.Taker.Taker,
-		BlakeAmount: opts.BlakeAmount,
-		BTCSats:     opts.BTCSats,
-		CreatedAt:   createdAt,
+		Version:       opts.Offer.Version,
+		OfferID:       opts.Offer.EventID,
+		TakeID:        opts.TakeEvent.ID,
+		SwapID:        opts.SwapID,
+		Maker:         opts.Offer.Maker,
+		MakerIdentity: key.Public,
+		Taker:         opts.Taker.Taker,
+		BlakeAmount:   opts.BlakeAmount,
+		BTCSats:       opts.BTCSats,
+		CreatedAt:     createdAt,
 	}
 
 	message := map[string]any{
-		"type":         "market-match",
-		"version":      opts.Offer.Version,
-		"offer_id":     opts.Offer.EventID,
-		"take_id":      opts.TakeEvent.ID,
-		"swap_id":      opts.SwapID,
-		"maker":        opts.Offer.Maker,
-		"taker":        opts.Taker.Taker,
-		"base":         "BLAKE",
-		"quote":        "BTC",
-		"blake_amount": countString(opts.BlakeAmount),
-		"btc_sats":     opts.BTCSats,
-		"created_at":   createdAt,
+		"type":           "market-match",
+		"version":        opts.Offer.Version,
+		"offer_id":       opts.Offer.EventID,
+		"take_id":        opts.TakeEvent.ID,
+		"swap_id":        opts.SwapID,
+		"maker":          opts.Offer.Maker,
+		"maker_identity": key.Public,
+		"taker":          opts.Taker.Taker,
+		"base":           "BLAKE",
+		"quote":          "BTC",
+		"blake_amount":   countString(opts.BlakeAmount),
+		"btc_sats":       opts.BTCSats,
+		"created_at":     createdAt,
 	}
 
 	if opts.Expiration <= 0 {
@@ -133,8 +138,14 @@ func BuildMatch(key *nostr.Key, opts BuildMatchOptions) (event.Event, market.Mat
 		{"e", opts.Offer.EventID},
 		{"e", opts.TakeEvent.ID},
 		{"p", opts.Taker.Taker},
-		{"expiration", strconv.FormatInt(opts.Expiration, 10)},
+		// The maker's identity is addressed as well, so the maker can find the matches it
+		// published with one subscription. The event author is a listing key, which no
+		// filter can name, and this tag reveals nothing the match does not already say.
+		{"p", key.Public},
+		{"expiration", strconv.FormatInt(event.ExpirationFor(opts.Expiration), 10)},
 	}
+
+	tags = append(tags, event.PlatformTags(event.TypeMarketMatch)...)
 
 	if opts.Offer.Version == 2 {
 		match.Direction = opts.Offer.Direction
@@ -153,13 +164,40 @@ func BuildMatch(key *nostr.Key, opts BuildMatchOptions) (event.Event, market.Mat
 		)
 	}
 
+	//
+	// The identity signs a statement about this exact match before the listing key signs
+	// the match itself. That ordering is the whole privacy mechanism: until this event is
+	// published, a relay has only the listing key, and this is the moment the maker commits
+	// to a trade and becomes known to the taker.
+	//
+	covered, err := event.CanonicalJSON(message)
+
+	if err != nil {
+		return event.Event{}, market.Match{}, err
+	}
+
+	proof, err := signIdentityProof(key, opts.Offer.Maker, covered)
+
+	if err != nil {
+		return event.Event{}, market.Match{}, err
+	}
+
+	message["identity"] = proof
+
 	canonical, err := event.CanonicalJSON(message)
 
 	if err != nil {
 		return event.Event{}, market.Match{}, err
 	}
 
-	built, err := signEvent(key, canonical, tags, createdAt, event.KindMarketMatch)
+	listing, err := keys.ListingKey(key.Secret, opts.Offer.DealID)
+
+	if err != nil {
+		return event.Event{}, market.Match{}, err
+	}
+
+	built, err := signWith(opts.Offer.Maker, listing, canonical, tags, createdAt,
+		event.KindMarketMatch)
 
 	if err != nil {
 		return event.Event{}, market.Match{}, err
@@ -173,7 +211,8 @@ type ParsedMatch struct {
 	market.Match
 	// EventID is the match event's id.
 	EventID string
-	// Maker is the signer, which the protocol requires to be the offer's maker.
+	// MakerPubkey is the signer, which the protocol requires to be the offer's listing key.
+	// It is not an identity: MakerIdentity is, and it is the proven one.
 	MakerPubkey string
 }
 
@@ -194,16 +233,42 @@ func ParseMatch(
 		return nil, fmt.Errorf("market match: %w", err)
 	}
 
+	if err := event.CheckPlatform(e, event.TypeMarketMatch); err != nil {
+		return nil, fmt.Errorf("market match: %w", err)
+	}
+
 	var message map[string]any
 
 	if err := json.Unmarshal([]byte(e.Content), &message); err != nil {
 		return nil, fmt.Errorf("market match contains invalid JSON: %w", err)
 	}
 
+	//
+	// The identity proof is checked before any other field is read. Everything below is a
+	// claim; this is the claim that says who is making it, and a reader that parsed the rest
+	// first would have already acted on fields the proof covers.
+	//
+	identity, err := verifyIdentityProof(message, e.Pubkey)
+
+	if err != nil {
+		return nil, fmt.Errorf("market match: %w", err)
+	}
+
 	match, err := market.ParseMatch(message)
 
 	if err != nil {
 		return nil, err
+	}
+
+	match.MakerIdentity = identity
+
+	//
+	// The proven identity has to be the one the event addresses. Without this the proof
+	// could name an identity that is nowhere in the tags, and a client that found matches by
+	// the `p` tag would miss the one it is reading.
+	//
+	if !e.HasTag("p", identity) {
+		return nil, fmt.Errorf("market match does not tag the maker identity")
 	}
 
 	if match.CreatedAt != e.CreatedAt {

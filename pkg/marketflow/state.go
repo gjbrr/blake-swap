@@ -6,18 +6,25 @@ import (
 	"time"
 
 	"github.com/gjbrr/blake-swap/pkg/event"
+	"github.com/gjbrr/blake-swap/pkg/market"
 )
 
 // OfferState is what a marketplace can say about one advertisement.
-type OfferState string
+//
+// The values are NIP-69's, and they are the same strings a maker signs in the `s` tag.
+// Two vocabularies for one fact would need a mapping table, and a mapping table is a
+// place for the two to disagree: a reader that showed "OPEN" for an offer the maker had
+// marked `in-progress` would advertise a trade that was already being taken.
+type OfferState = market.Status
 
-// The four states. MATCHED and CANCELLED are terminal; OPEN and EXPIRED are the
-// states of an advertisement that has not been sealed.
+// The five states. success, canceled and expired are terminal; pending and in-progress
+// are the states of a listing that is still moving.
 const (
-	StateOpen      OfferState = "OPEN"
-	StateMatched   OfferState = "MATCHED"
-	StateCancelled OfferState = "CANCELLED"
-	StateExpired   OfferState = "EXPIRED"
+	StatePending    = market.StatusPending
+	StateInProgress = market.StatusInProgress
+	StateSuccess    = market.StatusSuccess
+	StateCanceled   = market.StatusCanceled
+	StateExpired    = market.StatusExpired
 )
 
 // StateResult is the derived state of one offer.
@@ -99,11 +106,18 @@ type terminal struct {
 
 // DeriveState reports what is true about one offer, given the market events seen.
 //
-// The rule that matters is that the states are decided from *evidence*, not from
-// timing: a match or a cancellation that happened while the offer was live makes it
-// MATCHED or CANCELLED forever, however much wall-clock time has passed since — the
-// marketplace's history is not rewritten by expiry. A maker-signed but economically
-// inconsistent match is not evidence of anything, so it cannot hide a live offer.
+// The maker's own status is the answer whenever it is anything but pending. The `s`
+// tag is signed, the addressable slot holds the newest signed fact, and a maker that
+// has said success or canceled is reporting what happened to their own listing: no
+// other event can be better evidence than that. Reading a take instead would make the
+// answer depend on whether the taker's event reached this relay, which is exactly the
+// inference the status tag removes.
+//
+// Evidence is the fallback, and it can only move a pending listing: a match or a
+// cancellation that happened while the offer was live makes it in-progress or canceled
+// however much wall-clock time has passed since, because the marketplace's history is
+// not rewritten by expiry. A maker-signed but economically inconsistent match is not
+// evidence of anything, so it cannot hide a live offer.
 func DeriveState(
 	offerEvent event.Event, marketEvents []event.Event, now int64,
 ) (*StateResult, error) {
@@ -117,6 +131,10 @@ func DeriveState(
 
 	if err != nil {
 		return nil, err
+	}
+
+	if offer.Status != market.StatusPending {
+		return &StateResult{State: offer.Status, Offer: *offer}, nil
 	}
 
 	byID := map[string]event.Event{}
@@ -139,7 +157,7 @@ func DeriveState(
 				createdAt: e.CreatedAt,
 				kind:      e.Kind,
 				id:        e.ID,
-				state:     StateCancelled,
+				state:     StateCanceled,
 				cancelID:  e.ID,
 			})
 
@@ -172,7 +190,7 @@ func DeriveState(
 			createdAt: e.CreatedAt,
 			kind:      e.Kind,
 			id:        e.ID,
-			state:     StateMatched,
+			state:     StateInProgress,
 			matchID:   e.ID,
 		})
 	}
@@ -212,7 +230,7 @@ func DeriveState(
 		}, nil
 	}
 
-	state := StateOpen
+	state := StatePending
 
 	if offer.ExpiresAt <= now {
 		state = StateExpired

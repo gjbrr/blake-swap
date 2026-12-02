@@ -177,7 +177,9 @@ func collectNextActions(
 	var actions []nextAction
 
 	for _, offer := range openOffers {
-		if offer.Offer.Maker == me {
+		// A listing is signed by a key derived for it, so "mine" is a question about the
+		// listing rather than about the event's author.
+		if offer.Offer.OwnedBy(key) {
 			continue
 		}
 
@@ -213,7 +215,7 @@ func collectNextActions(
 	actions = append(actions, nextAcceptReverseOfferActions(ctx, engine, me, freshness)...)
 
 	// (e) Valid takes on this maker's own still-open offers.
-	actions = append(actions, nextAcceptTakeActions(ctx, client, me, openOffers)...)
+	actions = append(actions, nextAcceptTakeActions(ctx, client, key, openOffers)...)
 
 	return actions, historical, nil
 }
@@ -553,7 +555,7 @@ func nextAcceptReverseOfferActions(
 // for it would be a second swap from one advertisement — the one thing the selection
 // records exist to prevent.
 func nextAcceptTakeActions(
-	ctx context.Context, client *nostr.Client, me string, openOffers []marketflow.Entry,
+	ctx context.Context, client *nostr.Client, key *nostr.Key, openOffers []marketflow.Entry,
 ) []nextAction {
 	now := time.Now()
 	selections := filepath.Join(stateDirectory(), selectionsDirectory)
@@ -563,7 +565,7 @@ func nextAcceptTakeActions(
 	for index := range openOffers {
 		offer := &openOffers[index]
 
-		if offer.Offer.Maker != me {
+		if !offer.Offer.OwnedBy(key) {
 			continue
 		}
 

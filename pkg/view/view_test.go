@@ -10,6 +10,7 @@ import (
 	"github.com/gjbrr/blake-swap/pkg/market"
 	"github.com/gjbrr/blake-swap/pkg/marketflow"
 	"github.com/gjbrr/blake-swap/pkg/model"
+	"github.com/gjbrr/blake-swap/pkg/nostr"
 	"github.com/gjbrr/blake-swap/pkg/proto"
 	"github.com/gjbrr/blake-swap/pkg/reconcile"
 	"github.com/gjbrr/blake-swap/pkg/state"
@@ -283,7 +284,13 @@ func TestSettlementViewReportsRecovery(t *testing.T) {
 // TestMarketViewRendersEvidence: the market view reports what the relays said, so an
 // empty market and a market whose relays did not answer do not look the same.
 func TestMarketViewRendersEvidence(t *testing.T) {
-	maker := strings.Repeat("a", 64)
+	makerKey, err := nostr.NewKey(strings.Repeat("11", 32))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	maker := makerKey.Public
 
 	terms := amount.Blake(10_000_000)
 
@@ -299,12 +306,12 @@ func TestMarketViewRendersEvidence(t *testing.T) {
 	market := view.Market(
 		"4 unique event(s) from 1/1 relay(s)",
 		[]string{"ws://127.0.0.1:1"},
-		[]marketflow.Entry{{Offer: offer, State: marketflow.StateOpen}},
+		[]marketflow.Entry{{Offer: offer, State: marketflow.StatePending}},
 		nil,
 		nil,
 		nil,
 		nil,
-		maker,
+		makerKey,
 	)
 
 	if market.Read == "" || len(market.Relays) != 1 {
@@ -320,7 +327,7 @@ func TestMarketViewRendersEvidence(t *testing.T) {
 	}
 
 	// The error field is how a relay failure is shown instead of an empty market.
-	failed := view.Market("", nil, nil, nil, nil, nil, nil, maker)
+	failed := view.Market("", nil, nil, nil, nil, nil, nil, makerKey)
 	failed.Err = "relay refused"
 
 	if failed.Err == "" || len(failed.Open) != 0 {

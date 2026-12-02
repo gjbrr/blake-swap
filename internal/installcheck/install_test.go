@@ -308,16 +308,37 @@ func TestInstalledBinaryNodeFreeMarketRead(t *testing.T) {
 		t.Fatalf("offer event id = %q, want %q", got.EventID, offerEvent.ID)
 	}
 
-	if got.Maker != key.PublicKey() {
-		t.Fatalf("offer maker = %q, want the signing key %q", got.Maker, key.PublicKey())
+	//
+	// The maker is the key that signed the listing, which is derived for that listing rather
+	// than being the identity: a relay reading the book must not be able to collect one
+	// person's advertisements under one key.
+	//
+	dealID, ok := offerEvent.TagValue("d")
+
+	if !ok {
+		t.Fatal("the offer carries no deal id")
+	}
+
+	signing, err := marketflow.SigningKey(key, dealID)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.Maker != signing.Public {
+		t.Fatalf("offer maker = %q, want the listing key %q", got.Maker, signing.Public)
+	}
+
+	if got.Maker == key.PublicKey() {
+		t.Fatal("the listing was published under the identity itself")
 	}
 
 	if got.Direction != string(market.BlakeForBTC) {
 		t.Fatalf("offer direction = %q, want %q", got.Direction, market.BlakeForBTC)
 	}
 
-	if got.State != string(marketflow.StateOpen) {
-		t.Fatalf("offer state = %q, want %q", got.State, marketflow.StateOpen)
+	if got.State != string(marketflow.StatePending) {
+		t.Fatalf("offer state = %q, want %q", got.State, marketflow.StatePending)
 	}
 
 	if got.BTCSats != 25_000 {

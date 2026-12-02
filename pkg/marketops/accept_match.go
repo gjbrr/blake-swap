@@ -64,7 +64,7 @@ func AcceptMatch(
 		"offer_id": item.OfferID,
 		"take_id":  item.TakeID,
 		"swap_id":  item.SwapID,
-		"maker":    item.Maker,
+		"maker":    item.MakerIdentity,
 		"taker":    item.Taker,
 
 		"blake_amount": json.Number(item.BlakeAmount.Format()),
@@ -111,7 +111,7 @@ func AcceptMatch(
 
 	accepted, err := env.Engine.AcceptOffer(ctx, swap.AcceptRequest{
 		SwapID:              item.SwapID,
-		ExpectedAlicePub:    item.Maker,
+		ExpectedAlicePub:    item.MakerIdentity,
 		ExpectedBlakeAmount: &blake,
 		ExpectedBTCSats:     &sats,
 	})
@@ -144,7 +144,7 @@ func AcceptMatch(
 
 	imported := MatchImport{
 		MatchID: matchID, OfferID: item.OfferID, TakeID: item.TakeID, SwapID: item.SwapID,
-		Maker: item.Maker, Taker: item.Taker,
+		Maker: item.MakerIdentity, Taker: item.Taker,
 		Blake: item.BlakeAmount, BTCSats: item.BTCSats,
 		Accept: accepted,
 	}
@@ -182,7 +182,7 @@ func repeatImport(
 	record := req.Record
 	item := req.Item
 
-	if record.NostrAlicePub == nil || *record.NostrAlicePub != item.Maker {
+	if record.NostrAlicePub == nil || *record.NostrAlicePub != item.MakerIdentity {
 		return nil, fmt.Errorf("SECURITY FAILURE: existing Bob swap has different Alice identity")
 	}
 
@@ -210,7 +210,7 @@ func repeatImport(
 
 	imported := MatchImport{
 		MatchID: req.MatchID, OfferID: item.OfferID, TakeID: item.TakeID, SwapID: item.SwapID,
-		Maker: item.Maker, Taker: item.Taker,
+		Maker: item.MakerIdentity, Taker: item.Taker,
 		Blake: item.BlakeAmount, BTCSats: item.BTCSats,
 		Repeated: true,
 	}
@@ -398,7 +398,7 @@ func ImportReverseMatch(
 		return nil, err
 	}
 
-	bob := item.Maker
+	bob := item.MakerIdentity
 
 	record, err := env.Records.Load(ctx, item.SwapID)
 
@@ -421,7 +421,7 @@ func ImportReverseMatch(
 
 		imported := MatchImport{
 			MatchID: matchID, OfferID: item.OfferID, TakeID: item.TakeID, SwapID: item.SwapID,
-			Maker: item.Maker, Taker: item.Taker,
+			Maker: item.MakerIdentity, Taker: item.Taker,
 			Blake: item.BlakeAmount, BTCSats: item.BTCSats,
 			Repeated: true,
 		}
@@ -462,7 +462,7 @@ func ImportReverseMatch(
 		"match_id": matchID,
 		"swap_id":  item.SwapID,
 
-		"maker": item.Maker,
+		"maker": item.MakerIdentity,
 		"taker": item.Taker,
 
 		"maker_role": item.MakerRole,
@@ -478,7 +478,7 @@ func ImportReverseMatch(
 
 	imported := MatchImport{
 		MatchID: matchID, OfferID: item.OfferID, TakeID: item.TakeID, SwapID: created.Swap.SwapID,
-		Maker: item.Maker, Taker: item.Taker,
+		Maker: item.MakerIdentity, Taker: item.Taker,
 		Blake: item.BlakeAmount, BTCSats: item.BTCSats,
 	}
 

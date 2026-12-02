@@ -157,7 +157,19 @@ func TestCoordDomainPublishesAnOffer(t *testing.T) {
 		t.Fatalf("text = %q", result.Text)
 	}
 
-	events := stub.Events()
+	//
+	// The fixture configured the relays, and that publishes this participant's NIP-65 relay
+	// list first. It is not part of this message, so the count is of coordination events.
+	//
+	var events []event.Event
+
+	for _, stored := range stub.Events() {
+		if stored.Kind == event.KindRelayList {
+			continue
+		}
+
+		events = append(events, stored)
+	}
 
 	//
 	// Two events, because the migration's dual write is on: the addressable offer

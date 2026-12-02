@@ -30,8 +30,24 @@ offer with `s=in-progress`; completion writes `s=success`; cancel writes `s=canc
 sweep writes `s=expired`. The reader prefers the status tag over inferring from the presence of a
 take event.
 
-Test: a table test over the five transitions, and one that a swap state string in an `s` tag is
-rejected by the market decoder.
+Built: `market.Status` and `market.CanTransition` are the closed vocabulary and its state machine
+(pending to in-progress, canceled or expired; in-progress to success or canceled; terminal states
+do not move). `marketflow.RepublishOffer` is the only writer of a status change and refuses every
+edge the machine does not have. The accept path republishes in-progress as it publishes the match;
+the cancel paths republish canceled; `marketops.SweepListings` republishes the two states that have
+no moment of their own, expired (a pending listing past its deadline, or evidence the book already
+derived) and success or canceled (from the maker's own swap record). The sweep runs on the market read
+in the browser and is available as an operation to the CLI, so the screen never shows a state older
+than the read that produced it.
+
+`marketflow.OfferState` is now an alias of `market.Status`, so there is one vocabulary rather than a
+mapping table that could disagree with itself.
+
+Test: `TestListingStatusTransitions` covers all five edges and checks that terms, slot, age and
+deadline survive the republish; `TestASwapStateIsNotAListingState` is the refusal of a swap state in
+`s`; `TestSweepExpiresAListingThatRanOut`, `TestSweepSettlesAnInProgressListing` and
+`TestSweepLeavesALiveDealAlone` cover the sweep, and `TestAnExpiredOfferIsRefusedWhileItIsStillOnTheRelay`
+covers the taker's side of item 4.
 
 ## 2. Adopt: `published_at` beside `created_at`
 
@@ -40,6 +56,11 @@ the offer is lost. NIP-69 splits them: `published_at` is written once and surviv
 
 The change: add `published_at` to the offer, keep it across every republish, and have the
 market list sort and age by it, falling back to `created_at` when absent.
+
+Built: it is a content field beside `created_at`, written once by `BuildOffer` and carried by
+`RepublishOffer`; `market.Offer.Age()` is the accessor and the book sorts by it. The expiry invariant
+moved with it: the deadline must be after the *first publication*, not after the event that carries
+it, because the republish that reports an expiry is signed after the deadline on purpose.
 
 ## 3. Adopt: `y` platform and `z` document tags
 
@@ -53,6 +74,13 @@ The change: every coordination event gets `["y", "blake-swap"]` and `["z", <type
 The relay policy can then be written per `y` instead of per kind, and a client that does not know
 our kind table can still tell our events apart.
 
+Built: `<type>` is exactly the content's `type` value, not a second name for it: the market lane's
+types are `market-offer`, `market-take`, `market-cancel` and `market-match`, and the settlement
+lane's are `offer`, `accept`, `blake-funded`, `btc-funded`, `btc-claimed`, `blake-claimed` and
+`btc-refunded`. A shorter alias would have been a mapping table, and a mapping table is a place for
+two names to disagree. `event.CheckPlatform` refuses an event whose `y` or `z` disagrees with what
+it claims to be, and tolerates absence so a message from before the tags existed still reads.
+
 ## 4. Adopt: two expiry tags with two meanings
 
 NIP-69 carries both `expires_at` (the object stops being valid) and `expiration` (NIP-40: the
@@ -63,8 +91,22 @@ The change: `expires_at` goes in the content of every offer and settlement offer
 this, refuse to take it"; `expiration` stays the NIP-40 tag, set to `expires_at` plus a grace
 window so a relay does not delete an event while a client is still acting on it.
 
-Test: a relay-side test that an expired offer is rejected by the taker even while the event is
-still on a relay, and a client-side test that the grace window is positive.
+Built, with one deviation. The market offer keeps `expires_at` in its content, and the NIP-40 tag is
+now `event.ExpirationFor(expires_at)`: a day of grace, applied to every coordination and market event
+this client publishes. `ParseOffer` accepts a tag between the deadline and that grace and refuses
+anything outside it, in both directions, because a tag before the terms lets a relay delete a live
+offer and a tag past the grace keeps a dead one.
+
+The deviation: the settlement offer does **not** get a second `expires_at` field. Its validity end is
+`created_at + blake_timeout_window_seconds`, already signed, already checked on receipt and already
+used to derive a reply's expiry. A second field that must equal that formula is a second authority
+over one instant, and because the wire schema has no optional fields, adding it would make every
+existing producer unable to trade with this one for no new fact. The market offer is where an
+independent expiry is needed, because a listing outlives the terms it describes.
+
+Test: `TestAnExpiredOfferIsRefusedWhileItIsStillOnTheRelay` (the taker refuses an offer whose event
+the relay still holds), `TestExpirationOutlivesTheTerms` (the grace is positive and exactly the
+constant), and the forged-expiration case in `TestOfferCarriesAnExpirationTag` (both directions).
 
 ## 5. Adopt: a per-deal key with an identity proof inside the content
 
@@ -93,6 +135,40 @@ Test: an offer signed by an offer key with a valid proof is accepted; a proof si
 different offer key is refused; an offer with no proof is still accepted (identity is optional),
 and the market list does not correlate two offers from one merchant.
 
+Built, with three changes that the paragraph above could not survive as written.
+
+**The derivation is not a BIP32 path.** The identity is a bare 32-byte Nostr secret with no chain
+code, so there is no BIP32 root and `m/44'/1237'/30340'/0/N` would be a name that derives nothing.
+The listing key is `HMAC-SHA256(identity secret, "blake-swap-listing-key:" + deal id)`, taken as a
+scalar. The *index* is the listing's own deal id rather than a counter: the id is already in the
+signed event, so the maker re-derives the key at any time and there is no counter to lose, restore or
+reset. `keys.ListingKey` is the only implementation, and `marketflow.SigningKey` wraps it in the shape
+a publisher needs.
+
+**The identity proof does not travel with the offer.** The offer's content is public: a proof inside it
+is a pubkey on the relay, which is exactly the link the listing key exists to break. It would have
+satisfied the letter of the item and defeated its purpose. Instead:
+
+- the offer carries no identity at all, and `ParseOffer` refuses an offer whose content claims one, so
+  a reader is never tempted to trust an unverified name;
+- the maker finds its own listings by re-deriving the key (`ListedOffer.OwnedBy`), which answers "mine"
+  from signed events with nothing published and nothing stored;
+- the identity is revealed by the *match*: the match is signed by the listing key, carries
+  `maker_identity`, and carries `{"pubkey", "sig"}` over
+  `"blake-swap-identity:<match signer pubkey>:<match content without the proof>"`. `ParseMatch` checks
+  the proof before reading any other field, refuses a proof bound to another signing key, and requires
+  the proven identity to be addressed in the event's `p` tags so a client can find its own matches.
+
+Takes keep the taker's identity signature: a take is the act of entering a trade, the maker binds the
+swap to that identity, and a per-take key would have to be revealed one message later anyway.
+
+The cancel is signed by the listing key, so a withdrawal is checkable against the listing's author
+without revealing who that is.
+
+Test: `TestTwoListingsByOneMerchantShareNoKey` (two offers, two keys, neither the identity),
+`TestTheMerchantRecognisesItsOwnListings`, `TestTheMatchRevealsTheIdentity`,
+`TestAProofForAnotherListingKeyIsRefused`, and `TestAnOfferClaimingAnIdentityIsRefused`.
+
 ## 6. Adopt: NIP-65 relay list for the market
 
 We carry one relay in the head plan and the market panel. NIP-65 (kind 10002) is the standard way
@@ -100,6 +176,13 @@ to publish the relays a client reads, and Mostro uses it for its instances.
 
 The change: publish a 10002 with the market relay when the market is configured, and read it when
 the panel has no relay set. One event, no new kind, no new config format.
+
+Built: `market.set-relays` publishes the list after storing it, and a market read with nothing
+configured fetches this identity's published list from the default relay and stores it, because a
+bootstrap has to look somewhere and the list it finds is this participant's own published preference.
+A failure to publish is reported on the command's output rather than swallowed, and it does not undo
+the local setting. `nostr.BuildRelayList`, `nostr.ParseRelayList` and `nostr.FetchRelayList` are tested
+against a loopback relay, including an entry this client cannot dial (refused, not skipped).
 
 ## 7. Adopt: a documented first-contact proof of work
 
@@ -112,6 +195,17 @@ The change: the relay policy and the app agree on a first-contact difficulty for
 (take) and 30340 (offer), published as a number in our docs and in the market panel so a client
 can mine it before sending. Not a new event, not a new tag on the offer: `pow` is a relay policy
 input, and the client's job is to read the number.
+
+**Status: blocked on the relay, and not implemented here.** `torly` is our relay and its policy rule
+has exactly five fields: `kinds`, `require_auth`, `authors`, `tags` and `rate`. There is no
+proof-of-work input, so a client that mined a difficulty would be mining a number nothing enforces,
+and a constant in our docs that no relay reads is a number nobody can check. That is a wall, not a
+preference: implementing the client half alone would produce code whose only test is itself.
+
+What unblocks it, in this order: a `pow` field on the policy rule (bits) enforced at ingest in
+`torly`, with the refusal naming the event's actual difficulty; then a client build that mines the
+documented number for 30340 and 30341 who publishes; then the two policy rules get the field, after
+the app that mines is deployed. Doing the policy edit first would be a wall for every existing client.
 
 ## 8. Do not adopt: kind 38383 for our offers
 
@@ -176,9 +270,23 @@ seed, so there is nothing to ask a stranger for and nobody to ask it of. Keep th
 
 ## Definition of done
 
-- Every coordination event carries `y`, `z`, `published_at`, `expires_at` and `expiration`, and
-  the relay policy can be written per `y`.
+- Every coordination event carries `y`, `z` and `expiration`, every offer carries `published_at` and
+  `expires_at`, and the relay policy can be written per `y`. Published-at is on offers only, and
+  `expires_at` is on offers only: the settlement lane's expiry is derived from its own timeout window
+  and a second field would be a second authority over the same instant (see item 4).
 - The market lane's state is readable from `s` alone, and no swap state string appears in it.
 - Two offers by one merchant are not linkable from the relay's view.
 - The docs say, in one sentence each, why 38383, hold invoices, bonds, solvers and the DM lane are
   not used here.
+
+## Status
+
+| item | state |
+| --- | --- |
+| 1 status vocabulary | done |
+| 2 published_at | done |
+| 3 y and z tags | done |
+| 4 expiry tags and grace | done, with the settlement-offer deviation above |
+| 5 per-listing key and identity proof | done, with the derivation and proof-placement changes above |
+| 6 NIP-65 relay list | done |
+| 7 first-contact proof of work | blocked on `torly`, see above |

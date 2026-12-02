@@ -172,7 +172,7 @@ func TestCancelRoundTrip(t *testing.T) {
 	offer := listed(t)
 
 	built, cancel, err := BuildCancel(maker(t), BuildCancelOptions{
-		OfferID: offer.EventID, CreatedAt: 1_700_000_400,
+		OfferID: offer.EventID, DealID: offer.DealID, CreatedAt: 1_700_000_400,
 	})
 
 	if err != nil {

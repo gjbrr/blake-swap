@@ -65,6 +65,19 @@ func newMarketDomain(vault *vaultDomain, dialer nostr.Dialer) *marketDomain {
 	return &marketDomain{vault: vault, dialer: dialer, now: time.Now}
 }
 
+// clock is the domain's clock.
+//
+// It is a method rather than a field read because a domain built as a literal (a test, or a
+// second wiring in the worker) has no clock, and a nil function called on a market read is a
+// panic in the middle of a screen rather than a default.
+func (d *marketDomain) clock() time.Time {
+	if d.now == nil {
+		return time.Now()
+	}
+
+	return d.now()
+}
+
 // withCatchUp returns the domain with the chain catch-up the accept path needs.
 func (d *marketDomain) withCatchUp(sync func(context.Context)) *marketDomain {
 	d.syncCatchUp = sync
@@ -96,10 +109,25 @@ func (d *marketDomain) Handle(ctx context.Context, request proto.Request) proto.
 			return failed(request.Command, err)
 		}
 
+		text := "relays: " + strings.Join(relays, ", ")
+
+		//
+		// Nothing configured: the list this participant published is the list to use. The
+		// read is bounded by the default relay because a bootstrap has to start somewhere.
+		//
+		if stored, err := d.vault.readSecret(ctx, SecretRelays); err == nil && stored == "" {
+			if imported, err := d.importRelayList(ctx); err != nil {
+				text += "\nrelay list: none published (" + err.Error() + ")"
+			} else {
+				relays = imported
+				text = "relays: " + strings.Join(relays, ", ") + " (from the published relay list)"
+			}
+		}
+
 		return withView(proto.Result{
 			Command: request.Command,
 			OK:      true,
-			Text:    "relays: " + strings.Join(relays, ", "),
+			Text:    text,
 		}, proto.MarketView{Relays: relays})
 
 	case "market.set-relays":
@@ -165,11 +193,90 @@ func (d *marketDomain) setRelays(ctx context.Context, request proto.Request) pro
 		return failed(request.Command, err)
 	}
 
+	//
+	// The list is also published as a NIP-65 event, so the next client of this participant
+	// finds the relays instead of being told them again. A relay refusing the publication
+	// is reported rather than hidden, and it does not undo the local setting: the relays
+	// this client uses are the ones the user just chose.
+	//
+	published := ""
+
+	if built, err := d.publishRelayList(ctx, relays); err != nil {
+		published = "\nrelay list: not published: " + err.Error()
+	} else {
+		published = "\nrelay list: published (event " + built.ID + ")"
+	}
+
 	return proto.Result{
 		Command: request.Command,
 		OK:      true,
-		Text:    "relays set: " + strings.Join(relays, ", "),
+		Text:    "relays set: " + strings.Join(relays, ", ") + published,
 	}
+}
+
+// publishRelayList signs and publishes this participant's NIP-65 relay list.
+func (d *marketDomain) publishRelayList(ctx context.Context, relays []string) (event.Event, error) {
+	key, err := d.identity(ctx)
+
+	if err != nil {
+		return event.Event{}, err
+	}
+
+	built, err := nostr.BuildRelayList(key, relays, d.clock().Unix())
+
+	if err != nil {
+		return event.Event{}, err
+	}
+
+	client, err := d.client(ctx)
+
+	if err != nil {
+		return event.Event{}, err
+	}
+
+	// Published on its own: a relay list names no message type, so there is no pre-v2 twin
+	// for it to have.
+	if _, err := client.Publish(ctx, built); err != nil {
+		return event.Event{}, err
+	}
+
+	if client.Cache != nil {
+		_ = client.Cache.Put(ctx, built)
+	}
+
+	return built, nil
+}
+
+// importRelayList reads this participant's published relay list and stores it.
+//
+// It runs only when nothing is configured: the bootstrap needs somewhere to look, so it
+// looks on the default relay, and a list found there is written to the vault because it is
+// this participant's own published preference, not a stranger's suggestion. A configured
+// list is never overwritten.
+func (d *marketDomain) importRelayList(ctx context.Context) ([]string, error) {
+	key, err := d.identity(ctx)
+
+	if err != nil {
+		return nil, err
+	}
+
+	client := &nostr.Client{
+		Timeout: relayTimeout, DialTimeout: relayDialTimeout,
+		Dialer: d.dialer, Relays: DefaultRelays, Cache: nostr.NewMemoryCache(),
+		AuthKey: key,
+	}
+
+	relays, err := nostr.FetchRelayList(ctx, client, key.Public)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if err := d.vault.writeSecret(ctx, SecretRelays, strings.Join(relays, ",")); err != nil {
+		return nil, err
+	}
+
+	return relays, nil
 }
 
 // list reads the market and renders the offers that are open now.
@@ -195,29 +302,67 @@ func (d *marketDomain) list(ctx context.Context, request proto.Request) proto.Re
 	events := append([]event.Event{}, report.Events...)
 	events = append(events, cachedEvents(ctx, client.Cache)...)
 
-	entries, err := marketflow.Book(events, d.now())
+	entries, err := marketflow.Book(events, d.clock())
 
 	if err != nil {
 		return failed(request.Command, err)
 	}
 
-	open := marketflow.OpenOffers(entries)
-
 	read := "Nostr market read: " + strconv.Itoa(len(report.Events)) + " unique event(s) from " +
 		strconv.Itoa(report.Answered) + "/" + strconv.Itoa(report.Relays) + " relay(s)"
 
-	// The view says which offers are this participant's, which is what decides whether the
-	// Market screen offers to take or to wait for a take.
-	me := ""
+	//
+	// Two statuses have no moment of their own: a listing runs out when nothing happens,
+	// and a deal finishes in a claim or a refund command somewhere else. Both are noticed
+	// here, from what this client already holds, and the book is corrected in memory so the
+	// screen shows the state this read just published.
+	//
+	if env, err := d.readEnv(ctx); err == nil {
+		statuses, err := marketops.SweepListings(ctx, env, entries)
 
-	if key, err := d.identity(ctx); err == nil {
-		me = key.Public
+		if err != nil {
+			read += "\nlisting status: " + err.Error()
+		} else {
+			moved := map[string]market.Status{}
+
+			for _, status := range statuses {
+				if status.Err == "" {
+					moved[status.OfferID] = status.To
+				}
+			}
+
+			for index := range entries {
+				if next, ok := moved[entries[index].EventID()]; ok {
+					entries[index].State = next
+				}
+			}
+
+			if line := marketops.SweepSummary(statuses); line != "" {
+				read += "\n" + line
+			}
+		}
 	}
 
+	open := marketflow.OpenOffers(entries)
+
+	// The view says which offers are this participant's, which is what decides whether the
+	// Market screen offers to take or to wait for a take.
+	var identity *nostr.Key
+
+	if key, err := d.identity(ctx); err == nil {
+		identity = key
+	}
+
+	//
+	// "Mine" is a question about the listing key, not about a stored list: each listing is
+	// signed by a key derived from this identity and its deal id, so the answer is
+	// recomputed from the book. Nothing has to remember which offers this client posted, and
+	// nothing about the answer is visible to a relay.
+	//
 	var mine []marketflow.Entry
 
 	for _, entry := range entries {
-		if me != "" && entry.Offer.Maker == me {
+		if entry.Offer.OwnedBy(identity) {
 			mine = append(mine, entry)
 		}
 	}
@@ -242,8 +387,8 @@ func (d *marketDomain) list(ctx context.Context, request proto.Request) proto.Re
 	return withView(proto.Result{
 		Command: request.Command,
 		OK:      true,
-		Text:    read + "\n" + renderBrowserMarket(open, d.now().Unix()),
-	}, view.Market(read, relays, open, mine, takes, nil, nil, me))
+		Text:    read + "\n" + renderBrowserMarket(open, d.clock().Unix()),
+	}, view.Market(read, relays, open, mine, takes, nil, nil, identity))
 }
 
 // takesOn reads the valid takes of this participant's open offers.
@@ -260,7 +405,7 @@ func (d *marketDomain) takesOn(
 	ids := make([]string, 0, len(mine))
 
 	for _, entry := range mine {
-		if !entry.Open() {
+		if !entry.Takeable() {
 			continue
 		}
 
@@ -291,7 +436,7 @@ func (d *marketDomain) takesOn(
 
 	var out []marketflow.TakeEntry
 
-	now := d.now()
+	now := d.clock()
 
 	for index := range open {
 		out = append(out, marketflow.TakesFor(&open[index].Offer, evidence, now)...)
@@ -355,7 +500,7 @@ func (d *marketDomain) publish(ctx context.Context, request proto.Request) proto
 		BTCSats:     sats,
 		Minutes:     minutes,
 		Direction:   direction,
-		CreatedAt:   d.now().Unix(),
+		CreatedAt:   d.clock().Unix(),
 	})
 
 	if err != nil {
@@ -368,11 +513,17 @@ func (d *marketDomain) publish(ctx context.Context, request proto.Request) proto
 		return failed(request.Command, err)
 	}
 
-	if _, err := client.PublishPair(ctx, built, key); err != nil {
+	dealID, _ := built.TagValue("d")
+
+	signing, err := marketflow.SigningKey(key, dealID)
+
+	if err != nil {
 		return failed(request.Command, err)
 	}
 
-	dealID, _ := built.TagValue("d")
+	if _, err := client.PublishPair(ctx, built, signing); err != nil {
+		return failed(request.Command, err)
+	}
 
 	action := view.Action(request.Command, "", "publish-market-offer")
 	action.Message = built.ID
@@ -429,7 +580,7 @@ func (d *marketDomain) take(ctx context.Context, request proto.Request) proto.Re
 	events := append([]event.Event{}, report.Events...)
 	events = append(events, cachedEvents(ctx, client.Cache)...)
 
-	entries, err := marketflow.Book(events, d.now())
+	entries, err := marketflow.Book(events, d.clock())
 
 	if err != nil {
 		return failed(request.Command, err)
@@ -445,7 +596,7 @@ func (d *marketDomain) take(ctx context.Context, request proto.Request) proto.Re
 		}
 	}
 
-	if selected == nil || !selected.Open() {
+	if selected == nil || !selected.Takeable() {
 		return proto.Result{
 			Command: request.Command,
 			Error:   "Offer is not currently open. It may be expired, cancelled, invalid, or unavailable from this relay.",
@@ -453,7 +604,7 @@ func (d *marketDomain) take(ctx context.Context, request proto.Request) proto.Re
 	}
 
 	built, _, err := marketflow.BuildTake(key, marketflow.BuildTakeOptions{
-		Offer: selected.Offer, CreatedAt: d.now().Unix(),
+		Offer: selected.Offer, CreatedAt: d.clock().Unix(),
 	})
 
 	if err != nil {
@@ -802,7 +953,7 @@ func (d *marketDomain) takes(ctx context.Context, request proto.Request) proto.R
 		text += "\n" + strings.Join(lines, "\n")
 	}
 
-	market := view.Market(read, nil, nil, nil, set.Takes, nil, nil, env.Identity.Public)
+	market := view.Market(read, nil, nil, nil, set.Takes, nil, nil, env.Identity)
 
 	return withView(proto.Result{Command: request.Command, OK: true, Text: text}, market)
 }
@@ -856,7 +1007,7 @@ func (d *marketDomain) matches(ctx context.Context, request proto.Request) proto
 		text += "\n" + strings.Join(lines, "\n")
 	}
 
-	market := view.Market("", nil, nil, nil, nil, found, nil, env.Identity.Public)
+	market := view.Market("", nil, nil, nil, nil, found, nil, env.Identity)
 
 	// A match is not the same fact on both sides, and the page must not have to infer it
 	// from a record: the taker imports a swap, while the reverse maker imports the taker's
@@ -1239,17 +1390,21 @@ func (d *marketDomain) cancel(ctx context.Context, request proto.Request) proto.
 		return failed(request.Command, err)
 	}
 
-	if offer.Pubkey != key.Public {
+	listed, err := marketflow.ParseOffer(*offer, d.clock())
+
+	if err != nil {
+		return failed(request.Command, err)
+	}
+
+	//
+	// Ownership is a question about the listing key, not about the event author: an offer is
+	// signed by a key derived for it, and only the identity that derived it can cancel.
+	//
+	if !listed.OwnedBy(key) {
 		return proto.Result{
 			Command: request.Command,
 			Error:   "SECURITY FAILURE: current Nostr identity is not the maker of this offer",
 		}
-	}
-
-	listed, err := marketflow.ParseOffer(*offer, d.now())
-
-	if err != nil {
-		return failed(request.Command, err)
 	}
 
 	built, _, err := marketflow.BuildCancel(key, marketflow.BuildCancelOptions{
@@ -1262,10 +1417,32 @@ func (d *marketDomain) cancel(ctx context.Context, request proto.Request) proto.
 		return failed(request.Command, err)
 	}
 
-	report, err := client.PublishPair(ctx, built, key)
+	signing, err := marketflow.SigningKey(key, listed.DealID)
 
 	if err != nil {
 		return failed(request.Command, err)
+	}
+
+	report, err := client.PublishPair(ctx, built, signing)
+
+	if err != nil {
+		return failed(request.Command, err)
+	}
+
+	//
+	// The listing itself is republished as canceled. The cancellation event says what
+	// happened, and the status says it in the one place a client prefers: a reader that
+	// has the republished listing needs no second event to know the offer is gone.
+	//
+	statusLine := ""
+
+	if status, accepted, err := marketops.PublishListingStatus(
+		ctx, env, *listed, market.StatusCanceled,
+	); err != nil {
+		statusLine = "\nlisting status: not republished: " + err.Error()
+	} else {
+		statusLine = "\nlisting status: canceled (" + status.ID + ", " +
+			strconv.Itoa(accepted) + " relay(s))"
 	}
 
 	action := view.Action(request.Command, "", "cancel-market-offer")
@@ -1279,6 +1456,6 @@ func (d *marketDomain) cancel(ctx context.Context, request proto.Request) proto.
 	return withView(proto.Result{
 		Command: request.Command,
 		OK:      true,
-		Text:    "cancelled offer " + offerID + " (event " + built.ID + ")",
+		Text:    "cancelled offer " + offerID + " (event " + built.ID + ")" + statusLine,
 	}, action)
 }

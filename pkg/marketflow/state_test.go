@@ -81,7 +81,7 @@ func matchFor(t *testing.T, f stateFixture) event.Event {
 	return built
 }
 
-func TestDeriveStateOpenAndExpired(t *testing.T) {
+func TestDeriveStatePendingAndExpired(t *testing.T) {
 	f := buildStateFixture(t)
 
 	result, err := DeriveState(f.offerEvent, nil, f.now)
@@ -90,7 +90,7 @@ func TestDeriveStateOpenAndExpired(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if result.State != StateOpen {
+	if result.State != StatePending {
 		t.Fatalf("state = %s", result.State)
 	}
 
@@ -106,7 +106,7 @@ func TestDeriveStateOpenAndExpired(t *testing.T) {
 	}
 }
 
-func TestDeriveStateMatched(t *testing.T) {
+func TestDeriveStateInProgress(t *testing.T) {
 	f := buildStateFixture(t)
 	match := matchFor(t, f)
 
@@ -116,7 +116,7 @@ func TestDeriveStateMatched(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if result.State != StateMatched || result.MatchID != match.ID {
+	if result.State != StateInProgress || result.MatchID != match.ID {
 		t.Fatalf("result = %+v", result)
 	}
 
@@ -128,16 +128,16 @@ func TestDeriveStateMatched(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if result.State != StateMatched {
+	if result.State != StateInProgress {
 		t.Fatalf("state = %s after expiry", result.State)
 	}
 }
 
-func TestDeriveStateCancelled(t *testing.T) {
+func TestDeriveStateCanceled(t *testing.T) {
 	f := buildStateFixture(t)
 
 	cancel, _, err := BuildCancel(maker(t), BuildCancelOptions{
-		OfferID: f.offer.EventID, CreatedAt: 1_700_000_250,
+		OfferID: f.offer.EventID, DealID: f.offer.DealID, CreatedAt: 1_700_000_250,
 	})
 
 	if err != nil {
@@ -150,13 +150,13 @@ func TestDeriveStateCancelled(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if result.State != StateCancelled || result.CancelID != cancel.ID {
+	if result.State != StateCanceled || result.CancelID != cancel.ID {
 		t.Fatalf("result = %+v", result)
 	}
 
 	// A cancellation by anyone but the maker is an event about nothing.
 	impostor, _, err := BuildCancel(taker(t), BuildCancelOptions{
-		OfferID: f.offer.EventID, CreatedAt: 1_700_000_250,
+		OfferID: f.offer.EventID, DealID: f.offer.DealID, CreatedAt: 1_700_000_250,
 	})
 
 	if err != nil {
@@ -169,7 +169,7 @@ func TestDeriveStateCancelled(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if result.State != StateOpen {
+	if result.State != StatePending {
 		t.Fatalf("a competitor's cancellation changed the state to %s", result.State)
 	}
 }
@@ -180,7 +180,7 @@ func TestDeriveStateIgnoresAnInconsistentMatch(t *testing.T) {
 	f := buildStateFixture(t)
 	match := matchFor(t, f)
 
-	mangled := resignWithContentFor(t, match, maker(t), func(message map[string]any) {
+	mangled := resealMatch(t, match, maker(t), f.offer.DealID, func(message map[string]any) {
 		message["btc_sats"] = 30_000
 	})
 
@@ -190,7 +190,7 @@ func TestDeriveStateIgnoresAnInconsistentMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if result.State != StateOpen {
+	if result.State != StatePending {
 		t.Fatalf("an inconsistent match produced %s", result.State)
 	}
 }
@@ -202,7 +202,7 @@ func TestDeriveStateFirstTerminalWins(t *testing.T) {
 	match := matchFor(t, f)
 
 	cancel, _, err := BuildCancel(maker(t), BuildCancelOptions{
-		OfferID: f.offer.EventID, CreatedAt: 1_700_000_350,
+		OfferID: f.offer.EventID, DealID: f.offer.DealID, CreatedAt: 1_700_000_350,
 	})
 
 	if err != nil {
@@ -220,7 +220,7 @@ func TestDeriveStateFirstTerminalWins(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if result.State != StateMatched {
+	if result.State != StateInProgress {
 		t.Fatalf("state = %s, want the earlier match to win", result.State)
 	}
 
@@ -231,7 +231,7 @@ func TestDeriveStateFirstTerminalWins(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if result.State != StateMatched {
+	if result.State != StateInProgress {
 		t.Fatalf("state = %s, delivery order changed the answer", result.State)
 	}
 }
@@ -245,7 +245,7 @@ func TestDeriveStateIgnoresEventsAfterExpiry(t *testing.T) {
 	f := buildStateFixture(t)
 
 	lateCancel, _, err := BuildCancel(maker(t), BuildCancelOptions{
-		OfferID: f.offer.EventID, CreatedAt: f.offer.ExpiresAt + 100,
+		OfferID: f.offer.EventID, DealID: f.offer.DealID, CreatedAt: f.offer.ExpiresAt + 100,
 	})
 
 	if err != nil {

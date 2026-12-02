@@ -99,10 +99,39 @@ func BuildCancel(key *nostr.Key, opts BuildCancelOptions) (event.Event, market.C
 	tags := [][]string{
 		{"d", slot},
 		{"e", opts.OfferID},
-		{"expiration", strconv.FormatInt(expiry, 10)},
+		{"expiration", strconv.FormatInt(event.ExpirationFor(expiry), 10)},
 	}
 
-	built, err := signEvent(key, canonical, tags, createdAt, event.KindMarketCancel)
+	tags = append(tags, event.PlatformTags(event.TypeMarketCancel)...)
+
+	//
+	// The cancellation is signed by the same key that signed the listing, so a reader can
+	// verify it against the offer's author without knowing who the maker is. When the caller
+	// does not know the listing's slot the identity signs instead, which is how a listing
+	// from before listing keys is withdrawn.
+	//
+	pubkey := key.Public
+	signer := (*keys.Key)(nil)
+
+	if dealIDPattern.MatchString(opts.DealID) {
+		listing, err := keys.ListingKey(key.Secret, opts.DealID)
+
+		if err != nil {
+			return event.Event{}, market.Cancel{}, err
+		}
+
+		pubkey, signer = listing.PublicHex(), listing
+	} else {
+		identity, err := keys.FromSecretHex(key.Secret)
+
+		if err != nil {
+			return event.Event{}, market.Cancel{}, err
+		}
+
+		signer = identity
+	}
+
+	built, err := signWith(pubkey, signer, canonical, tags, createdAt, event.KindMarketCancel)
 
 	if err != nil {
 		return event.Event{}, market.Cancel{}, err
@@ -118,6 +147,10 @@ func ParseCancel(e event.Event, now time.Time) (*market.Cancel, error) {
 	}
 
 	if _, err := marketEventSlot(e, event.KindMarketCancel, CancelTag); err != nil {
+		return nil, fmt.Errorf("market cancel: %w", err)
+	}
+
+	if err := event.CheckPlatform(e, event.TypeMarketCancel); err != nil {
 		return nil, fmt.Errorf("market cancel: %w", err)
 	}
 
@@ -244,8 +277,10 @@ func BuildTake(key *nostr.Key, opts BuildTakeOptions) (event.Event, market.Take,
 		{"d", slot},
 		{"e", opts.Offer.EventID},
 		{"p", opts.Offer.Maker},
-		{"expiration", strconv.FormatInt(expiry, 10)},
+		{"expiration", strconv.FormatInt(event.ExpirationFor(expiry), 10)},
 	}
+
+	tags = append(tags, event.PlatformTags(event.TypeMarketTake)...)
 
 	if opts.Offer.Version == 2 {
 		take.Direction = opts.Offer.Direction
@@ -282,6 +317,10 @@ func ParseTake(e event.Event, now time.Time) (*market.Take, error) {
 	}
 
 	if _, err := marketEventSlot(e, event.KindMarketTake, TakeTag); err != nil {
+		return nil, fmt.Errorf("market take: %w", err)
+	}
+
+	if err := event.CheckPlatform(e, event.TypeMarketTake); err != nil {
 		return nil, fmt.Errorf("market take: %w", err)
 	}
 
@@ -347,7 +386,24 @@ func ParseTake(e event.Event, now time.Time) (*market.Take, error) {
 func signEvent(
 	key *nostr.Key, content []byte, tags [][]string, createdAt int64, kind uint16,
 ) (event.Event, error) {
-	built, err := event.Build(key.Public,
+	signer, err := keys.FromSecretHex(key.Secret)
+
+	if err != nil {
+		return event.Event{}, err
+	}
+
+	return signWith(key.Public, signer, content, tags, createdAt, kind)
+}
+
+// signWith signs an event with a key that is not a Nostr identity.
+//
+// A listing is signed by a key derived for it, so the pubkey and the signer are two values
+// rather than one: the identity is never the author of the events a relay reads.
+func signWith(
+	pubkey string, signer *keys.Key, content []byte, tags [][]string, createdAt int64,
+	kind uint16,
+) (event.Event, error) {
+	built, err := event.Build(pubkey,
 		event.WithContent(content), event.WithTags(tags), event.WithKind(kind))
 
 	if err != nil {
@@ -355,20 +411,6 @@ func signEvent(
 	}
 
 	built.CreatedAt = createdAt
-
-	id, err := built.ComputeID()
-
-	if err != nil {
-		return event.Event{}, err
-	}
-
-	built.ID = id
-
-	signer, err := keys.FromSecretHex(key.Secret)
-
-	if err != nil {
-		return event.Event{}, err
-	}
 
 	if err := event.Sign(&built, signer); err != nil {
 		return event.Event{}, err

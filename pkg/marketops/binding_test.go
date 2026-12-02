@@ -171,13 +171,14 @@ func matchItem() *marketflow.ParsedMatch {
 
 func marketMatch(swapID string) market.Match {
 	return market.Match{
-		OfferID:     strings.Repeat("11", 32),
-		TakeID:      strings.Repeat("22", 32),
-		SwapID:      swapID,
-		Maker:       strings.Repeat("33", 32),
-		Taker:       strings.Repeat("44", 32),
-		BlakeAmount: amount.Blake(12_500_000_000),
-		BTCSats:     150_000,
+		OfferID:       strings.Repeat("11", 32),
+		TakeID:        strings.Repeat("22", 32),
+		SwapID:        swapID,
+		Maker:         strings.Repeat("33", 32),
+		MakerIdentity: strings.Repeat("33", 32),
+		Taker:         strings.Repeat("44", 32),
+		BlakeAmount:   amount.Blake(12_500_000_000),
+		BTCSats:       150_000,
 	}
 }
 

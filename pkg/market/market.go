@@ -113,6 +113,86 @@ const (
 	Quote = "BTC"
 )
 
+// Status is a listing's state, in NIP-69's vocabulary.
+//
+// It is the listing's state and only the listing's: a swap's own states
+// (BLAKE_FUNDED, BTC_CLAIMED and the rest) are facts about a deal and stay in the
+// settlement content where they are. Mixing the two vocabularies in one field is how
+// a reader would come to believe a listing was a swappable object in a particular
+// state, rather than an advertisement that stops being advertised.
+type Status string
+
+// The five listing states.
+const (
+	// StatusPending is an offer that can be taken.
+	StatusPending Status = "pending"
+	// StatusInProgress is an offer whose maker has accepted a take.
+	StatusInProgress Status = "in-progress"
+	// StatusSuccess is an offer whose deal settled.
+	StatusSuccess Status = "success"
+	// StatusCanceled is an offer the maker withdrew.
+	StatusCanceled Status = "canceled"
+	// StatusExpired is an offer whose lifetime ran out.
+	StatusExpired Status = "expired"
+)
+
+// Statuses is every accepted listing status, in the order a listing moves through
+// them.
+var Statuses = []Status{StatusPending, StatusInProgress, StatusSuccess, StatusCanceled, StatusExpired}
+
+// ParseStatus validates a listing status.
+//
+// Anything else is refused, including a swap state string: the whole point of a
+// closed vocabulary is that a producer cannot publish a sixth value and have every
+// reader disagree about what it means.
+func ParseStatus(s string) (Status, error) {
+	for _, status := range Statuses {
+		if string(status) == s {
+			return status, nil
+		}
+	}
+
+	return "", fmt.Errorf("unknown market status: %q", s)
+}
+
+// Takeable reports whether an offer in this state can still be taken.
+func (s Status) Takeable() bool { return s == StatusPending }
+
+// Terminal reports whether a listing in this state has stopped moving.
+func (s Status) Terminal() bool {
+	return s == StatusSuccess || s == StatusCanceled || s == StatusExpired
+}
+
+// transitions is the state machine of a listing, and it is deliberately small: a
+// listing can be taken, settled, withdrawn or run out. Anything else is a client
+// disagreeing with the same words.
+var transitions = map[Status][]Status{
+	StatusPending:    {StatusInProgress, StatusCanceled, StatusExpired},
+	StatusInProgress: {StatusSuccess, StatusCanceled},
+	StatusSuccess:    {},
+	StatusCanceled:   {},
+	StatusExpired:    {},
+}
+
+// CanTransition reports whether a listing may move from one state to another.
+//
+// Staying still is allowed: a republish that repeats the current state is how a maker
+// re-announces an unchanged listing, and refusing it would make the status field a
+// write-once claim rather than a state.
+func CanTransition(from, to Status) bool {
+	if from == to {
+		return true
+	}
+
+	for _, allowed := range transitions[from] {
+		if allowed == to {
+			return true
+		}
+	}
+
+	return false
+}
+
 // forbidden are settlement-bearing fields that must never appear in a market
 // message: the market negotiates terms, not chain data.
 var forbidden = map[string]bool{
@@ -175,12 +255,28 @@ type Offer struct {
 	BTCSats     int64
 
 	CreatedAt int64
-	ExpiresAt int64
-	Nonce     string
+	// PublishedAt is when the listing was first published.
+	//
+	// An addressable event is republished on every state change, so CreatedAt moves
+	// and the age of the listing would be lost with it. PublishedAt is written once
+	// and carried through every republish. Zero means the message predates the field,
+	// and then CreatedAt is the age.
+	PublishedAt int64
+	ExpiresAt   int64
+	Nonce       string
 }
 
 // Kind is the message type string.
 func (o Offer) Kind() string { return "market-offer" }
+
+// Age is the moment the listing was first published.
+func (o Offer) Age() int64 {
+	if o.PublishedAt > 0 {
+		return o.PublishedAt
+	}
+
+	return o.CreatedAt
+}
 
 // Expired reports whether the offer's lifetime has passed at now (unix seconds).
 func (o Offer) Expired(now int64) bool { return now >= o.ExpiresAt }
@@ -283,14 +379,41 @@ func ParseOffer(message map[string]any) (Offer, error) {
 		return Offer{}, fmt.Errorf("market offer BTC amount must be positive")
 	}
 
-	if expires <= created {
-		return Offer{}, fmt.Errorf("market offer expiry must be after creation")
-	}
-
 	offer.BlakeAmount = blake
 	offer.BTCSats = sats
 	offer.CreatedAt = created
 	offer.ExpiresAt = expires
+	offer.PublishedAt = created
+
+	//
+	// published_at is optional so a listing from before it existed still parses.
+	// When it is there it can only be at or before the event that carries it: a
+	// republish is always later than the first publication, so a listing that claims
+	// to be older than itself is a forgery with an age it never had.
+	//
+	if _, present := message["published_at"]; present {
+		published, err := intField(message, "published_at")
+
+		if err != nil || published <= 0 {
+			return Offer{}, fmt.Errorf("market offer contains invalid economic fields")
+		}
+
+		if published > created {
+			return Offer{}, fmt.Errorf("market offer was published after it was created")
+		}
+
+		offer.PublishedAt = published
+	}
+
+	//
+	// The deadline is measured against the first publication, not against this event. A
+	// listing republished to report its own expiry is signed after its terms ran out on
+	// purpose; what can never be true is a deadline that precedes the moment the listing
+	// was first offered.
+	//
+	if expires <= offer.PublishedAt {
+		return Offer{}, fmt.Errorf("market offer expiry must be after it was published")
+	}
 
 	if nonce, ok := message["nonce"].(string); ok {
 		offer.Nonce = nonce
@@ -465,7 +588,11 @@ type Match struct {
 	SwapID  string
 
 	Maker string
-	Taker string
+	// MakerIdentity is the identity whose listing key signed the match. It is the key the
+	// taker binds its swap to, and for a match signed before listing keys existed it is the
+	// maker itself.
+	MakerIdentity string
+	Taker         string
 
 	Direction Direction
 	MakerRole string
@@ -545,6 +672,15 @@ func ParseMatch(message map[string]any) (Match, error) {
 	match.BlakeAmount = blake
 	match.BTCSats = sats
 	match.CreatedAt = created
+
+	// A match from before listing keys named no separate identity, and its maker *is* the
+	// signer. Defaulting here keeps every reader on one field instead of asking which era a
+	// match came from.
+	match.MakerIdentity, _ = message["maker_identity"].(string)
+
+	if match.MakerIdentity == "" {
+		match.MakerIdentity = match.Maker
+	}
 
 	if version == 2 {
 		direction, _ := message["direction"].(string)

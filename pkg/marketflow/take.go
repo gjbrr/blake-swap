@@ -131,7 +131,7 @@ func BuildCancel(key *nostr.Key, opts BuildCancelOptions) (event.Event, market.C
 		signer = identity
 	}
 
-	built, err := signWith(pubkey, signer, canonical, tags, createdAt, event.KindMarketCancel)
+	built, err := signWith(pubkey, signer, canonical, tags, createdAt, event.KindMarketCancel, 0)
 
 	if err != nil {
 		return event.Event{}, market.Cancel{}, err
@@ -190,6 +190,9 @@ type BuildTakeOptions struct {
 	CreatedAt int64
 	// Nonce is 8 random bytes as 16 hex characters. Empty means generated.
 	Nonce string
+	// PowBits is the NIP-13 work to mine into the take's id. Zero means none; a publisher that
+	// talks to a real relay passes FirstContactDifficulty.
+	PowBits int
 }
 
 // BuildTake builds and signs a take for one offer.
@@ -301,7 +304,7 @@ func BuildTake(key *nostr.Key, opts BuildTakeOptions) (event.Event, market.Take,
 		return event.Event{}, market.Take{}, err
 	}
 
-	built, err := signEvent(key, canonical, tags, createdAt, event.KindMarketTake)
+	built, err := signTake(key, canonical, tags, createdAt, opts.PowBits)
 
 	if err != nil {
 		return event.Event{}, market.Take{}, err
@@ -382,6 +385,19 @@ func ParseTake(e event.Event, now time.Time) (*market.Take, error) {
 	return &take, nil
 }
 
+// signTake signs a market take, mining the work a relay may ask of a first contact.
+func signTake(
+	key *nostr.Key, content []byte, tags [][]string, createdAt int64, powBits int,
+) (event.Event, error) {
+	signer, err := keys.FromSecretHex(key.Secret)
+
+	if err != nil {
+		return event.Event{}, err
+	}
+
+	return signWith(key.Public, signer, content, tags, createdAt, event.KindMarketTake, powBits)
+}
+
 // signEvent sets the time, signs and bounds a coordination-shaped event.
 func signEvent(
 	key *nostr.Key, content []byte, tags [][]string, createdAt int64, kind uint16,
@@ -392,7 +408,7 @@ func signEvent(
 		return event.Event{}, err
 	}
 
-	return signWith(key.Public, signer, content, tags, createdAt, kind)
+	return signWith(key.Public, signer, content, tags, createdAt, kind, 0)
 }
 
 // signWith signs an event with a key that is not a Nostr identity.
@@ -401,7 +417,7 @@ func signEvent(
 // rather than one: the identity is never the author of the events a relay reads.
 func signWith(
 	pubkey string, signer *keys.Key, content []byte, tags [][]string, createdAt int64,
-	kind uint16,
+	kind uint16, powBits int,
 ) (event.Event, error) {
 	built, err := event.Build(pubkey,
 		event.WithContent(content), event.WithTags(tags), event.WithKind(kind))
@@ -411,6 +427,18 @@ func signWith(
 	}
 
 	built.CreatedAt = createdAt
+
+	//
+	// The work is done before the signature and changes only the nonce tag, so the id mined here
+	// is the id the signature will be over: `Sign` recomputes it from the same bytes.
+	//
+	if powBits > 0 {
+		built, err = event.Mine(built, powBits)
+
+		if err != nil {
+			return event.Event{}, err
+		}
+	}
 
 	if err := event.Sign(&built, signer); err != nil {
 		return event.Event{}, err

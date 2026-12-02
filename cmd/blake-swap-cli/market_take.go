@@ -88,6 +88,7 @@ func runInspectMarketTake(ctx context.Context, engine *swap.Engine, args []strin
 	built, _, err := marketflow.BuildTake(key, marketflow.BuildTakeOptions{
 		Offer:     listed.Offer,
 		CreatedAt: now.Unix(),
+		PowBits:   marketflow.FirstContactDifficulty,
 	})
 
 	if err != nil {

@@ -312,6 +312,7 @@ func TestMarketViewRendersEvidence(t *testing.T) {
 		nil,
 		nil,
 		makerKey,
+		12,
 	)
 
 	if market.Read == "" || len(market.Relays) != 1 {
@@ -327,7 +328,7 @@ func TestMarketViewRendersEvidence(t *testing.T) {
 	}
 
 	// The error field is how a relay failure is shown instead of an empty market.
-	failed := view.Market("", nil, nil, nil, nil, nil, nil, makerKey)
+	failed := view.Market("", nil, nil, nil, nil, nil, nil, makerKey, 12)
 	failed.Err = "relay refused"
 
 	if failed.Err == "" || len(failed.Open) != 0 {

@@ -264,6 +264,7 @@ const (
 	// against `y` instead of naming eleven kinds, and a client that does not know our
 	// kind table can still tell our events from somebody else's.
 	//
+	TagNonce     = "nonce"
 	TagPlatform  = "y"
 	TagDocType   = "z"
 	TagStatus    = "s"

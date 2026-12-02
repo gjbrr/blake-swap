@@ -534,6 +534,7 @@ func Market(
 	matches []marketflow.MatchEntry,
 	selections []proto.MarketSelection,
 	identity *nostr.Key,
+	firstContactWork int,
 ) proto.MarketView {
 	me := ""
 
@@ -542,13 +543,14 @@ func Market(
 	}
 
 	market := proto.MarketView{
-		Read:       read,
-		Relays:     relays,
-		Open:       offers(open, identity),
-		Mine:       offers(mine, identity),
-		Takes:      takeViews(takes),
-		Matches:    matchViews(matches, me),
-		Selections: selections,
+		Read:             read,
+		Relays:           relays,
+		Open:             offers(open, identity),
+		Mine:             offers(mine, identity),
+		Takes:            takeViews(takes),
+		Matches:          matchViews(matches, me),
+		Selections:       selections,
+		FirstContactWork: firstContactWork,
 	}
 
 	return market

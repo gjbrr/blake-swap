@@ -133,6 +133,7 @@ func runTakeMarketOffer(ctx context.Context, engine *swap.Engine, args []string)
 	built, _, err := marketflow.BuildTake(key, marketflow.BuildTakeOptions{
 		Offer:     selected.Offer,
 		CreatedAt: now.Unix(),
+		PowBits:   marketflow.FirstContactDifficulty,
 	})
 
 	if err != nil {

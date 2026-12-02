@@ -86,6 +86,7 @@ func runPublishMarketOffer(ctx context.Context, engine *swap.Engine, args []stri
 	}
 
 	built, offer, err := marketflow.BuildOffer(key, marketflow.BuildOfferOptions{
+		PowBits:     marketflow.FirstContactDifficulty,
 		BlakeAmount: blakeAmount,
 		BTCSats:     *sats,
 		Minutes:     *minutes,

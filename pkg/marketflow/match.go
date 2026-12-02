@@ -197,7 +197,7 @@ func BuildMatch(key *nostr.Key, opts BuildMatchOptions) (event.Event, market.Mat
 	}
 
 	built, err := signWith(opts.Offer.Maker, listing, canonical, tags, createdAt,
-		event.KindMarketMatch)
+		event.KindMarketMatch, 0)
 
 	if err != nil {
 		return event.Event{}, market.Match{}, err

@@ -379,6 +379,10 @@ type MarketView struct {
 	Read string `json:"read,omitempty"`
 	// Relays is the configured relay list.
 	Relays []string `json:"relays,omitempty"`
+	// FirstContactWork is the NIP-13 difficulty this client mines before publishing an offer or
+	// a take, in bits. It is shown because a client that mines work a relay does not ask for is
+	// wasting its own time, and an operator should be able to see the number it is aiming at.
+	FirstContactWork int `json:"first_contact_work,omitempty"`
 	// Open is every open offer from anybody.
 	Open []MarketOffer `json:"open,omitempty"`
 	// Mine is this participant's own offers, whatever their state.

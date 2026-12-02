@@ -219,3 +219,43 @@ func listingKeyOrFail(t *testing.T, identity *nostr.Key, dealID string) *keys.Ke
 
 	return listing
 }
+
+// TestAPublishedListingCarriesTheFirstContactWork: what this client publishes has the work the
+// relay's rule asks for, and it still parses as the same message.
+func TestAPublishedListingCarriesTheFirstContactWork(t *testing.T) {
+	built, _, err := BuildOffer(maker(t), BuildOfferOptions{
+		BlakeAmount: amount.Blake(1_000_000), BTCSats: 25_000, Minutes: 30,
+		Direction: market.BlakeForBTC, CreatedAt: 1_700_000_000,
+		PowBits: FirstContactDifficulty,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if work := event.Difficulty(built); work < FirstContactDifficulty {
+		t.Fatalf("the listing carries %d bits, want %d", work, FirstContactDifficulty)
+	}
+
+	listed, err := ParseOffer(built, time.Unix(1_700_000_100, 0))
+
+	if err != nil {
+		t.Fatalf("a mined listing did not parse: %v", err)
+	}
+
+	take, _, err := BuildTake(taker(t), BuildTakeOptions{
+		Offer: *listed, CreatedAt: 1_700_000_200, PowBits: FirstContactDifficulty,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if work := event.Difficulty(take); work < FirstContactDifficulty {
+		t.Fatalf("the take carries %d bits, want %d", work, FirstContactDifficulty)
+	}
+
+	if _, err := ParseTake(take, time.Unix(1_700_000_300, 0)); err != nil {
+		t.Fatalf("a mined take did not parse: %v", err)
+	}
+}

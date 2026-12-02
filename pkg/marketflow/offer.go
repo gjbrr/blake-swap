@@ -28,6 +28,19 @@ import (
 // MarketTag identifies an event as belonging to this protocol's market.
 const MarketTag = "blake-swap-market"
 
+// FirstContactDifficulty is the NIP-13 work this client mines before publishing an offer or a
+// take.
+//
+// It is the one anti-spam cost a sender cannot avoid by opening another connection, which is why
+// it is asked for at the two kinds an outsider can write into the market without being invited:
+// 30340 and 30341. Twelve bits is 4096 hashes: tens of milliseconds on a host, a fraction of a
+// second in the browser worker, and four thousand hashes per event for a flood. It buys a sender
+// nothing and costs a flood everything at volume, which is the whole shape of the trade.
+//
+// The number is a constant here and a rule in the relay's policy. Both sides have to agree, so a
+// change is a deployment in one order: raise this, ship the client, then raise the rule.
+const FirstContactDifficulty = 12
+
 // BuildOfferOptions is what a maker decides.
 type BuildOfferOptions struct {
 	// BlakeAmount is the trade size in base units.
@@ -40,6 +53,9 @@ type BuildOfferOptions struct {
 	Direction market.Direction
 	// CreatedAt pins the event time. Zero means now.
 	CreatedAt int64
+	// PowBits is the NIP-13 work to mine into the listing's id. Zero means none, which is what a
+	// test wants; a publisher that talks to a real relay passes FirstContactDifficulty.
+	PowBits int
 	// Nonce is 8 random bytes as 16 hex characters. Empty means generated.
 	Nonce string
 	// DealID is the 12-hex deal identifier this listing occupies. Empty means
@@ -239,6 +255,14 @@ func BuildOffer(key *nostr.Key, opts BuildOfferOptions) (event.Event, market.Off
 	// compares them is what stops a relay from redating a signed advertisement.
 	built.CreatedAt = createdAt
 
+	if opts.PowBits > 0 {
+		built, err = event.Mine(built, opts.PowBits)
+
+		if err != nil {
+			return event.Event{}, market.Offer{}, err
+		}
+	}
+
 	if err := event.Sign(&built, listing); err != nil {
 		return event.Event{}, market.Offer{}, err
 	}
@@ -329,6 +353,10 @@ func RepublishOffer(
 		Status:      opts.Status,
 		PublishedAt: opts.Offer.Age(),
 		ExpiresAt:   opts.Offer.ExpiresAt,
+		// A republished listing is still a 30340 event, so it carries the same work the rule
+		// asks of a fresh one. Leaving it out would make every status transition fail the
+		// moment the relay starts enforcing.
+		PowBits: FirstContactDifficulty,
 	})
 }
 

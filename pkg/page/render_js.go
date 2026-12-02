@@ -424,6 +424,11 @@ func renderMarketRead(market proto.MarketView) {
 		text = "relay error: " + market.Err
 	}
 
+	if market.FirstContactWork > 0 {
+		text += "\nfirst contact work: " + strconv.Itoa(market.FirstContactWork) +
+			" bits of NIP-13 work per offer and take"
+	}
+
 	setText(ElementMarketRead, text)
 
 	count := strconv.Itoa(len(market.Open))

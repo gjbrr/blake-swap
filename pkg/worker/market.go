@@ -388,7 +388,8 @@ func (d *marketDomain) list(ctx context.Context, request proto.Request) proto.Re
 		Command: request.Command,
 		OK:      true,
 		Text:    read + "\n" + renderBrowserMarket(open, d.clock().Unix()),
-	}, view.Market(read, relays, open, mine, takes, nil, nil, identity))
+	}, view.Market(read, relays, open, mine, takes, nil, nil, identity,
+		marketflow.FirstContactDifficulty))
 }
 
 // takesOn reads the valid takes of this participant's open offers.
@@ -501,6 +502,7 @@ func (d *marketDomain) publish(ctx context.Context, request proto.Request) proto
 		Minutes:     minutes,
 		Direction:   direction,
 		CreatedAt:   d.clock().Unix(),
+		PowBits:     marketflow.FirstContactDifficulty,
 	})
 
 	if err != nil {
@@ -605,6 +607,7 @@ func (d *marketDomain) take(ctx context.Context, request proto.Request) proto.Re
 
 	built, _, err := marketflow.BuildTake(key, marketflow.BuildTakeOptions{
 		Offer: selected.Offer, CreatedAt: d.clock().Unix(),
+		PowBits: marketflow.FirstContactDifficulty,
 	})
 
 	if err != nil {
@@ -953,7 +956,7 @@ func (d *marketDomain) takes(ctx context.Context, request proto.Request) proto.R
 		text += "\n" + strings.Join(lines, "\n")
 	}
 
-	market := view.Market(read, nil, nil, nil, set.Takes, nil, nil, env.Identity)
+	market := view.Market(read, nil, nil, nil, set.Takes, nil, nil, env.Identity, 0)
 
 	return withView(proto.Result{Command: request.Command, OK: true, Text: text}, market)
 }
@@ -1007,7 +1010,7 @@ func (d *marketDomain) matches(ctx context.Context, request proto.Request) proto
 		text += "\n" + strings.Join(lines, "\n")
 	}
 
-	market := view.Market("", nil, nil, nil, nil, found, nil, env.Identity)
+	market := view.Market("", nil, nil, nil, nil, found, nil, env.Identity, 0)
 
 	// A match is not the same fact on both sides, and the page must not have to infer it
 	// from a record: the taker imports a swap, while the reverse maker imports the taker's

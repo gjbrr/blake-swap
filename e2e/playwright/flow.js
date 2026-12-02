@@ -26,6 +26,18 @@ const BTC_SATS = process.env.BTC_SATS || '25000'
 const FUND_AMOUNT = process.env.FUND_AMOUNT || '0.5'
 const SWAP_SECONDS = Number(process.env.SWAP_SECONDS || 1800)
 
+// LONG_BUDGET is for a press that must happen: the command it asks for is the swap's next
+// step, and waiting is the work.
+const LONG_BUDGET = { idle: 300000, click: 300000 }
+
+// SHORT_BUDGET is for a press that is only worth making if the page is ready for it: the
+// coordination buttons are always offered, and one of them refusing is an answer.
+const SHORT_BUDGET = { idle: 60000, click: 60000 }
+
+// lastEconomic remembers what each participant last did, by the state and recommendation it
+// was done in, so a chain that has not caught up does not cause a second broadcast.
+const lastEconomic = new Map()
+
 // ECONOMIC is the actions that move money, and the only ones that need a block afterwards.
 // Mining after a coordination step would inflate the heights the swap's absolute timeouts
 // are measured against, and a swap one block past its window is refused.
@@ -295,43 +307,57 @@ async function refusal(page) {
 
 // runAction presses a control that opens the one confirmation dialog, confirms it, and
 // presses again while the refusal is a transport hiccup. It returns the dialog's title.
-async function runAction(page, selector, attempts = 4) {
+async function runAction(page, selector, attempts = 4, budgets = LONG_BUDGET) {
   let last = null
 
   for (let attempt = 1; attempt <= attempts; attempt++) {
-    await page.bringToFront()
+    try {
+      return await pressAndConfirm(page, selector, budgets)
+    } catch (err) {
+      last = err
 
-    // A click waits for the veil to clear, and the veil covers a command that is talking to
-    // a relay: the page is not idle because it is doing the work the next click asks for.
-    // The budget is the command's, not the click's.
-    await waitIdle(page, 300000)
+      // A click can fail on its own: the page re-renders the action row after every
+      // reconcile, so the element a locator resolved a moment ago can be detached before
+      // the click lands. That is a retry, not a refusal.
+      if (transient(err.message) || err.message.includes('detached')) {
+        log('retrying', selector, 'after:', err.message.slice(0, 120))
 
-    await page.locator(selector).first().click({ timeout: 300000 })
-    await page.waitForSelector('#confirm-dialog[data-confirm-open="true"]', { timeout: 60000 })
+        await new Promise((resolve) => setTimeout(resolve, 2000))
 
-    const title = (await page.textContent('#confirm-title') || '').trim()
+        continue
+      }
 
-    await page.click('#confirm-ok')
-    await waitIdle(page)
-
-    const said = await refusal(page)
-
-    if (!said) {
-      return title
+      throw err
     }
-
-    last = new Error(title + ' was refused: ' + said)
-
-    if (!transient(said)) {
-      throw last
-    }
-
-    log('retrying', selector, 'after:', said.slice(0, 140))
-
-    await new Promise((resolve) => setTimeout(resolve, 2000))
   }
 
   throw last
+}
+
+// pressAndConfirm is one attempt: click the control, confirm, and check for a refusal.
+async function pressAndConfirm(page, selector, budgets) {
+  await page.bringToFront()
+
+  // A click waits for the veil to clear, and the veil covers a command that is talking to a
+  // relay: the page is not idle because it is doing the work the next click asks for. The
+  // budget is the command's, not the click's.
+  await waitIdle(page, budgets.idle)
+
+  await page.locator(selector).first().click({ timeout: budgets.click })
+  await page.waitForSelector('#confirm-dialog[data-confirm-open="true"]', { timeout: 60000 })
+
+  const title = (await page.textContent('#confirm-title') || '').trim()
+
+  await page.click('#confirm-ok')
+  await waitIdle(page)
+
+  const said = await refusal(page)
+
+  if (said) {
+    throw new Error(title + ' was refused: ' + said)
+  }
+
+  return title
 }
 
 // The two chains' own RPC, reached from the test rather than from the app.
@@ -666,7 +692,7 @@ async function readSwap(page) {
 // and that refusal is an answer, not a failure. So this one never throws.
 async function tryAction(page, selector) {
   try {
-    return await runAction(page, selector, 2)
+    return await runAction(page, selector, 2, SHORT_BUDGET)
   } catch (err) {
     return 'refused: ' + err.message.slice(0, 120)
   }
@@ -681,7 +707,7 @@ async function tryAction(page, selector) {
 async function handshake(participant) {
   const { page, label } = participant
 
-  for (const kind of ['accept-offer', 'receive-accept', 'sync-funding', 'sync-settlement']) {
+  for (const kind of ['accept-offer', 'receive-accept', 'watch-htlc', 'sync-funding', 'sync-settlement']) {
     const selector = 'button[data-uicmd="swap-action:' + kind + '"]'
 
     if ((await page.locator(selector).count()) === 0) {
@@ -690,9 +716,38 @@ async function handshake(participant) {
 
     const said = await tryAction(page, selector)
 
-    if (!said.startsWith('refused:')) {
-      log(label, 'handshake', kind, 'as', said)
+    if (said.startsWith('refused:')) {
+      continue
     }
+
+    log(label, 'handshake', kind, 'as', said)
+
+    if (kind === 'watch-htlc') {
+      // A watched script is only a scan set entry until the chain is read, and the coin the
+      // claim spends exists in the wallet only after that read.
+      await refreshWallets(page)
+    }
+  }
+}
+
+// refreshWallets syncs this participant's head and returns to the swap.
+//
+// It is best effort: the head's background service reads the chain every half minute anyway,
+// so a page too busy to take the refresh must not end the run. What it buys is the read
+// happening now rather than at the next tick.
+async function refreshWallets(page) {
+  try {
+    await showView(page, 'Setup')
+    await button(page, 'Refresh wallets')
+    await waitIdle(page, 300000)
+  } catch (err) {
+    log('wallet refresh skipped:', err.message.slice(0, 120))
+  }
+
+  try {
+    await showView(page, 'Swap')
+  } catch (err) {
+    log('return to the swap view skipped:', err.message.slice(0, 120))
   }
 }
 
@@ -701,6 +756,12 @@ async function handshake(participant) {
 // anything.
 async function advanceOnce(participant) {
   const { page, label } = participant
+
+  // The same economic action recommended against the same state means the chain has not
+  // caught up with the action already taken: pressing it again would either refuse or
+  // broadcast a second funding. The wait belongs to the head's own sync, which runs every
+  // half minute.
+  const signature = (snap) => snap.state + ':' + snap.next
 
 
 
@@ -715,28 +776,51 @@ async function advanceOnce(participant) {
     const snap = await readSwap(page)
 
     return snap.state !== '' ? snap : null
-  }, 180000, 1000)
+  }, 300000, 1000)
 
   log(label, 'swap', now.id, now.state, 'next', now.next, '|', now.reason.slice(0, 200),
     '| terms', now.terms.slice(0, 300))
 
-  if (!ECONOMIC.has(now.next)) {
+  //
+  // Press whatever the recommendation names, if the page offers it. The recommendation is
+  // the protocol's own order; the page only renders a button for a known action, and the
+  // actions that are only coordination are pressed by handshake() below.
+  //
+  const selector = 'button[data-uicmd="swap-action:' + now.next + '"]'
+
+  if ((await page.locator(selector).count()) === 0) {
     await handshake(participant)
 
     return false
   }
 
-  const selector = 'button[data-uicmd="swap-action:' + now.next + '"]'
+  // The same economic action recommended against the same state means the chain has not
+  // caught up with the action already taken: pressing it again would either refuse or
+  // broadcast a second funding. The wait belongs to the head's own sync.
+  if (ECONOMIC.has(now.next) && lastEconomic.get(label) === signature(now)) {
+    log(label, 'waiting for the chain to catch up with', now.next)
 
-  if ((await page.locator(selector).count()) === 0) {
+    await new Promise((resolve) => setTimeout(resolve, 10000))
+
     return false
   }
 
-  const title = await runAction(page, selector)
+  if (ECONOMIC.has(now.next)) {
+    lastEconomic.set(label, signature(now))
+  }
+
+  const title = await runAction(page, selector, 4, LONG_BUDGET)
 
   log(label, 'did', now.next, 'as', title)
 
-  await mineOneBlock()
+  if (ECONOMIC.has(now.next)) {
+    await mineOneBlock()
+
+    // The funding or claim is in a block now, and this participant's head has to read it
+    // before its own reconciliation can move: the background service would get there within
+    // half a minute, and the explicit refresh is the same read done now.
+    await refreshWallets(page)
+  }
 
   return true
 }

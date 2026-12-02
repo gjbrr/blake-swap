@@ -1929,6 +1929,19 @@ func applyMarket(state *app, result proto.Result) {
 		return
 	}
 
+	//
+	// A list read does not carry the takes or the matches: each is read by its own command,
+	// and a periodic refresh that blanked them would erase the rows an operator is about to
+	// act on. The panels keep what they last read until their own command replaces it.
+	//
+	if len(market.Matches) == 0 {
+		market.Matches = state.market.Matches
+	}
+
+	if len(market.Takes) == 0 {
+		market.Takes = state.market.Takes
+	}
+
 	state.market = market
 
 	renderMarket(state)
@@ -1954,8 +1967,12 @@ func applyMatches(state *app, result proto.Result) {
 	var market proto.MarketView
 
 	if err := proto.DecodeData(result, &market); err != nil {
+		consoleLog("page: matches returned no view: " + err.Error())
+
 		return
 	}
+
+	println("page: matches view: " + strconv.Itoa(len(market.Matches)) + " rows")
 
 	state.market.Matches = market.Matches
 

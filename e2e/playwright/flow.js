@@ -26,6 +26,10 @@ const BTC_SATS = process.env.BTC_SATS || '25000'
 const FUND_AMOUNT = process.env.FUND_AMOUNT || '0.5'
 const SWAP_SECONDS = Number(process.env.SWAP_SECONDS || 1800)
 
+// BALANCE_SECONDS bounds the wait for a funded balance. The default is five minutes; a run
+// that sets it to one second is how the timeout branch is exercised rather than assumed.
+const BALANCE_SECONDS = Number(process.env.BALANCE_SECONDS || 300)
+
 // LONG_BUDGET is for a press that must happen: the command it asks for is the swap's next
 // step, and waiting is the work.
 const LONG_BUDGET = { idle: 300000, click: 300000 }
@@ -555,7 +559,7 @@ async function openParticipant(label) {
       log(label, 'balances:', JSON.stringify(seen))
 
       return Number(seen.btc) > 0 && Number(seen.blake) > 0 ? seen : null
-    }, 300000, 5000)
+    }, BALANCE_SECONDS * 1000, 5000)
 
     await shot(page, label + '-funded')
   })

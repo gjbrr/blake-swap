@@ -46,61 +46,47 @@ a different machine sets them.
 exits. That mode exists because the page is the interface and its identifiers are the
 contract.
 
-## What it proves, and where it stands
+## What it proves
 
-The flow is two participants in two browser contexts: each creates a vault and an identity,
-points the market at the relay, connects a head over both chains, is funded at the addresses
-its own cards show, and then the two of them negotiate one swap. A driver reads
-`data-next-action` from each page and presses the matching `swap-action:<kind>` button, so
-the swap is advanced by the page's own recommendation rather than by a script's idea of the
-protocol order.
-
-Reached and verified in the run of 2026-12-01:
-
-- both heads verify from the checkpoint and fill their cards with a receive address;
-- both are funded at those addresses from the chains' own node wallets, and the cards show
-  `0.5` on each chain;
-- the maker publishes an offer, the taker finds it and takes it, and the maker accepts the
-  take, which creates the swap and publishes the match;
-- the copy control reports `copied`.
-
-Also reached in the run of 2026-12-01 21:17: the taker imports the match and creates its
-side of the swap (state OFFERED), and the driver starts on both pages.
-
-Not yet reached: a funding, a claim, or a final state. Every run that got that far stopped
-on a websocket *open* that never completes inside a Chromium worker, and gives up when its
-ninety second dial budget expires:
+A run on 2026-12-02 01:38 UTC drove one swap between two browser participants from a
+listing to `COMPLETE` on both sides, and the flow exited zero:
 
 ```
-nostr: publish dial ws://relay:3337 1m30.00140032s context deadline exceeded
+01:33:12 maker did fund-blake   as Fund BLAKE   · 7f4c3773397f
+01:36:23 taker did fund-btc     as Fund BTC     · 7f4c3773397f
+01:38:04 maker did claim-btc    as Claim BTC    · 7f4c3773397f
+01:38:23 taker did claim-blake  as Claim BLAKE  · 7f4c3773397f
+01:38:45 maker did complete     as Complete     · 7f4c3773397f
+01:38:45 taker did complete     as Complete     · 7f4c3773397f
+01:38:45 swap: final maker=COMPLETE taker=COMPLETE
 ```
 
-The same socket opens in 2-5 ms from Node in the same container, DNS resolves in about a
-millisecond, the relay answers sixty consecutive opens with no slow one, and the worker is
-idle for the whole stall (no command, no chain pass, no mirror write in the log). So the
-wall is the browser's own websocket path, not the relay's answers and not the client's
-budget, and the next step is to count the worker's open sockets from the relay's side and
-test Chromium's per-renderer limit.
+The maker's page at that moment shows the swap `7f4c3773397f`, badge `COMPLETE`, role
+`alice`, next `none`, the timeline `OFFERED → BLAKE_FUNDED → BTC_FUNDED → SECRET_REVEALED →
+BTC_CLAIMED → BLAKE_CLAIMED → COMPLETE`, both settlement transactions confirmed, and the
+reconciliation's own sentence: "swap is COMPLETE and both confirmed claim branches remain
+active".
 
-Two failures found before that one were fixed: a maker whose head was one block behind the
-tip built a swap whose window a peer refused (`SECURITY FAILURE: Bitcoin timeout does not
-leave Bob's locally required BTC safety window`), and the Market screen never showed the
-takes on the operator's own offer.
+Before that, in the same run: two vaults, two identities, two heads over both chains, both
+wallets funded at the addresses their cards show, an offer published, taken, accepted, the
+match imported, and the acceptance handshake that pins the HTLC keys on both sides.
 
-## What the run taught about the client
+The driver reads `data-next-action` from each page and presses the matching
+`swap-action:<kind>` button; it mines a block after a broadcast, refreshes the wallet that
+broadcast, and presses the coordination buttons (`accept-offer`, `receive-accept`,
+`watch-htlc`, `sync-funding`, `sync-settlement`) when the recommendation is not an economic
+step. That is the handshake and the observation the protocol expects a person to do, which
+is why the flow does them and not the worker.
 
-- A head that is one block stale cannot accept a trade. A swap's locktimes are absolute
-  heights derived from the wallet's chain position, and the counterparty requires its full
-  window from its own height, so a plan built one block early is refused. The market accept
-  paths now sync both head chains first.
-- The worker is one thread, and the head's background service shares it. A chain pass keeps
-  the JavaScript event loop from delivering a websocket's open callback, which is how a
-  market command failed with "could not query any configured relay" fifteen seconds after
-  the same read worked. The worker's relay budgets are now 45 s for a read and 90 s for a
-  connect, and the service skips a pass while a command is in flight.
-- The Market screen never showed a take on the operator's own offer: the book read covers
-  offers, cancellations and matches, and a take is none of those. `market.list` now reads the
-  takes on this participant's open offers by their ids.
+A run takes about forty minutes on this host because the relay answers a query in anything
+from fifty milliseconds to most of a minute, and every market step reads several times.
+
+## The knobs
+
+`SWAP_SECONDS` bounds the swap drive (default 1800), `BALANCE_SECONDS` bounds the wait for a
+funded balance (default 300). The timeout branch of that wait is exercised by running with
+`BALANCE_SECONDS=1`, which fails with "timed out waiting for the funded balances"; the retry
+branch is what every run does, since a first refresh usually reads the old tip.
 
 ## Two traps worth knowing
 

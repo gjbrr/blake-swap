@@ -177,6 +177,8 @@ services:
       - -node
       - http://e2e:e2e@btc:18443
       - -chain
+      - regtest
+      - -tag
       - btc
       - -relay
       - ws://relay:3337
@@ -203,7 +205,9 @@ services:
       - -node
       - http://e2e:e2e@xbt:18443
       - -chain
-      - xbt
+      - regtest
+      - -tag
+      - blake
       - -relay
       - ws://relay:3337
       - -data

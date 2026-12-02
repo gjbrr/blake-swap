@@ -316,19 +316,19 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 		// "testnet" while the profile is "testnet3". Resolving the alias here means
 		// one spelling reaches the cache, whichever one the plan was sealed with.
 		//
-		filterSource, closeFilters := openFilterCache(plan.Relay, source.Name)
+		filterSource, closeFilters := openFilterCache(plan.Relay, name)
 
 		if closeFilters != nil {
 			d.headShutdown = append(d.headShutdown, closeFilters)
 		}
 
-		headerSource, closeHeaders := openHeaderCache(plan.Relay, source.Name)
+		headerSource, closeHeaders := openHeaderCache(plan.Relay, name)
 
 		if closeHeaders != nil {
 			d.headShutdown = append(d.headShutdown, closeHeaders)
 		}
 
-		blockSource := openBlockService(plan.Blocks[name], source.Name)
+		blockSource := openBlockService(plan.Blocks[name], name)
 
 		if d.headStores == nil {
 			d.headStores = map[string]any{}

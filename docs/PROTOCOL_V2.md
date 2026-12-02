@@ -555,11 +555,13 @@ and its content carries `published_at` beside `created_at`. `published_at` is wr
 carried through every republish; the book sorts and ages by it, because a republish moves `created_at`
 and a listing whose age moved with it could be bumped to the top of the book for free.
 
-`s` is the listing's state and only the listing's state. `market.CanTransition` is the state machine:
-pending moves to in-progress, canceled or expired; in-progress moves to success or canceled; the
-other three do not move. The reader prefers the signed status over anything it can infer, and the
-maker's client republishes the two states that have no moment of their own: expired when a pending
-listing passes its deadline, and success or canceled when its own swap record says how the deal ended.
+`s` is the listing's state and only the listing's state, and it is written at publication. It is
+not republished afterwards: a listing is an addressable event, so republishing it replaces the event
+its take and its match name, and the counterparty can then no longer resolve the offer those events
+reference. The e2e showed that directly, which is why the rule is now "a listing is never replaced
+while it is part of a negotiation". The reader prefers the signed status when there is one and
+derives the rest from evidence otherwise: a match is in-progress, a cancellation is canceled, the
+deadline is expired.
 
 **A listing is signed by a key derived for it**, not by the merchant's identity:
 `HMAC-SHA256(identity secret, "blake-swap-listing-key:" + deal id)`. Two offers by one merchant
@@ -587,3 +589,12 @@ later anyway.
 **A relay list** (10002, NIP-65) is published when the participant sets its relays, and read back when
 nothing is configured. It is the one event whose meaning is entirely in its tags: `["r", "<url>"]` per
 relay, empty content.
+
+**A listing and a take carry first-contact work.** The relay's policy may require NIP-13 work on
+30340 and 30341: the event id must have that many leading zero bits, and the client mines them before
+it signs. It is cheap because the id is the hash of the event without the signature, so the nonce tag
+`["nonce", "<counter>", "<target>"]` is the only thing that moves while mining. This client mines 12
+bits (4096 hashes) into every offer, take and republished listing. A republished listing is a new
+30340 event, so it carries the work again; leaving it out would make every status transition fail the
+moment the rule is enforced. The number is in `marketflow.FirstContactDifficulty` and in the relay's
+policy, and those two have to agree: raise the client first, ship it, then raise the rule.

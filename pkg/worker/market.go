@@ -311,38 +311,6 @@ func (d *marketDomain) list(ctx context.Context, request proto.Request) proto.Re
 	read := "Nostr market read: " + strconv.Itoa(len(report.Events)) + " unique event(s) from " +
 		strconv.Itoa(report.Answered) + "/" + strconv.Itoa(report.Relays) + " relay(s)"
 
-	//
-	// Two statuses have no moment of their own: a listing runs out when nothing happens,
-	// and a deal finishes in a claim or a refund command somewhere else. Both are noticed
-	// here, from what this client already holds, and the book is corrected in memory so the
-	// screen shows the state this read just published.
-	//
-	if env, err := d.readEnv(ctx); err == nil {
-		statuses, err := marketops.SweepListings(ctx, env, entries)
-
-		if err != nil {
-			read += "\nlisting status: " + err.Error()
-		} else {
-			moved := map[string]market.Status{}
-
-			for _, status := range statuses {
-				if status.Err == "" {
-					moved[status.OfferID] = status.To
-				}
-			}
-
-			for index := range entries {
-				if next, ok := moved[entries[index].EventID()]; ok {
-					entries[index].State = next
-				}
-			}
-
-			if line := marketops.SweepSummary(statuses); line != "" {
-				read += "\n" + line
-			}
-		}
-	}
-
 	open := marketflow.OpenOffers(entries)
 
 	// The view says which offers are this participant's, which is what decides whether the
@@ -1432,22 +1400,6 @@ func (d *marketDomain) cancel(ctx context.Context, request proto.Request) proto.
 		return failed(request.Command, err)
 	}
 
-	//
-	// The listing itself is republished as canceled. The cancellation event says what
-	// happened, and the status says it in the one place a client prefers: a reader that
-	// has the republished listing needs no second event to know the offer is gone.
-	//
-	statusLine := ""
-
-	if status, accepted, err := marketops.PublishListingStatus(
-		ctx, env, *listed, market.StatusCanceled,
-	); err != nil {
-		statusLine = "\nlisting status: not republished: " + err.Error()
-	} else {
-		statusLine = "\nlisting status: canceled (" + status.ID + ", " +
-			strconv.Itoa(accepted) + " relay(s))"
-	}
-
 	action := view.Action(request.Command, "", "cancel-market-offer")
 	action.Message = built.ID
 	action.Sender = key.Public
@@ -1459,6 +1411,6 @@ func (d *marketDomain) cancel(ctx context.Context, request proto.Request) proto.
 	return withView(proto.Result{
 		Command: request.Command,
 		OK:      true,
-		Text:    "cancelled offer " + offerID + " (event " + built.ID + ")" + statusLine,
+		Text:    "cancelled offer " + offerID + " (event " + built.ID + ")",
 	}, action)
 }

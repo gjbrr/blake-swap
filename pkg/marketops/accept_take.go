@@ -565,21 +565,15 @@ func PublishMatch(ctx context.Context, env *Env, takeID string) (MatchPublicatio
 		return MatchPublication{}, err
 	}
 
-	publication := MatchPublication{
+	//
+	// The listing is deliberately not republished with a new status. A listing is an
+	// addressable event, so republishing it replaces the event this match and its take name,
+	// and a counterparty that reads the match afterwards cannot resolve the offer it
+	// references. The state of a live negotiation is derived from the match itself, which is
+	// better evidence than a field the maker wrote about its own advertisement.
+	//
+	return MatchPublication{
 		OfferID: offerID, TakeID: takeID, MatchID: built.ID, SwapID: record.SwapID,
 		Published: built, Report: report,
-	}
-
-	//
-	// The listing stops being takeable the moment the match is signed, so the status is
-	// republished here rather than left to a sweep: a taker reading the market between
-	// the match and the next sweep would still see a pending offer.
-	//
-	if status, _, err := PublishListingStatus(ctx, env, *listed, market.StatusInProgress); err != nil {
-		publication.StatusErr = err.Error()
-	} else {
-		publication.Status = status
-	}
-
-	return publication, nil
+	}, nil
 }

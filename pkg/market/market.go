@@ -158,41 +158,6 @@ func ParseStatus(s string) (Status, error) {
 // Takeable reports whether an offer in this state can still be taken.
 func (s Status) Takeable() bool { return s == StatusPending }
 
-// Terminal reports whether a listing in this state has stopped moving.
-func (s Status) Terminal() bool {
-	return s == StatusSuccess || s == StatusCanceled || s == StatusExpired
-}
-
-// transitions is the state machine of a listing, and it is deliberately small: a
-// listing can be taken, settled, withdrawn or run out. Anything else is a client
-// disagreeing with the same words.
-var transitions = map[Status][]Status{
-	StatusPending:    {StatusInProgress, StatusCanceled, StatusExpired},
-	StatusInProgress: {StatusSuccess, StatusCanceled},
-	StatusSuccess:    {},
-	StatusCanceled:   {},
-	StatusExpired:    {},
-}
-
-// CanTransition reports whether a listing may move from one state to another.
-//
-// Staying still is allowed: a republish that repeats the current state is how a maker
-// re-announces an unchanged listing, and refusing it would make the status field a
-// write-once claim rather than a state.
-func CanTransition(from, to Status) bool {
-	if from == to {
-		return true
-	}
-
-	for _, allowed := range transitions[from] {
-		if allowed == to {
-			return true
-		}
-	}
-
-	return false
-}
-
 // forbidden are settlement-bearing fields that must never appear in a market
 // message: the market negotiates terms, not chain data.
 var forbidden = map[string]bool{

@@ -30,24 +30,35 @@ offer with `s=in-progress`; completion writes `s=success`; cancel writes `s=canc
 sweep writes `s=expired`. The reader prefers the status tag over inferring from the presence of a
 take event.
 
-Built: `market.Status` and `market.CanTransition` are the closed vocabulary and its state machine
-(pending to in-progress, canceled or expired; in-progress to success or canceled; terminal states
-do not move). `marketflow.RepublishOffer` is the only writer of a status change and refuses every
-edge the machine does not have. The accept path republishes in-progress as it publishes the match;
-the cancel paths republish canceled; `marketops.SweepListings` republishes the two states that have
-no moment of their own, expired (a pending listing past its deadline, or evidence the book already
-derived) and success or canceled (from the maker's own swap record). The sweep runs on the market read
-in the browser and is available as an operation to the CLI, so the screen never shows a state older
-than the read that produced it.
+Built, with the writer half withdrawn. `market.Status` is the closed vocabulary, `marketflow.OfferState`
+is an alias of it so there is one vocabulary rather than a mapping table, `BuildOffer` writes
+`["s", "pending"]`, and the reader honours any valid `s` it finds: `DeriveState` returns the signed
+status when one is present and derives the rest from evidence. A swap state in `s` is refused by the
+decoder.
 
-`marketflow.OfferState` is now an alias of `market.Status`, so there is one vocabulary rather than a
-mapping table that could disagree with itself.
+What is *not* built is the republishing of a listing to change its status. It was, and the e2e proved
+why it cannot be: a listing is an addressable event, so a republish **replaces** it, and the take and
+the match name the listing by event id. The run showed it exactly — the maker accepted a take, the
+acceptance republished the listing as in-progress with a new id, the relay kept only the new event,
+and the taker could no longer resolve the offer its match referenced, so the match was dropped and
+the negotiation stalled. The relay behaved correctly; the writer was wrong.
 
-Test: `TestListingStatusTransitions` covers all five edges and checks that terms, slot, age and
-deadline survive the republish; `TestASwapStateIsNotAListingState` is the refusal of a swap state in
-`s`; `TestSweepExpiresAListingThatRanOut`, `TestSweepSettlesAnInProgressListing` and
-`TestSweepLeavesALiveDealAlone` cover the sweep, and `TestAnExpiredOfferIsRefusedWhileItIsStillOnTheRelay`
-covers the taker's side of item 4.
+The rule that replaces it: a listing is never replaced while it is part of a negotiation, so the
+status it carries is the one it was published with, and the transitions are derived from the evidence
+that already settles them — a match means in-progress, a cancellation means canceled, the deadline
+means expired, and a settled deal is a fact about the swap, not about the advertisement. That is what
+the market lane did before this item and what it still does; the difference is that the vocabulary is
+now fixed, validated, read in preference to inference, and available to a maker that publishes a
+listing which is already over (a settlement that outlived its advertisement).
+
+The alternative, for a later change and not for this one: reference the listing by its slot (`d`,
+which is already on every take and match) rather than by event id, and resolve "the offer" to the
+newest event in that slot. That would let a status republish coexist with the negotiation records at
+the cost of the exact-event binding. It is a protocol change with its own tests, not a patch.
+
+Test: `TestASwapStateIsNotAListingState` is the refusal of a swap state in `s`;
+`TestDeriveStatePrefersTheStatusTag` is the reader preferring a signed status over inference; and
+`TestAnExpiredOfferIsRefusedWhileItIsStillOnTheRelay` covers the taker's side of item 4.
 
 ## 2. Adopt: `published_at` beside `created_at`
 
@@ -205,17 +216,25 @@ bits and the rule's. The policy document in the torly tree (`POLICY.md`) documen
 deployed to both relays on the VPS (`torly` and `torly-swap`), with the policy unchanged, so nothing
 asks for work yet.
 
-The remaining order is a deployment order, and it is not optional:
+The client half is built too. `event.Mine` varies a nonce tag until the event id has the target
+number of leading zero bits, and it does not sign while it works: the id is the hash of the event
+without the signature, so an attempt is one hash and the Schnorr signature is made once at the end.
+`FirstContactDifficulty` is 12 bits in `marketflow`: 4096 hashes, tens of milliseconds on a host and
+a fraction of a second in the browser worker. Offers, takes and republished listings all carry it,
+because the relay's rule is on the kind and a status republish is still a 30340 event. The market
+screen shows the number, since a client that mines work no relay asks for is wasting its own time.
 
-1. a client build that mines the documented number for 30340 and 30341 before publishing;
-2. that build deployed, and confirmed to publish;
-3. only then the two rules in `/etc/torly/policy/swaprelay.json` get `"pow": <bits>`.
+The e2e relay policy now requires 12 bits on 30340 and 30341, so the browser flow is the enforcement
+test: if the client stops mining, publishing fails at the first step rather than months later.
 
-Doing 3 first is a wall for every client already in the field. The number itself is not chosen yet:
-it belongs in one place both sides read, and until the client half exists there is nothing to read
-it. Mining is cheap enough to be worth it at 16 bits in a browser worker (about a second of
-signing), and the relay's per-connection rate limit stays as well: work raises the price of a flood
-without making a legitimate client wait.
+What remains is one deployment order, and it is not optional:
+
+1. ship the client that mines to the live app;
+2. confirm it publishes through the live relay;
+3. only then the two rules in `/etc/torly/policy/swaprelay.json` get `"pow": 12`.
+
+Doing 3 first is a wall for every client already in the field. The relay's per-connection rate limit
+stays as well: work raises the price of a flood without making a legitimate client wait.
 
 ## 8. Do not adopt: kind 38383 for our offers
 
@@ -284,7 +303,8 @@ seed, so there is nothing to ask a stranger for and nobody to ask it of. Keep th
   `expires_at`, and the relay policy can be written per `y`. Published-at is on offers only, and
   `expires_at` is on offers only: the settlement lane's expiry is derived from its own timeout window
   and a second field would be a second authority over the same instant (see item 4).
-- The market lane's state is readable from `s` alone, and no swap state string appears in it.
+- The market lane's state is readable from `s` when the maker writes one, and otherwise from the
+  evidence that settles it, and no swap state string appears in `s`.
 - Two offers by one merchant are not linkable from the relay's view.
 - The docs say, in one sentence each, why 38383, hold invoices, bonds, solvers and the DM lane are
   not used here.
@@ -293,10 +313,10 @@ seed, so there is nothing to ask a stranger for and nobody to ask it of. Keep th
 
 | item | state |
 | --- | --- |
-| 1 status vocabulary | done |
+| 1 status vocabulary | done for the vocabulary, the tag and the reader; the republish-to-change-status writer is withdrawn, see item 1 |
 | 2 published_at | done |
 | 3 y and z tags | done |
 | 4 expiry tags and grace | done, with the settlement-offer deviation above |
 | 5 per-listing key and identity proof | done, with the derivation and proof-placement changes above |
 | 6 NIP-65 relay list | done |
-| 7 first-contact proof of work | relay half done (`torly` `b228a60`), client half and the policy number pending |
+| 7 first-contact proof of work | built on both sides at 12 bits; the live app and the live policy rule are the remaining deployment |

@@ -192,13 +192,6 @@ type MatchPublication struct {
 
 	Published event.Event
 	Report    nostr.Report
-
-	// Status is the maker's own listing republished as in-progress, and StatusErr is why
-	// it was not. The match is the fact and is published either way; a relay refusing the
-	// republish of the advertisement must not turn a sealed negotiation into a failed
-	// command, and it must not be hidden either.
-	Status    event.Event
-	StatusErr string
 }
 
 // MatchImport is what importing a match produced.

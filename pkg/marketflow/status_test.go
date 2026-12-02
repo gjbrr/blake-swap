@@ -12,173 +12,14 @@ import (
 	"github.com/gjbrr/blake-swap/pkg/nostr"
 )
 
-// offerAt builds one listing in a given state at a fixed time.
-func offerAt(
-	t *testing.T, key *nostr.Key, status market.Status, createdAt int64,
-) ListedOffer {
-	t.Helper()
-
-	built, _, err := BuildOffer(key, BuildOfferOptions{
-		BlakeAmount: amount.Blake(1_000_000),
-		BTCSats:     25_000,
-		Minutes:     30,
-		Direction:   market.BlakeForBTC,
-		Status:      status,
-		CreatedAt:   createdAt,
-		DealID:      "0123456789ab",
-		Nonce:       "8899aabbccddeeff",
-	})
-
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	listed, err := ParseOffer(built, time.Unix(createdAt, 0))
-
-	if err != nil {
-		t.Fatalf("a %s listing did not parse: %v", status, err)
-	}
-
-	return *listed
-}
-
-// TestListingStatusTransitions: every edge the plan calls a transition is one the
-// builder will sign, and each republished event carries the new state while keeping the
-// terms, the slot, the age and the deadline.
-func TestListingStatusTransitions(t *testing.T) {
-	const published = int64(1_700_000_000)
-
-	transitions := []struct {
-		name     string
-		from, to market.Status
-		at       int64
-	}{
-		{"taken", market.StatusPending, market.StatusInProgress, published + 60},
-		{"withdrawn", market.StatusPending, market.StatusCanceled, published + 60},
-		// A listing runs out after its deadline, so the republish that reports it is
-		// signed later than the terms it reports on.
-		{"ran out", market.StatusPending, market.StatusExpired, published + 4000},
-		{"settled", market.StatusInProgress, market.StatusSuccess, published + 600},
-		{"deal failed", market.StatusInProgress, market.StatusCanceled, published + 600},
-	}
-
-	for _, transition := range transitions {
-		t.Run(transition.name, func(t *testing.T) {
-			key := maker(t)
-			from := offerAt(t, key, transition.from, published)
-
-			built, offer, err := RepublishOffer(key, RepublishOfferOptions{
-				Offer:     from,
-				Status:    transition.to,
-				CreatedAt: transition.at,
-			})
-
-			if err != nil {
-				t.Fatalf("%s to %s was refused: %v", transition.from, transition.to, err)
-			}
-
-			listed, err := ParseOffer(built, time.Unix(transition.at, 0))
-
-			if err != nil {
-				t.Fatalf("the republished %s listing did not parse: %v", transition.to, err)
-			}
-
-			if listed.Status != transition.to {
-				t.Fatalf("status = %s, want %s", listed.Status, transition.to)
-			}
-
-			if listed.DealID != from.DealID {
-				t.Fatalf("deal id moved from %q to %q", from.DealID, listed.DealID)
-			}
-
-			// The terms and the deadline are the listing's, not the republish's.
-			if listed.BlakeAmount != from.BlakeAmount || listed.BTCSats != from.BTCSats {
-				t.Fatalf("economics changed: %+v", listed.Offer)
-			}
-
-			if listed.ExpiresAt != from.ExpiresAt {
-				t.Fatalf("expires_at moved from %d to %d", from.ExpiresAt, listed.ExpiresAt)
-			}
-
-			if listed.Age() != from.Age() {
-				t.Fatalf("published_at moved from %d to %d", from.Age(), listed.Age())
-			}
-
-			if listed.CreatedAt != transition.at {
-				t.Fatalf("created_at = %d, want the republish time %d",
-					listed.CreatedAt, transition.at)
-			}
-
-			if offer.Nonce != from.Nonce {
-				t.Fatalf("nonce changed from %q to %q", from.Nonce, offer.Nonce)
-			}
-		})
-	}
-}
-
-// TestRepublishRefusesEdgesTheStateMachineDoesNotHave: a client that could publish any
-// state from any state would make the status a claim about whatever the maker wanted
-// rather than a report of what happened.
-func TestRepublishRefusesEdgesTheStateMachineDoesNotHave(t *testing.T) {
-	key := maker(t)
-	const published = int64(1_700_000_000)
-
-	pending := offerAt(t, key, market.StatusPending, published)
-	settled := offerAt(t, key, market.StatusSuccess, published)
-
-	refused := []struct {
-		name string
-		from ListedOffer
-		to   market.Status
-	}{
-		{"pending to success", pending, market.StatusSuccess},
-		{"success to pending", settled, market.StatusPending},
-		{"success to in-progress", settled, market.StatusInProgress},
-	}
-
-	for _, candidate := range refused {
-		if _, _, err := RepublishOffer(key, RepublishOfferOptions{
-			Offer: candidate.from, Status: candidate.to, CreatedAt: published + 60,
-		}); err == nil {
-			t.Fatalf("%s was signed: a terminal listing came back to life", candidate.name)
-		}
-	}
-}
-
-// TestRepublishRefusesAnotherSigner: a different key lands in a different addressable
-// slot, which is a second listing rather than a state change, so it is refused before it
-// can exist.
-func TestRepublishRefusesAnotherSigner(t *testing.T) {
-	stranger, err := nostr.NewKey(strings.Repeat("22", 32))
-
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	pending := offerAt(t, maker(t), market.StatusPending, 1_700_000_000)
-
-	if _, _, err := RepublishOffer(stranger, RepublishOfferOptions{
-		Offer: pending, Status: market.StatusCanceled, CreatedAt: 1_700_000_100,
-	}); err == nil {
-		t.Fatal("a stranger republished a listing it does not hold")
-	}
-}
-
-// TestASwapStateIsNotAListingState: the `s` tag is a closed vocabulary. A swap state in
-// it is the specific mistake worth naming, because the two words describe different
-// objects and a reader that accepted one for the other would advertise a settled trade.
+// TestASwapStateIsNotAListingState: the `s` tag is a closed vocabulary. A swap state in it is the
+// specific mistake worth naming, because the two words describe different objects and a reader
+// that accepted one for the other would advertise a settled trade.
 func TestASwapStateIsNotAListingState(t *testing.T) {
-	pending := offerAt(t, maker(t), market.StatusPending, 1_700_000_000)
-
 	built, _, err := BuildOffer(maker(t), BuildOfferOptions{
-		BlakeAmount: pending.BlakeAmount,
-		BTCSats:     pending.BTCSats,
-		Direction:   pending.Direction,
-		Status:      market.StatusPending,
-		CreatedAt:   pending.CreatedAt,
-		DealID:      pending.DealID,
-		Nonce:       pending.Nonce,
-		ExpiresAt:   pending.ExpiresAt,
+		BlakeAmount: amount.Blake(1_000_000), BTCSats: 25_000, Minutes: 30,
+		Direction: market.BlakeForBTC, CreatedAt: 1_700_000_000,
+		DealID: "0123456789ab", Nonce: "8899aabbccddeeff",
 	})
 
 	if err != nil {
@@ -197,21 +38,9 @@ func TestASwapStateIsNotAListingState(t *testing.T) {
 		}
 	}
 
-	id, err := forged.ComputeID()
+	dealID, _ := built.TagValue("d")
 
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	forged.ID = id
-
-	signer, err := keys.ListingKey(maker(t).Secret, pending.DealID)
-
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err := event.Sign(&forged, signer); err != nil {
+	if err := event.Sign(&forged, listingKeyOrFail(t, maker(t), dealID)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -220,23 +49,24 @@ func TestASwapStateIsNotAListingState(t *testing.T) {
 	}
 }
 
-// TestDeriveStatePrefersTheStatusTag: the maker's signed status is the answer even when
-// no take, match or cancellation has reached this relay.
+// TestDeriveStatePrefersTheStatusTag: when a listing carries a status, that status is the answer,
+// even with no take, match or cancellation in evidence. A maker that publishes a listing already
+// marked success has said the trade is over in the only signed place it can say it without
+// replacing the listing its counterparty's take names.
 func TestDeriveStatePrefersTheStatusTag(t *testing.T) {
-	key := maker(t)
 	const published = int64(1_700_000_000)
 
-	inProgress := offerAt(t, key, market.StatusInProgress, published)
-
-	built, _, err := RepublishOffer(key, RepublishOfferOptions{
-		Offer: inProgress, Status: market.StatusSuccess, CreatedAt: published + 600,
+	built, _, err := BuildOffer(maker(t), BuildOfferOptions{
+		BlakeAmount: amount.Blake(1_000_000), BTCSats: 25_000, Minutes: 30,
+		Direction: market.BlakeForBTC, CreatedAt: published,
+		Status: market.StatusSuccess,
 	})
 
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	derived, err := DeriveState(built, nil, published+700)
+	derived, err := DeriveState(built, nil, published+60)
 
 	if err != nil {
 		t.Fatal(err)
@@ -247,8 +77,8 @@ func TestDeriveStatePrefersTheStatusTag(t *testing.T) {
 	}
 }
 
-// TestBookAgesByPublishedAt: a republish moves created_at, and the book must not let that
-// buy a listing a newer place in the list.
+// TestBookAgesByPublishedAt: published_at is what the book sorts by, so a listing that is
+// re-advertised with a newer created_at does not climb above one first published later.
 func TestBookAgesByPublishedAt(t *testing.T) {
 	const first = int64(1_700_000_000)
 
@@ -260,34 +90,30 @@ func TestBookAgesByPublishedAt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	old := offerAt(t, oldKey, market.StatusPending, first)
-
 	//
-	// The old listing is republished long after a stranger listed theirs. Sorting by
-	// created_at would put the old one first; sorting by published_at keeps it below the
-	// stranger's, which is what "the age of the offer" means.
+	// The old listing is published first and carries that age; the stranger's is published
+	// later and carries a later one. Sorting by created_at alone would agree here, which is
+	// why the old listing's event time is set later than its published_at: the age must win.
 	//
-	republished, _, err := RepublishOffer(oldKey, RepublishOfferOptions{
-		Offer: old, Status: market.StatusInProgress, CreatedAt: first + 1000,
+	old, _, err := BuildOffer(oldKey, BuildOfferOptions{
+		BlakeAmount: amount.Blake(1_000_000), BTCSats: 25_000, Minutes: 30,
+		Direction: market.BlakeForBTC, CreatedAt: first + 1000, PublishedAt: first,
 	})
 
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	newerBuilt, _, err := BuildOffer(stranger, BuildOfferOptions{
-		BlakeAmount: amount.Blake(2_000_000),
-		BTCSats:     50_000,
-		Minutes:     30,
-		Direction:   market.BTCForBlake,
-		CreatedAt:   first + 500,
+	newer, _, err := BuildOffer(stranger, BuildOfferOptions{
+		BlakeAmount: amount.Blake(2_000_000), BTCSats: 50_000, Minutes: 30,
+		Direction: market.BTCForBlake, CreatedAt: first + 500,
 	})
 
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	entries, err := Book([]event.Event{republished, newerBuilt}, time.Unix(first+1001, 0))
+	entries, err := Book([]event.Event{old, newer}, time.Unix(first+1001, 0))
 
 	if err != nil {
 		t.Fatal(err)
@@ -297,8 +123,21 @@ func TestBookAgesByPublishedAt(t *testing.T) {
 		t.Fatalf("%d entries, want two", len(entries))
 	}
 
-	if entries[0].EventID() != newerBuilt.ID {
-		t.Fatalf("first entry is %s, want the listing published later (%s)",
-			entries[0].EventID(), newerBuilt.ID)
+	if entries[0].EventID() != newer.ID {
+		t.Fatalf("first entry is %s, want the listing first published later (%s)",
+			entries[0].EventID(), newer.ID)
 	}
+}
+
+// listingKeyOrFail derives the key that signs one listing.
+func listingKeyOrFail(t *testing.T, identity *nostr.Key, dealID string) *keys.Key {
+	t.Helper()
+
+	listing, err := keys.ListingKey(identity.Secret, dealID)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return listing
 }

@@ -196,16 +196,24 @@ The change: the relay policy and the app agree on a first-contact difficulty for
 can mine it before sending. Not a new event, not a new tag on the offer: `pow` is a relay policy
 input, and the client's job is to read the number.
 
-**Status: blocked on the relay, and not implemented here.** `torly` is our relay and its policy rule
-has exactly five fields: `kinds`, `require_auth`, `authors`, `tags` and `rate`. There is no
-proof-of-work input, so a client that mined a difficulty would be mining a number nothing enforces,
-and a constant in our docs that no relay reads is a number nobody can check. That is a wall, not a
-preference: implementing the client half alone would produce code whose only test is itself.
+**Status: the relay half is built, the client half is not.** `torly`'s policy rule had exactly five
+fields (`kinds`, `require_auth`, `authors`, `tags`, `rate`) and no way to ask for work, so a client
+that mined a difficulty would have been mining a number nothing enforced. The relay now has the
+field: `torly` commit `b228a60` adds `pow` (leading zero bits on the event id), checks it on the
+claimed id before the signature step, and refuses with a `pow:` prefix that names both the event's
+bits and the rule's. `docs/POLICY.md` there documents the field and the refusal.
 
-What unblocks it, in this order: a `pow` field on the policy rule (bits) enforced at ingest in
-`torly`, with the refusal naming the event's actual difficulty; then a client build that mines the
-documented number for 30340 and 30341 who publishes; then the two policy rules get the field, after
-the app that mines is deployed. Doing the policy edit first would be a wall for every existing client.
+The remaining order is a deployment order, and it is not optional:
+
+1. a client build that mines the documented number for 30340 and 30341 before publishing;
+2. that build deployed, and confirmed to publish;
+3. only then the two rules in `/etc/torly/policy/swaprelay.json` get `"pow": <bits>`.
+
+Doing 3 first is a wall for every client already in the field. The number itself is not chosen yet:
+it belongs in one place both sides read, and until the client half exists there is nothing to read
+it. Mining is cheap enough to be worth it at 16 bits in a browser worker (about a second of
+signing), and the relay's per-connection rate limit stays as well: work raises the price of a flood
+without making a legitimate client wait.
 
 ## 8. Do not adopt: kind 38383 for our offers
 
@@ -289,4 +297,4 @@ seed, so there is nothing to ask a stranger for and nobody to ask it of. Keep th
 | 4 expiry tags and grace | done, with the settlement-offer deviation above |
 | 5 per-listing key and identity proof | done, with the derivation and proof-placement changes above |
 | 6 NIP-65 relay list | done |
-| 7 first-contact proof of work | blocked on `torly`, see above |
+| 7 first-contact proof of work | relay half done (`torly` `b228a60`), client half and the policy number pending |

@@ -227,14 +227,20 @@ screen shows the number, since a client that mines work no relay asks for is was
 The e2e relay policy now requires 12 bits on 30340 and 30341, so the browser flow is the enforcement
 test: if the client stops mining, publishing fails at the first step rather than months later.
 
-What remains is one deployment order, and it is not optional:
+Deployed, in the order the rule requires:
 
-1. ship the client that mines to the live app;
-2. confirm it publishes through the live relay;
-3. only then the two rules in `/etc/torly/policy/swaprelay.json` get `"pow": 12`.
+1. the client that mines went to `/var/www/swaprelay` first (page, worker and index; the previous
+   three files are in `/var/www/swaprelay.bak-20261202174559`);
+2. it published through the live relay: an offer signed by a listing key whose id begins `0001`
+   (fourteen bits of work) was `ACCEPTED`, and its cancellation was `ACCEPTED` after it;
+3. then the live policy got its rules: `30340` and `30341` each now carry `"pow": 12`, `30342` and
+   `30343` are their own rule without it, and the relay was restarted with the new policy after a
+   throwaway instance had loaded it once on a spare port.
 
-Doing 3 first is a wall for every client already in the field. The relay's per-connection rate limit
-stays as well: work raises the price of a flood without making a legitimate client wait.
+The enforcement is checked on the live relay, not only in the harness: an offer built with no work
+was refused with `pow: this event has 1 bits of work, the policy asks for 12`. The relay's
+per-connection rate limit stays as well: work raises the price of a flood without making a legitimate
+client wait.
 
 ## 8. Do not adopt: kind 38383 for our offers
 
@@ -319,4 +325,4 @@ seed, so there is nothing to ask a stranger for and nobody to ask it of. Keep th
 | 4 expiry tags and grace | done, with the settlement-offer deviation above |
 | 5 per-listing key and identity proof | done, with the derivation and proof-placement changes above |
 | 6 NIP-65 relay list | done |
-| 7 first-contact proof of work | built on both sides at 12 bits; enforced by the e2e relay, which accepted the client's mined offer and take; the live app and the live policy rule are the remaining deployment |
+| 7 first-contact proof of work | done and deployed: the client mines 12 bits into offers, takes and republishes; the live relay's policy requires it and refuses an unmined event with the bit counts named |

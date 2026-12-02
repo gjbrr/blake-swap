@@ -1285,6 +1285,17 @@ func parseFrame(raw string) ([]any, error) {
 // An OK false carries the relay's reason in its fourth element, and an AUTH frame means the
 // relay wanted authentication before it would even look. Both are reported as they arrived,
 // because the difference decides whether the fix is a policy, a key or a connection.
+// reasonFrom reads the reason field of a relay's OK message.
+func reasonFrom(value any) string {
+	text, ok := value.(string)
+
+	if !ok {
+		return ""
+	}
+
+	return text
+}
+
 func (r Report) Refusals() string {
 	parts := make([]string, 0, len(r.Relays))
 
@@ -1293,18 +1304,20 @@ func (r Report) Refusals() string {
 			continue
 		}
 
+		//
+		// The relay's own reason decides first. A connection can be challenged for
+		// authentication and still refuse the write for a policy reason, and reporting the
+		// challenge sends an operator to a setting that is not the problem: a proof-of-work
+		// refusal was being printed as "asked for authentication".
+		//
 		switch {
+		case len(relay.Message) >= 4 && reasonFrom(relay.Message[3]) != "":
+			parts = append(parts, relay.Relay+" ("+reasonFrom(relay.Message[3])+")")
 		case relay.Err != nil:
 			parts = append(parts, relay.Relay+" ("+relay.Err.Error()+")")
 		case relay.AuthRequired:
 			parts = append(parts, relay.Relay+" (asked for authentication)")
 		case len(relay.Message) >= 4:
-			if reason, ok := relay.Message[3].(string); ok && reason != "" {
-				parts = append(parts, relay.Relay+" ("+reason+")")
-
-				continue
-			}
-
 			parts = append(parts, relay.Relay+" (rejected without a reason)")
 		case len(relay.Message) > 0:
 			parts = append(parts, relay.Relay+" ("+fmt.Sprint(relay.Message[0])+")")

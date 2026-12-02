@@ -21,6 +21,10 @@ type headPlan struct {
 	// index, so the only way to know is to try, and the only sensible answer to "this one
 	// cannot" is the next one.
 	Fallbacks map[string][]string
+	// Blocks is the block service URL the chosen gateway announced, per chain. A relay cannot
+	// carry a block, so the gateway that serves the chain announces where the block service
+	// beside it listens; empty means the client has none and reads blocks over the tunnel.
+	Blocks map[string]string
 	// Relay is the relay discovery asks which gateways serve the two chains.
 	// It is routing information, not a secret: the gateway's key is published
 	// and the tunnel encrypts to it.

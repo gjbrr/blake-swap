@@ -504,6 +504,77 @@ type Fetch struct {
 	Timeout time.Duration
 }
 
+// GetBytes fetches a URL with the browser's own fetch and returns the status and the body.
+//
+// It is for the block service, which answers a raw block and not a JSON-RPC envelope: the
+// worker needs the bytes and the status, because a 404 is a cache miss that sends the client
+// to the tunnel and anything else is a broken service. A body larger than max is refused
+// rather than buffered.
+func GetBytes(ctx context.Context, address string, timeout time.Duration, max int) (int, []byte, error) {
+	if address == "" {
+		return 0, nil, fmt.Errorf("fetch: no URL")
+	}
+
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+
+	controller := js.Global().Get("AbortController").New()
+	signal := controller.Get("signal")
+
+	cancel := time.AfterFunc(timeout, func() { controller.Call("abort") })
+	defer cancel.Stop()
+
+	options := js.Global().Get("Object").New()
+	options.Set("method", "GET")
+	options.Set("signal", signal)
+
+	response := make(chan js.Value, 1)
+	failure := make(chan error, 1)
+
+	js.Global().Call("fetch", address, options).Call("then",
+		js.FuncOf(func(this js.Value, args []js.Value) any {
+			response <- args[0]
+
+			return nil
+		}),
+	).Call("catch", js.FuncOf(func(this js.Value, args []js.Value) any {
+		failure <- fmt.Errorf("fetch: %v (%s)", args[0].Call("toString").String(), address)
+
+		return nil
+	}))
+
+	var got js.Value
+
+	select {
+	case err := <-failure:
+		return 0, nil, err
+	case <-ctx.Done():
+		return 0, nil, ctx.Err()
+	case got = <-response:
+	}
+
+	status := got.Get("status").Int()
+
+	raw, err := readFetchBody(got)
+
+	if err != nil {
+		if status == 200 {
+			return status, nil, err
+		}
+
+		// A refusal's body is a short sentence, and a failure to read it does not change the
+		// status the caller acts on.
+		return status, nil, nil
+	}
+
+	if len(raw) > max {
+		return status, nil, fmt.Errorf("fetch: %s answered %d bytes, limit %d", address, len(raw), max)
+	}
+
+	return status, raw, nil
+}
+
 // NewTransport returns the browser's transport for one JSON-RPC endpoint.
 //
 // Credentials are accepted and dropped on purpose: a page reaches the chains through

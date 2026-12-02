@@ -1718,6 +1718,7 @@ const (
 	headSecretHRP         = "head.hrp"
 	headSecretRelay       = "head.relay"
 	headSecretFallbacks   = "head.fallbacks."
+	headSecretBlocks      = "head.blocks."
 )
 
 // configureHead selects the in-browser head. The engine is rebuilt from the
@@ -1826,6 +1827,16 @@ func (d *engineDomain) configureHead(ctx context.Context, request proto.Request)
 			return failed(request.Command, err)
 		}
 
+		// The gateway that serves the chain is the one that knows where the block service
+		// beside it is, so the address comes from the same advertisement the peer did.
+		if announced := strings.TrimSpace(peers[0].Blocks); announced != "" {
+			if plan.Blocks == nil {
+				plan.Blocks = map[string]string{}
+			}
+
+			plan.Blocks[name] = announced
+		}
+
 		// Every other candidate is kept, in rank order, so a gateway whose node serves
 		// no compact filters is skipped at build time instead of burning a minute on a
 		// request that will never be answered.
@@ -1855,6 +1866,10 @@ func (d *engineDomain) configureHead(ctx context.Context, request proto.Request)
 		_ = d.vault.writeSecret(ctx, headSecretNetwork, plan.Network)
 		_ = d.vault.writeSecret(ctx, headSecretHRP, plan.HRP)
 		_ = d.vault.writeSecret(ctx, headSecretRelay, plan.Relay)
+
+		for _, name := range []string{"btc", "blake"} {
+			_ = d.vault.writeSecret(ctx, headSecretBlocks+name, plan.Blocks[name])
+		}
 
 		for _, name := range []string{"btc", "blake"} {
 			_ = d.vault.writeSecret(ctx, headSecretFallbacks+name,
@@ -1966,6 +1981,7 @@ func (d *engineDomain) restoreHead(ctx context.Context) (bool, error) {
 	relay, _ := d.vault.readSecret(ctx, headSecretRelay)
 
 	fallbacks := map[string][]string{}
+	blocks := map[string]string{}
 
 	for _, name := range []string{"btc", "blake"} {
 		sealed, _ := d.vault.readSecret(ctx, headSecretFallbacks+name)
@@ -1973,6 +1989,8 @@ func (d *engineDomain) restoreHead(ctx context.Context) (bool, error) {
 		for _, uri := range strings.Fields(sealed) {
 			fallbacks[name] = append(fallbacks[name], uri)
 		}
+
+		blocks[name], _ = d.vault.readSecret(ctx, headSecretBlocks+name)
 	}
 
 	d.head = &headPlan{
@@ -1982,6 +2000,7 @@ func (d *engineDomain) restoreHead(ctx context.Context) (bool, error) {
 		Phrases:   map[string]string{"btc": btc, "blake": blake},
 		Peers:     map[string]string{"btc": btcPeer, "blake": blakePeer},
 		Fallbacks: fallbacks,
+		Blocks:    blocks,
 	}
 	d.headEngine = nil
 	d.headDomain = nil

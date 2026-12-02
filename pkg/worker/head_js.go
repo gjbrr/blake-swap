@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"git.smesh.lol/nostrino/pkg/chain"
+	"git.smesh.lol/nostrino/pkg/crypto/chainhash"
 	"git.smesh.lol/nostrino/pkg/filtercache"
+	"git.smesh.lol/nostrino/pkg/headercache"
 	"git.smesh.lol/nostrino/pkg/idbstore"
 	"git.smesh.lol/nostrino/pkg/jsws"
 	"git.smesh.lol/nostrino/pkg/neutrino"
@@ -30,6 +32,7 @@ import (
 	"github.com/gjbrr/blake-swap/pkg/localwallet"
 	"github.com/gjbrr/blake-swap/pkg/model"
 	"github.com/gjbrr/blake-swap/pkg/nostr"
+	"github.com/gjbrr/blake-swap/pkg/platform"
 	"github.com/gjbrr/blake-swap/pkg/proto"
 	enginestore "github.com/gjbrr/blake-swap/pkg/store"
 	"github.com/gjbrr/blake-swap/pkg/swap"
@@ -319,6 +322,14 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 			d.headShutdown = append(d.headShutdown, closeFilters)
 		}
 
+		headerSource, closeHeaders := openHeaderCache(plan.Relay, source.Name)
+
+		if closeHeaders != nil {
+			d.headShutdown = append(d.headShutdown, closeHeaders)
+		}
+
+		blockSource := openBlockService(plan.Blocks[name], source.Name)
+
 		if d.headStores == nil {
 			d.headStores = map[string]any{}
 		}
@@ -380,6 +391,8 @@ func (d *engineDomain) buildHead(ctx context.Context) (*swap.Engine, error) {
 						itoa(tip)+" ("+itoa(filters)+" filters)")
 				},
 				FilterSource: filterSource,
+				HeaderSource: headerSource,
+				BlockSource:  blockSource,
 			})
 
 			if err != nil {
@@ -962,6 +975,74 @@ func (d *engineDomain) headStatus(ctx context.Context, request proto.Request) pr
 	return withView(proto.Result{
 		Command: request.Command, OK: true, Text: strings.Join(lines, "\n"),
 	}, proto.SetupView{Heights: heights, ProxyHealthy: true})
+}
+
+// openBlockService points one chain's block source at the sidecar's block service.
+//
+// A block is the one thing a relay cannot carry, so the gateway that serves the chain
+// announces where the service beside it listens. A 404 is a miss: the block is not in that
+// cache, and neutrino asks the tunnel exactly as it would without a service.
+func openBlockService(baseURL, chainName string) neutrino.BlockSource {
+	baseURL = strings.TrimSpace(baseURL)
+
+	if baseURL == "" || strings.TrimSpace(chainName) == "" {
+		return nil
+	}
+
+	base := strings.TrimSuffix(baseURL, "/")
+
+	println("head " + chainName + ": reading blocks from " + base)
+
+	return func(ctx context.Context, hash chainhash.Hash) ([]byte, error) {
+		status, raw, err := platform.GetBytes(ctx,
+			base+"/block/"+chainName+"/"+hash.String(), 60*time.Second, 32<<20)
+
+		if err != nil {
+			return nil, err
+		}
+
+		switch status {
+		case 200:
+			return raw, nil
+		case 404:
+			return nil, nil
+		default:
+			return nil, fmt.Errorf("block service: HTTP %d", status)
+		}
+	}
+}
+
+// openHeaderCache points one chain's header source at the relay's cache.
+//
+// It is the same arrangement as the filter cache and for the same reason: a header is 80 bytes
+// and the sidecar publishes one event per block, so the chain's headers are a relay read
+// instead of a tunnel round trip. neutrino checks every header's proof of work and parent, so
+// the relay can withhold and cannot forge.
+func openHeaderCache(relayURL, chainName string) (neutrino.HeaderSource, func()) {
+	relayURL = strings.TrimSpace(relayURL)
+
+	if relayURL == "" || strings.TrimSpace(chainName) == "" {
+		return nil, nil
+	}
+
+	cache, err := headercache.New(headercache.Config{
+		Chain:  chainName,
+		Relays: []string{relayURL},
+		Dial:   func(url string) (relay.Transport, error) { return jsws.Dial(url) },
+		Logf: func(format string, args ...any) {
+			println("header cache: " + fmt.Sprintf(format, args...))
+		},
+	})
+
+	if err != nil {
+		println("head: no header cache (" + err.Error() + ")")
+
+		return nil, nil
+	}
+
+	println("head " + chainName + ": reading block headers from " + relayURL + " when it has them")
+
+	return cache.Headers, cache.Close
 }
 
 // openFilterCache points one chain's filter source at the relay's cache.

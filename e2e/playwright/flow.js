@@ -290,6 +290,29 @@ function transient(text) {
   ].some((marker) => text.includes(marker))
 }
 
+
+// dismissAlert closes the page's refusal panel.
+//
+// A failed command leaves its refusal on screen, and the panel sits over the controls under
+// it. A retry loop exists for exactly the transient failures that raise a refusal, and a
+// retry cannot press through an overlay, so every loop that presses a control clears it
+// first. The refusal is read by refusal(), which is where a real failure is reported.
+async function dismissAlert(page) {
+  const open = await page.evaluate(() => {
+    const alert = document.querySelector('#alert')
+    return !!alert && !alert.hidden
+  })
+
+  if (!open) {
+    return
+  }
+
+  await page.evaluate(() => {
+    const button = document.querySelector('#alert button')
+    if (button) button.click()
+  })
+}
+
 // refusal reads the page's own last refusal, empty when the last command was accepted.
 //
 // A confirmation that closed is not a command that worked, and a run that reports "did X" on
@@ -556,6 +579,7 @@ async function openParticipant(label) {
     // repeated on a deadline rather than assumed to be right the first time.
     await until('the funded balances', async () => {
       await showView(page, 'Setup')
+      await dismissAlert(page)
       await button(page, 'Refresh wallets')
       await waitIdle(page)
 
@@ -605,6 +629,7 @@ async function takeOffer(taker) {
     const offer = page.locator('#market-open-rows tr').filter({ hasText: BLAKE_AMOUNT })
 
     await until('an open offer with these terms', async () => {
+      await dismissAlert(page)
       await button(page, 'Refresh market')
       await waitIdle(page)
 
@@ -626,6 +651,7 @@ async function acceptTake(maker) {
     await showView(page, 'Market')
 
     await until('a take on the maker offer', async () => {
+      await dismissAlert(page)
       await button(page, 'Refresh market')
       await waitIdle(page)
 
@@ -647,6 +673,7 @@ async function importMatch(taker) {
     await showView(page, 'Market')
 
     await until('a match to import', async () => {
+      await dismissAlert(page)
       await button(page, 'Refresh matches')
       await waitIdle(page)
 
@@ -668,6 +695,7 @@ async function importOffer(maker) {
     await showView(page, 'Market')
 
     await until('the counterparty offer to import', async () => {
+      await dismissAlert(page)
       await button(page, 'Refresh matches')
       await waitIdle(page)
 

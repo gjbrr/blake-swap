@@ -358,8 +358,14 @@ func DialWebSocket(ctx context.Context, url string) (*WebSocket, error) {
 }
 
 // silentOpenAttempts is how many sockets one dial may open while the browser drops the open
-// event. Three is fifteen seconds of patience for a transport that opens in ten milliseconds.
-const silentOpenAttempts = 3
+// event.
+//
+// It is patience, not a retry budget for a dead relay: six attempts is thirty seconds, which is
+// the scale of the relay's own stall measured on this harness — a publish that broadcasts to a
+// slow subscriber holds the accept loop for around fifteen seconds, and the market command that
+// asked is the one that fails if the dials give up first. A relay that is genuinely down still
+// fails here, with a sentence, before the caller's own timeout.
+const silentOpenAttempts = 6
 
 // openDeadline is how long one socket may stay silent before it is abandoned.
 //

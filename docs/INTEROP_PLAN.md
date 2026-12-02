@@ -201,7 +201,9 @@ fields (`kinds`, `require_auth`, `authors`, `tags`, `rate`) and no way to ask fo
 that mined a difficulty would have been mining a number nothing enforced. The relay now has the
 field: `torly` commit `b228a60` adds `pow` (leading zero bits on the event id), checks it on the
 claimed id before the signature step, and refuses with a `pow:` prefix that names both the event's
-bits and the rule's. `docs/POLICY.md` there documents the field and the refusal.
+bits and the rule's. `docs/POLICY.md` there documents the field and the refusal. The binary is
+deployed to both relays on the VPS (`torly` and `torly-swap`), with the policy unchanged, so nothing
+asks for work yet.
 
 The remaining order is a deployment order, and it is not optional:
 

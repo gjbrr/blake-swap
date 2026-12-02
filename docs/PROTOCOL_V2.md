@@ -215,6 +215,33 @@ filter sidecar.
 - Its size is not a note's size. `cfevents.MaxContent` is 96 KiB and a batch may cover 200
   heights, which is why this relay's event ceiling is 131072 bytes rather than a few KiB.
 
+**Block headers: kind 3051.** One event is one block header, published by the same sidecar that
+publishes the filters.
+
+- It is a regular kind for the reason 3050 is: an addressable one would keep the last header and
+  discard every other.
+- Tags are `c` for the chain, `h` for the height, and `b` for the block hash. The block hash is
+  what lets a client tell two headers at one height apart after a reorg, and it is the value the
+  decoder checks the bytes against: an event whose header does not hash to the name it carries is
+  refused before any chain logic sees it.
+- Content is the wire header, base64: 80 bytes, or 164 for the forked chain's version 2 form.
+  `created_at` is the header's own time, so re-publishing one is the same event and two headers at
+  one height are two different events.
+- It is trusted by proof of work and by its parent, exactly as a header from a peer is. The relay
+  can withhold one, and a withheld one costs a tunnel fetch.
+- The sidecar publishes the header before the filter batch for the same height, so a new block is
+  scannable as soon as the second event lands.
+
+**Blocks: not an event.** A block is a megabyte or more against a 131072-byte event ceiling, so
+it is the one piece of chain data the relay does not carry. The sidecar beside the gateway keeps
+an on-disk cache (ten gibibytes by default, oldest first) and serves `GET
+/block/<chain>/<hash>`: from the cache when it has it, otherwise one node read stored and served,
+with concurrent requests for one hash coalesced into one read. It prefetches the blocks a couple
+of heights behind the tip so the first client to need a new block does not pay the read either. A
+404 is a miss and the tunnel answers. The gateway announces the service per chain as `blocks` in
+its kind 30333 payload, so a client never guesses an address, and the client hashes what it gets
+against the header it already accepted, so the service can withhold and cannot forge.
+
 **Chain-access discovery: kind 30333.** The gateway's presence record, and the answer to "which
 relay can reach a node that has the chain data". It is the one event here that a client reads
 before it has any connection at all, so its liveness rules matter more than its shape.

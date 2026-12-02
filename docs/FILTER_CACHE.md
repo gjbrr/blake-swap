@@ -4,9 +4,16 @@ Goal: make verified BIP157 compact filters available from the relay as Nostr eve
 wallet can obtain them without a gateway, and keep the direct node route as the authority it
 can be checked against.
 
-Non-goals: caching blocks, caching headers, replacing the gateway for live tip data, or
-letting the cache be trusted. The cache is an accelerator whose output is verified by the
-client against data it already holds.
+Scope now that the headers are here too: one event per block header (kind 3051), one event per
+batch of compact filters (kind 3050), and blocks on the sidecar's HTTP cache rather than in an
+event, because a block is larger than the relay's event ceiling and is asked for far less often.
+The gateway serves what the relay does not hold, which is the newest tip for a few seconds and any
+height a reorg has changed.
+
+Non-goals: letting any of it be trusted, and carrying a block in an event. The cache is an
+accelerator whose output is verified by the client against data it already holds: a header by its
+proof of work and its parent, a filter by the filter header chain, a block by the header it has
+already accepted.
 
 ## Why this is safe
 

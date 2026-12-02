@@ -1829,7 +1829,7 @@ func (d *engineDomain) configureHead(ctx context.Context, request proto.Request)
 
 		// The gateway that serves the chain is the one that knows where the block service
 		// beside it is, so the address comes from the same advertisement the peer did.
-		if announced := strings.TrimSpace(peers[0].Blocks); announced != "" {
+		if announced := strings.TrimSpace(peers[0].Blocks[name]); announced != "" {
 			if plan.Blocks == nil {
 				plan.Blocks = map[string]string{}
 			}

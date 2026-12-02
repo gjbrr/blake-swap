@@ -142,6 +142,13 @@ services:
       - /data
       - -health-listen
       - 0.0.0.0:3340
+      # Where the block services beside this gateway listen. The app reads these from the
+      # announcement, so a client knows where to ask for the one piece of chain data a relay
+      # cannot carry.
+      - -blocks
+      - blake=http://sidecar-xbt:3350
+      - -blocks
+      - btc=http://sidecar-btc:3350
       - -presence
       - -v
     volumes:
@@ -152,6 +159,62 @@ services:
       xbt:
         condition: service_healthy
       btc:
+        condition: service_healthy
+      relay:
+        condition: service_started
+
+  #
+  # The chain-data publishers: one per chain. Each reads its node's headers and compact filters
+  # and publishes them to the relay, where any number of wallets read them instead of asking a
+  # gateway block by block. Each also keeps a block cache and serves it over HTTP, because a
+  # block is the one thing an event cannot carry; the cache evicts the oldest block first.
+  #
+  sidecar-btc:
+    image: debian:bookworm-slim
+    container_name: blake-swap-e2e-sidecar-btc
+    command:
+      - /opt/nostrino-filtercache
+      - -node
+      - http://e2e:e2e@btc:18443
+      - -chain
+      - btc
+      - -relay
+      - ws://relay:3337
+      - -data
+      - /data
+      - -block-listen
+      - 0.0.0.0:3350
+    volumes:
+      - ${NOSTRINO_FILTERCACHE:-/home/mleku/.local/bin/nostrino-filtercache}:/opt/nostrino-filtercache:ro
+      - sidecar-btc-data:/data
+    depends_on:
+      btc:
+        condition: service_healthy
+      relay:
+        condition: service_started
+
+  # The forked chain's publisher. Its profile is named xbt and the application calls the chain
+  # blake; the service resolves either name, and the announcement uses the application's.
+  sidecar-xbt:
+    image: debian:bookworm-slim
+    container_name: blake-swap-e2e-sidecar-xbt
+    command:
+      - /opt/nostrino-filtercache
+      - -node
+      - http://e2e:e2e@xbt:18443
+      - -chain
+      - xbt
+      - -relay
+      - ws://relay:3337
+      - -data
+      - /data
+      - -block-listen
+      - 0.0.0.0:3350
+    volumes:
+      - ${NOSTRINO_FILTERCACHE:-/home/mleku/.local/bin/nostrino-filtercache}:/opt/nostrino-filtercache:ro
+      - sidecar-xbt-data:/data
+    depends_on:
+      xbt:
         condition: service_healthy
       relay:
         condition: service_started
@@ -187,6 +250,8 @@ services:
         condition: service_started
 
 volumes:
+  sidecar-btc-data:
+  sidecar-xbt-data:
   xbt-data:
   btc-data:
   relay-data:

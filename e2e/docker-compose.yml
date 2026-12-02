@@ -180,6 +180,8 @@ services:
       - regtest
       - -tag
       - btc
+      - -from
+      - "0"
       - -relay
       - ws://relay:3337
       - -data
@@ -208,6 +210,8 @@ services:
       - regtest
       - -tag
       - blake
+      - -from
+      - "0"
       - -relay
       - ws://relay:3337
       - -data

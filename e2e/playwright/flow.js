@@ -455,10 +455,15 @@ async function openParticipant(label) {
 
     // A head is a wallet: it needs a seed before it can be asked to follow a chain, and
     // "New seed" fills both phrase fields. Regtest's bech32 prefix is bcrt, not bc.
-    await button(page, 'New seed')
+    //
+    // The network, prefix and relay go in *before* the seed, because the page configures
+    // the head by itself as soon as the form has seeds and a relay: pressing New seed with
+    // the network field still holding its mainnet default is a mainnet head, and the
+    // configure that follows reads the fields it was given, not the ones typed after it.
     await page.fill('#head-network', NETWORK)
     await page.fill('#head-hrp', 'bcrt')
     await page.fill('#head-relay', RELAY_URL)
+    await button(page, 'New seed')
 
     await waitIdle(page)
 

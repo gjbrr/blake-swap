@@ -185,10 +185,16 @@ the same change that turns `DualWrite` off. Anything that changes the policy has
 two together: a client that stops publishing kind 1 while the relay keeps accepting it is fine,
 and a relay that refuses kind 1 while a client still publishes only kind 1 is a broken market.
 
-The policy lives outside this repository, in `/etc/torly/policy/swaprelay.json` on the relay
-host, because it is the deployment's rule about who may use its resources. The rules above are
-what the deployment runs; the file is not copied here, because a copy that drifts is worse than a
-pointer.
+The policy lives outside this repository, in `/etc/orly/swap-policy.json` on the relay host,
+because it is the deployment's rule about who may use its resources. The rules above are what the
+deployment runs; the file is not copied here, because a copy that drifts is worse than a pointer.
+
+The relay is orly as of 2026-12-03, not torly. Orly's policy format has no `require_auth` and no
+token buckets, so an author list becomes `write_allow` and the first-contact work becomes
+`min_pow` (difficulty in leading zero bits of the event id). `write_allow` is the same protection
+`require_auth` was: a signature already proves the key, and a relay that will not accept the
+event from another key does not need a second proof. The rate buckets are not reproduced; the
+relay's per-IP connection cap and upgrade guard bound abuse instead.
 
 ### The events on this relay that are not deal messages
 

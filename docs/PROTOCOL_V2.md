@@ -190,11 +190,16 @@ because it is the deployment's rule about who may use its resources. The rules a
 deployment runs; the file is not copied here, because a copy that drifts is worse than a pointer.
 
 The relay is orly as of 2026-12-03, not torly. Orly's policy format has no `require_auth` and no
-token buckets, so an author list becomes `write_allow` and the first-contact work becomes
-`min_pow` (difficulty in leading zero bits of the event id). `write_allow` is the same protection
+token buckets, so an author list becomes `write_allow`. That is the same protection
 `require_auth` was: a signature already proves the key, and a relay that will not accept the
 event from another key does not need a second proof. The rate buckets are not reproduced; the
 relay's per-IP connection cap and upgrade guard bound abuse instead.
+
+Orly has a `min_pow` predicate, added for this migration, but the deployed policy does not set
+it. First-contact work is mined by the client (`FirstContactDifficulty`, twelve bits) and is not
+required by the relay, so it deters a casual flood and nothing more. Turning it on is one policy
+edit and the ordering rule in section 11 still applies: raise the client's difficulty, ship it,
+then raise the relay's.
 
 ### The events on this relay that are not deal messages
 

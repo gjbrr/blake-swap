@@ -454,8 +454,14 @@ func TestGoTakeAndCancelAreReadableByPython(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The listing and its cancellation are signed by the listing key. Passing
+	// the deal id is what selects that key; without it the identity signs and
+	// the authors no longer match.
 	cancelEvent, _, err := marketflow.BuildCancel(makerKey, marketflow.BuildCancelOptions{
-		OfferID: offer.EventID, CreatedAt: time.Now().Unix(),
+		OfferID:   offer.EventID,
+		DealID:    offer.DealID,
+		ExpiresAt: offer.ExpiresAt,
+		CreatedAt: time.Now().Unix(),
 	})
 
 	if err != nil {

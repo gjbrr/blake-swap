@@ -427,7 +427,12 @@ def test_market_offer_carries_an_expiration_tag():
     private_key = PrivateKey(bytes.fromhex(swap_v2.nostr_private_key_hex()))
     tampered = dict(event)
     tampered["tags"] = [
-        ["expiration", str(message["expires_at"] + 3600)] if tag and tag[0] == "expiration" else tag
+        [
+            "expiration",
+            str(message["expires_at"] + swap_v2.MARKET_EXPIRATION_GRACE_SECONDS + 1),
+        ]
+        if tag and tag[0] == "expiration"
+        else tag
         for tag in event["tags"]
     ]
     event_id = swap_v2.nostr_event_id(tampered)

@@ -528,10 +528,17 @@ when both exist. The v2 tags include `d`, `type`, `y` = `blake-swap`,
 message stops mattering, plus a 24-hour grace). Kind-1 twins drop the
 expiration tag and add `t`.
 
-**Confirmed interop consequence:** the Python engine only constructs
-and filters kind 1. It will see a Go peer only while the Go peer
-still writes the kind-1 twin. Turning `DualWrite` off makes Go
-traffic invisible to this Python engine.
+**Confirmed interop consequence:** the Python engine still publishes
+kind 1, and its relay subscriptions still ask for kind 1. The market
+parsers also accept kinds 30340–30343. That is the event a Go listing
+is actually published as: `PublishPair` skips the kind-1 twin when the
+event is signed by the listing key rather than the participant key
+(`pkg/nostr/nostr.go`). A Python process that only polls the relay
+therefore still does not receive a Go listing, because the fetch
+filter has not been widened. Settlement messages from Go are visible
+to a kind-1 reader while `DualWrite` publishes the twin. The offer
+parser accepts an `expiration` tag from `expires_at` through one day
+later, which is the grace the Go client writes.
 
 NIP-65 kind `10002` is implemented as a relay list, separate from
 swap coordination.
@@ -808,10 +815,13 @@ behavioral, and several of them are documents that lagged the code.
    engine, `docs/ROADMAP.md`, and `docs/WIRE_PROTOCOL.md` describe
    those features as present. The protocol header still cites commit
    `f61eeb28`, not the current `dev` tip.
-2. **Kind-1 versus kinds 30340–30350.** Python speaks kind 1. Go
-   speaks both, only while `DualWrite` stays true. `docs/PROTOCOL_V2.md`
-   is the migration plan. The cut-over (both flags false, relay policy
-   updated) has not been made in `pkg/event/event.go`.
+2. **Kind-1 versus kinds 30340–30350.** Python publishes kind 1 and
+   subscribes to kind 1. Its market parsers also accept 30340–30343.
+   Go publishes the addressable kinds and, while `DualWrite` stays
+   true, a kind-1 twin, except a market listing signed by its listing
+   key, which is not twinned. `docs/PROTOCOL_V2.md` is the migration
+   plan. The cut-over has not been made in `pkg/event/event.go`, and
+   the Python fetch filter still asks only for kind 1.
 3. **StartOS snapshot is older than this repo** and has no NIP-44
    module. See section 3.
 4. **StartOS instructions, TODO, and the fee-rate variable** disagree

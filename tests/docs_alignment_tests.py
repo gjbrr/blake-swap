@@ -10,7 +10,8 @@ It checks, without needing chain nodes or relays:
 
   * every fenced code block is balanced;
   * every repository path referenced by the docs exists;
-  * every documented BLAKE_SWAP_* variable is read by src/ or scripts/;
+  * every documented BLAKE_SWAP_* variable is read by src/, scripts/,
+    or a non-test Go file under pkg/, cmd/, or internal/;
   * every settlement message type is documented;
   * every State member and every allowed transition is documented;
   * the documented HTLC descriptor clauses match the engine's templates;
@@ -88,6 +89,32 @@ def script_source():
     )
 
 
+def go_source():
+    """
+    Non-test Go files the documentation alignment check in
+    internal/docsalign also treats as readers.
+
+    A variable such as the live-relay opt-in is read from internal/
+    and never from the Python engine. Counting only src/ and scripts/
+    reports that as unread.
+    """
+    parts = []
+
+    for directory in ("pkg", "cmd", "internal"):
+        root = ROOT / directory
+
+        if not root.is_dir():
+            continue
+
+        for path in sorted(root.rglob("*.go")):
+            if path.name.endswith("_test.go"):
+                continue
+
+            parts.append(path.read_text())
+
+    return "\n".join(parts)
+
+
 # ---------------------------------------------------------------- checks
 
 
@@ -127,7 +154,7 @@ def test_referenced_paths_exist(docs):
 
 
 def test_documented_env_vars_are_read(docs):
-    haystack = engine_source() + script_source()
+    haystack = "\n".join((engine_source(), script_source(), go_source()))
     problems = []
 
     for path, text in docs.items():
@@ -135,7 +162,7 @@ def test_documented_env_vars_are_read(docs):
             if variable not in haystack:
                 problems.append(
                     f"{path.relative_to(ROOT)}: {variable} is read nowhere "
-                    "in src/ or scripts/"
+                    "in src/, scripts/, pkg/, cmd/, or internal/"
                 )
 
     check("every documented environment variable is read by the code", problems)

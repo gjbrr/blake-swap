@@ -13,7 +13,10 @@ successfully in both physical directions.
 The current reference implementation can be operated manually or with an
 AI assistant guiding the operator one command at a time.
 
-Give the assistant this repository and ask it:
+Give the assistant this repository and ask it to read
+[`docs/CONTEXT.md`](docs/CONTEXT.md) first. That handoff is the map of
+what the code does, how this tree relates to the StartOS package, and
+which older notes have drifted. Then ask it:
 
 > Help me operate a BTC ↔ BLAKE atomic swap using this repository.
 > Read the README and relevant documentation first. Guide me one command
@@ -350,6 +353,7 @@ silently omitting them.
 
 | Document | Contents |
 |---|---|
+| `docs/CONTEXT.md` | session handoff: architecture of both repositories, the swap flow, Nostr, StartOS, and known drift |
 | `docs/PROTOCOL.md` | roles, HTLC construction, timeout policy, state machine, security properties, recovery |
 | `docs/WIRE_PROTOCOL.md` | transport bindings, every settlement and market message, validation rules, verification obligations |
 | `docs/REGTEST_TWO_HOST.md` | step-by-step two-host reproduction, health checks, troubleshooting |

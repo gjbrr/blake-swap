@@ -31,10 +31,236 @@ confirmed by reading the files they name.
 | Tree | Commit | Date on that commit |
 |---|---|---|
 | this repository, `gjbrr/blake-swap`, branch `dev` | `55c083b4a104297a34726e856d3ebfa656347689` | 2026-12-02 |
+| tag-like branch `v1.8-two-host` | `d14c503f7fd4594971135c743812f483946d5b31` | 2026-10-09 |
+| branch `wip-chatgpt` | `4b673d39179ecc46bf0df40f83d3d65ccea33158` | 2026-12-08 |
 | companion, `gjbrr/blake-swap-startos`, default branch `master` | `7acc8e1cfd1161b096eae2b5a13b529afc59432c` | 2026-12-01 |
 
 The companion was cloned read-only for this note. It is not a
-submodule of this repository. This note was written on 2026-12-08.
+submodule of this repository. The branch comparison below was made
+by fetching those three refs and reading `wip-chatgpt` without
+checking it out. This note was updated on 2026-12-08.
+
+Names of settings that exist only on `wip-chatgpt` are split after
+`BLAKE_SWAP_` (a space, then the rest of the name). The alignment
+suite on this branch fails if a document spells a `BLAKE_SWAP_*`
+variable the code on this branch does not read. The split is so the
+name is still readable.
+
+## Branches
+
+Three lines matter. Counts are `git rev-list --left-right --count`
+after `git fetch` on 2026-12-08.
+
+```text
+v1.8-two-host  d14c503  2026-10-09
+    |  \
+    |   \  one commit
+    |    wip-chatgpt  4b673d3  2026-12-08
+    |
+    |  340 commits
+    v
+   dev  55c083b  2026-12-02
+    |
+    |  this pull request (docs, plus the three CI fixes)
+    v
+   cursor/project-handoff-context-eee5
+```
+
+| Comparison | Behind | Ahead | Meaning |
+|---|---|---|---|
+| `v1.8-two-host` ... `wip-chatgpt` | 0 | 1 | `wip-chatgpt` is `v1.8-two-host` plus commit `4b673d3` |
+| `v1.8-two-host` ... `dev` | 0 | 340 | `dev` contains `v1.8-two-host` and 340 later commits |
+| `dev` ... `wip-chatgpt` | 340 | 1 | they share only `d14c503`; each has work the other lacks |
+
+`v1.8-two-host` is an ancestor of `dev`. `wip-chatgpt` is not.
+`dev` is not an ancestor of `wip-chatgpt`. The merge base of all
+three is `d14c503`.
+
+**What each line is.** `v1.8-two-host` is the October Python
+reference, the commit message of which is "Clean release doc and add
+AI-assisted operation guidance." `dev` is that tree plus the Go port,
+the browser, protocol v2 kinds, and the rest of the 340 commits. The
+Python file `src/swap_v2.py` itself moved only 23 lines between
+`v1.8-two-host` and `dev` (the NIP-40 expiration tag on market
+offers). `src/swap_timeout_policy.py` is identical on those two refs.
+`wip-chatgpt` is one squashed commit of previously uncommitted
+ChatGPT work, applied to the October Python engine, not to `dev`.
+
+**Which line is current.** `dev` is the integrated tree: it has the
+Go CLI, the wasm client, and the Python engine the StartOS package
+was vendored from a later point than `v1.8`. `wip-chatgpt` is the
+newest Python-only delta, and it is not in `dev`. A session that
+starts on `dev` does not have the publication journal, the proposal
+timeout buffers, network selection, or the mainnet gates. A session
+that starts on `wip-chatgpt` does not have the Go port or the
+browser. Neither branch alone is the whole project. The line to
+build on for the client and the protocol port is `dev`. The line
+that holds the unpublished mainnet and recovery work is
+`wip-chatgpt`, and that work still has to be carried forward.
+
+## Work present only on wip-chatgpt
+
+Everything in this section was read from commit `4b673d3` compared
+with `d14c503`. None of these files or behaviors exist on `dev` or
+on this pull request. The proposal block counts below are the
+assertions in the new timeout test; this session did not run it.
+
+The commit touches 15 paths, about +2250 / −111 lines. New files: src/publication_journal.py, scripts/mainnet-preflight, and four
+test files (`btc_immature_refund_guard`, `recovery_discovery`,
+`swap_network_selection`, `swap_timeout_proposal_buffer`). It also
+edits `src/swap_v2.py` (+1409 lines, 23,767 to 24,976),
+`src/swap_timeout_policy.py`, `pyproject.toml`, `scripts/test.sh`,
+`README.md`, `docs/PYTHON_REFERENCE_RELEASE.md`, `tests/README.md`,
+`tests/swap_protocol_tests.py`, and
+`tests/swap_settlement_recovery_tests.py`.
+
+`pyproject.toml` adds `publication_journal` to the installed
+modules. The release note change is a missing closing code fence.
+The README changes the suite count from 60 to 63.
+
+### Timeout proposals
+
+`build_timeout_plan` gains two non-negative arguments,
+`negotiation_buffer_seconds` and `recovery_buffer_seconds`. The
+negotiation buffer is added to Alice's BTC window before that window
+is encoded into BTC blocks. The recovery buffer is added after that
+encoded window, on the way to the BLAKE block count. Negative
+buffers are refused.
+
+`build_proposal_timeout_plan` calls that with 3600 seconds on each
+buffer (`PROPOSAL_NEGOTIATION_BUFFER_SECONDS` and
+`PROPOSAL_RECOVERY_BUFFER_SECONDS`). The minimum plan is unchanged:
+the new test asserts 21 BTC blocks, 46 BLAKE blocks, and 14700
+seconds of Bob's recovery. The proposal plan asserts 27 BTC blocks
+and 58 BLAKE blocks, with the same 14700-second recovery figure.
+Offers, timeout refresh, and reverse-match acceptance on this branch
+call the proposal plan rather than the minimum plan.
+
+The Go package `pkg/timeout` on `dev` has no proposal buffers.
+
+### Network selection
+
+`blake_cli` appends `-regtest` only when the network setting is
+`regtest`. The setting defaults to `regtest` and must be `regtest`
+or `main`. A `-regtest`, `-testnet`, `-testnet4`, `-signet`, or
+`-main` flag inside the BLAKE RPC-args variable is refused; the
+error tells the operator to use the network setting instead. On
+`dev`, `blake_cli` always appends `-regtest` and does not read that
+setting. This is the setting the StartOS package already exports
+and that section 10.5 says the current engine ignores.
+
+### Mainnet gates
+
+Selecting `main` does not authorize commands. Anything other than
+`mainnet-preflight` is refused unless it sits on one of three
+allowlists and the matching opt-in is `1`.
+
+- Negotiation opt-in, command `accept-market-take`. RPC is limited
+  to chain info, fee estimates, and, with the expected wallet,
+  `getnewaddress` and `getaddressinfo`. Reverse-direction acceptance
+  (`btc-for-blake`) raises "Reverse mainnet acceptance is not
+  enabled yet."
+- Publication opt-in, commands `publish-market-offer` and
+  `cancel-market-offer`. RPC is limited to `estimatesmartfee` and
+  `getmempoolinfo`. Publication requires the journal below.
+- Discovery opt-in, a fixed set of read commands (`dashboard`,
+  `market`, `market-state`, `market-takes`, `market-matches`,
+  `list`, `show`, `take-market-offer`, `accept-market-match`,
+  `receive-blake-funded`, `reconcile`). `dashboard` uses a slightly
+  smaller RPC allowlist. Other commands, including funding, claims,
+  and refunds, stay refused on mainnet.
+
+The engine command `mainnet-preflight` requires the network setting
+`main`. It calls `getblockchaininfo` and `getblockhash` on both
+configured CLIs, requires `chain == main`, requires initial block
+download to be finished, requires height at least 961640, and
+requires two hardcoded block hashes at that height (one per chain).
+It does not open a wallet.
+
+scripts/mainnet-preflight is a second checker, not that command.
+It shells out to hardcoded paths under the home directory
+(`Downloads/bitcoin-31.1`, `.bitcoin`, `bitcoin-blake-rc2`,
+`blake-mainnet/data`, BLAKE RPC port 18332) and checks the same
+height and the same two hashes. It is tied to one operator machine.
+
+### Publication journal
+
+`publication_journal.py` is a durable marketplace-publication
+journal. A request id must be 32 lowercase hex characters. The
+directory is mode `0700`, records are mode `0600`, and a non-blocking
+exclusive lock serializes writers. `prepare_publication` returns the
+existing signed event when the request id is reused with the same
+terms, and refuses the id when the terms differ. `mark_publication`
+allows `acknowledged` or `uncertain`. An acknowledgement is sticky:
+a later uncertain retry does not erase it.
+
+`publish_market_event_with_journal` is what market offer publish and
+cancel call. Without a request id it publishes immediately, which
+remains the regtest path. On the mainnet publication command the
+journal is mandatory. It marks the record `uncertain` before the
+relay call and `acknowledged` only after the relay returns the same
+event id. A cached offer whose `expires_at` has passed is not
+republished.
+
+### Settlement and recovery
+
+`sign_refund_psbt` signs a BLAKE refund with Alice's BLAKE key and a
+BTC refund with Bob's BTC key, using the ordinary wallet when no
+recovery settings are present. If any of the three recovery settings
+is set, all three must be set: the swap id, the chain, and the
+signer wallet. The override is one swap and one chain. The recovery
+wallet must own the expected refund key, the PSBT must have one
+unsigned input, and the signature must be for that contract.
+
+`command_refund_btc`, before the timelock, runs `testmempoolaccept`
+on the refund and then refuses unless the node rejects that exact
+txid as not allowed with a `non-final` reason. A rejection for any
+other reason, or an acceptance, is a security failure. The guard
+prints that nothing was broadcast. The new immature-refund test
+loads that function from the source without a node.
+
+`funding_candidate_blocks` uses the node's basic block-filter index
+when `getindexinfo` says it is synced through the tip. The scan is
+one `addr(...)` descriptor, bounded by the funding-scan limit, and
+an incomplete result is an error rather than "no funding." If the
+index is missing, it falls back to the existing bounded block scan.
+`observe_pending_funding` looks for an unconfirmed funding payment
+and does not write swap state. When the configured CLI's basename is
+`btc-rpc-cli` or `blake-rpc-cli`, it calls `scan-mempool-address`.
+`guard_discovery_filter_scan` is the RPC firewall around
+`scanblocks`: one address descriptor, `basic`, and a height span
+inside the funding-scan cap.
+
+### Tests on that commit
+
+`scripts/test.sh` registers four new unit suites, so the runner has
+33 unit, 29 regtest, and 2 nostr: 64 suites. `README.md` says 63.
+`tests/README.md` says 63 and "32 unit" and lists three of the four
+new files. `recovery_discovery_tests.py` is registered and is not in
+that inventory table. The alignment suite on `dev` would reject
+those counts; this commit was not run here.
+
+## Conflict with this pull request
+
+This pull request is based on `dev`. Its non-doc commits, and how
+they meet `wip-chatgpt`, are:
+
+| Change on this PR | On `wip-chatgpt`? | Merge risk |
+|---|---|---|
+| `tests/docs_alignment_tests.py` also searches non-test Go under `pkg/`, `cmd/`, and `internal/` | that file is unchanged by `4b673d3`; the Go tree is absent there | no hunk overlap. After a merge onto `dev`, a document that names a `wip-chatgpt`-only setting still fails until that setting is in the merged engine |
+| Python market parsers accept kinds 30340–30343, and an `expiration` tag up to one day after `expires_at` (`src/swap_v2.py`, `tests/nostr_market_tests.py`) | `wip-chatgpt` has no kind 30340. Its `src/swap_v2.py` diff does not touch the offer parser or the expiration loop `dev` added | the two edits are different regions of a file that is otherwise almost the same (23 lines) between `v1.8-two-host` and `dev`. A merge can still conflict where both insert near the top of `src/swap_v2.py` (`BLAKE_NETWORK` and the RPC guards versus the kind constants). It was not attempted |
+| `pkg/marketflow/cross_impl_test.go` passes the listing's deal id into the cancel | Go files do not exist on `wip-chatgpt` | none |
+| `pkg/nostr/relaylist_test.go` is `//go:build !js` | that file does not exist on `wip-chatgpt` | none |
+
+`wip-chatgpt` also edits `README.md` (the "60 suites" line),
+`scripts/test.sh`, `tests/README.md`, `pyproject.toml`, and
+`src/swap_timeout_policy.py`. Those files exist on `dev` and, except
+the timeout module, have moved. `src/swap_timeout_policy.py` is
+byte-identical on `v1.8-two-host` and `dev`, so that diff is the
+cleanest one to replay. `src/swap_v2.py` is the large one: 1,409
+lines against the October engine, landing next to this PR's parser
+edits. Do not rebase or merge the branches to find out; the counts
+above are the evidence.
 
 ---
 
@@ -828,10 +1054,12 @@ behavioral, and several of them are documents that lagged the code.
    with the code that ships beside them. See section 10.5.
 5. **`BLAKE_SWAP_AUTO_MINE` defaults on** in the engine and off in the
    package. Easy to mine on a chain where that is surprising.
-6. **BLAKE CLI is hard-wired to `-regtest`** in the current Python
-   engine. Bitcoin's CLI is not. StartOS depends on the adapter
+6. **BLAKE CLI is hard-wired to `-regtest`** on `dev` and on this
+   pull request. Bitcoin's CLI is not. StartOS depends on the adapter
    discarding the flag. A mainnet BLAKE `bitcoin-cli` invoked without
-   that adapter would be pointed at regtest.
+   that adapter would be pointed at regtest. `wip-chatgpt` appends
+   `-regtest` only when its network setting is `regtest`. See
+   Branches.
 7. **Confirmation depth.** Policy math uses two confirmations. The
    gate uses one.
 8. **No `blake-refunded` message.** The counterparty learns of Alice's

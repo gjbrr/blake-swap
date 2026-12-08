@@ -47,3 +47,4 @@ The repository builds a standard wheel with:
 
 ```bash
 python -m pip wheel --no-deps --wheel-dir dist .
+```

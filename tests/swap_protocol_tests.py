@@ -2707,8 +2707,12 @@ def test_refund() -> None:
         "early Bitcoin refund rejected as non-final" in early.stdout,
         "early BTC refund did not prove non-final rejection",
     )
+    require(
+        "PASS: no transaction was broadcast" in early.stdout,
+        "early BTC refund did not use the non-broadcast path",
+    )
     assert_state(swap_id, "bob", "BTC_FUNDED")
-    ok("early BTC refund rejected")
+    ok("early BTC refund rejected without broadcasting")
 
     bob = load_state(swap_id, "bob")
     current_btc = int(btc_cli("getblockcount"))

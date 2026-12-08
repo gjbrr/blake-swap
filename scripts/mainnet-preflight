@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Read-only BTC/BLAKE mainnet endpoint identity check."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+HOME = Path.home()
+HEIGHT = 961640
+
+NODES = {
+    "BTC": {
+        "command": [
+            str(HOME / "Downloads/bitcoin-31.1/bin/bitcoin-cli"),
+            f"-datadir={HOME / '.bitcoin'}",
+        ],
+        "checkpoint": "00000000000000000001d82da6ecccf08e07afa383f9212b0e1b95cc72430c00",
+    },
+    "BLAKE": {
+        "command": [
+            str(HOME / "bitcoin-blake-rc2/build-rc2/bin/bitcoin-cli"),
+            f"-datadir={HOME / 'blake-mainnet/data'}",
+            "-rpcport=18332",
+        ],
+        "checkpoint": "0000000000000050c1e5f69672f459293be14f46e5a494e7a8c8541396f18eeb",
+    },
+}
+
+
+def rpc(command, method, *args):
+    result = subprocess.run(
+        command + [method, *(str(arg) for arg in args)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    output = result.stdout.strip()
+    try:
+        return json.loads(output)
+    except json.JSONDecodeError:
+        if method == "getblockhash" and len(output) == 64:
+            int(output, 16)
+            return output
+        raise
+
+
+def verify(label, node):
+    info = rpc(node["command"], "getblockchaininfo")
+    actual_hash = rpc(node["command"], "getblockhash", HEIGHT)
+
+    if info["chain"] != "main":
+        raise RuntimeError(f"{label}: not mainnet")
+
+    if info["initialblockdownload"]:
+        raise RuntimeError(f"{label}: still in IBD")
+
+    if info["blocks"] < HEIGHT:
+        raise RuntimeError(f"{label}: below checkpoint")
+
+    if actual_hash != node["checkpoint"]:
+        raise RuntimeError(f"{label}: checkpoint mismatch")
+
+    print(f"PASS  {label} mainnet identity")
+    print(f"      height: {info['blocks']}")
+    print(f"      checkpoint: {actual_hash}")
+
+
+try:
+    for label, node in NODES.items():
+        verify(label, node)
+except Exception as exc:
+    print(f"FAIL  {type(exc).__name__}: {exc}")
+    sys.exit(1)
+
+print()
+print("PASS  Both mainnet endpoints verified")
+print("NOTE  No wallet or transaction operations performed.")

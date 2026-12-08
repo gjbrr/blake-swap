@@ -82,6 +82,10 @@ export PYTHONPATH="$PROJECT_DIR/src:$PROJECT_DIR/tests${PYTHONPATH:+:$PYTHONPATH
 # omitted from the runner.
 #
 UNIT_SUITES=(
+    tests/recovery_discovery_tests.py
+    tests/btc_immature_refund_guard_tests.py
+    tests/swap_network_selection_tests.py
+    tests/swap_timeout_proposal_buffer_tests.py
     tests/fee_policy_tests.py
     tests/swap_timeout_policy_tests.py
     tests/swap_model_timeout_invariant_tests.py

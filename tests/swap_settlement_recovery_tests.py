@@ -1099,12 +1099,54 @@ def test_unknown_btc_spender_without_funding_blockhash():
             "regression did not exercise bounded block scan",
         )
 
+        requested_heights = [
+            int(args[0])
+            for method, args, _wallet in calls
+            if method == "getblockhash"
+        ]
+
+        retrieved_blocks = [
+            args[0]
+            for method, args, _wallet in calls
+            if method == "getblock"
+        ]
+
         h.require(
-            methods.count("getblockhash") == 2,
+            retrieved_blocks == ["88" * 32, claim_blockhash],
             (
-                "spender recovery did not stay bounded to scan anchor: "
-                f"{methods}"
+                "spender recovery retrieved unexpected historical blocks: "
+                f"{retrieved_blocks}"
             ),
+        )
+
+        h.require(
+            requested_heights
+            and all(
+                100 <= height <= 101
+                for height in requested_heights
+            ),
+            (
+                "spender recovery exceeded its historical scan bounds: "
+                f"{requested_heights}"
+            ),
+        )
+
+        h.require(
+            requested_heights == [101, 100, 101, 101],
+            (
+                "unexpected historical scan or tip verification sequence: "
+                f"{requested_heights}"
+            ),
+        )
+
+        h.require(
+            methods.count("getblockcount") == 2,
+            "spender recovery did not recheck the chain tip",
+        )
+
+        h.require(
+            methods.count("getindexinfo") == 1,
+            "spender recovery did not check filter availability",
         )
 
         h.ok(

@@ -212,6 +212,8 @@ def build_timeout_plan(
     btc_height: int,
     blake_height: int,
     policy: TimeoutPolicy | None = None,
+    negotiation_buffer_seconds: int = 0,
+    recovery_buffer_seconds: int = 0,
 ) -> TimeoutPlan:
 
     if policy is None:
@@ -227,10 +229,15 @@ def build_timeout_plan(
             "BLAKE height cannot be negative"
         )
 
+    if negotiation_buffer_seconds < 0:
+        raise ValueError("Negative negotiation buffer")
+
+    if recovery_buffer_seconds < 0:
+        raise ValueError("Negative recovery buffer")
+
     desired_btc_window = (
-        alice_btc_window_seconds(
-            policy
-        )
+        alice_btc_window_seconds(policy)
+        + negotiation_buffer_seconds
     )
 
     recovery_window = (
@@ -263,6 +270,7 @@ def build_timeout_plan(
     required_blake_window = (
         encoded_btc_window
         + recovery_window
+        + recovery_buffer_seconds
     )
 
     blake_blocks = seconds_to_blocks(
@@ -314,6 +322,31 @@ def build_timeout_plan(
         btc_blocks=btc_blocks,
         blake_blocks=blake_blocks,
     )
+
+# Additional proposal allowances are separate from
+# the minimum settlement safety policy.
+PROPOSAL_NEGOTIATION_BUFFER_SECONDS = 3600
+PROPOSAL_RECOVERY_BUFFER_SECONDS = 3600
+
+
+def build_proposal_timeout_plan(
+    *,
+    btc_height: int,
+    blake_height: int,
+    policy: TimeoutPolicy | None = None,
+) -> TimeoutPlan:
+    return build_timeout_plan(
+        btc_height=btc_height,
+        blake_height=blake_height,
+        policy=policy,
+        negotiation_buffer_seconds=(
+            PROPOSAL_NEGOTIATION_BUFFER_SECONDS
+        ),
+        recovery_buffer_seconds=(
+            PROPOSAL_RECOVERY_BUFFER_SECONDS
+        ),
+    )
+
 
 def validate_timeout_plan(
     plan: TimeoutPlan,

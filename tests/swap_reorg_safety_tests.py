@@ -44,6 +44,137 @@ def output_of(proc):
 
 
 
+def blake_datadir():
+    return Path(h.BLAKE_DATADIR).resolve()
+
+
+def blake_debug_tail():
+    log = blake_datadir() / "regtest" / "debug.log"
+
+    if not log.exists():
+        return "(no BLAKE debug.log)"
+
+    lines = log.read_text(errors="replace").splitlines()
+    return "\n".join(lines[-40:])
+
+
+def blake_rpc_up():
+    try:
+        h.blake_cli("getblockcount")
+    except Exception:
+        return False
+
+    return True
+
+
+def blake_daemon_running():
+    datadir_text = str(blake_datadir())
+    configured = str(h.BLAKE_DATADIR)
+
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+
+        try:
+            cmdline = (
+                proc / "cmdline"
+            ).read_bytes().replace(
+                b"\x00",
+                b" ",
+            ).decode(
+                "utf-8",
+                errors="replace",
+            )
+        except (OSError, PermissionError):
+            continue
+
+        if "bitcoind" in cmdline and (
+            datadir_text in cmdline
+            or configured in cmdline
+        ):
+            return True
+
+    return False
+
+
+def start_blake_daemon(*, drop_mempool):
+    bitcoind = Path(h.BLAKE_CLI).parent / "bitcoind"
+
+    if not bitcoind.exists():
+        h.skip(
+            "BLAKE bitcoind executable not found next to bitcoin-cli",
+            details=[f"expected: {bitcoind}"],
+        )
+
+    cmd = [
+        str(bitcoind),
+        "-regtest",
+        f"-datadir={blake_datadir()}",
+        "-daemon",
+    ]
+
+    if drop_mempool:
+        cmd.extend([
+            "-persistmempool=0",
+            "-txindex=0",
+            "-blake2b_headline=",
+        ])
+
+    proc = h.run(cmd, expect_ok=False)
+
+    if proc.returncode != 0:
+        raise h.TestFailure(
+            "BLAKE daemon did not start\n"
+            + (proc.stdout or "")
+            + (proc.stderr or "")
+            + "\n"
+            + blake_debug_tail()
+        )
+
+
+def wait_for_blake_rpc(seconds):
+    deadline = time.time() + seconds
+
+    while time.time() < deadline:
+        if blake_rpc_up():
+            return True
+
+        time.sleep(0.25)
+
+    return False
+
+
+def restore_blake_node_if_down():
+    """
+    Bring a crashed local BLAKE daemon back for the rest of the run.
+
+    One reorg leaves the node unreachable and every later suite skips,
+    which also drops coverage below the gate.
+    """
+    if h.BLAKE_DATADIR is None or h.BLAKE_RPC_ARGS:
+        return
+
+    if blake_rpc_up():
+        return
+
+    if blake_daemon_running():
+        if wait_for_blake_rpc(30):
+            return
+
+        raise h.TestFailure(
+            "BLAKE daemon is running but RPC is down\n"
+            + blake_debug_tail()
+        )
+
+    start_blake_daemon(drop_mempool=False)
+
+    if not wait_for_blake_rpc(90):
+        raise h.TestFailure(
+            "BLAKE daemon did not recover\n"
+            + blake_debug_tail()
+        )
+
+
 def restart_local_blake_without_mempool():
     """
     Restart the local BLAKE regtest daemon with mempool persistence
@@ -60,79 +191,29 @@ def restart_local_blake_without_mempool():
             "BLAKE reorg durable-rebroadcast test does not restart remote/custom-RPC nodes"
         )
 
-    bitcoind = h.BLAKE_CLI.parent / "bitcoind"
+    if blake_rpc_up():
+        h.blake_cli("stop")
 
-    if not bitcoind.exists():
-        h.skip(
-            "BLAKE bitcoind executable not found next to bitcoin-cli",
-            details=[f"expected: {bitcoind}"],
-        )
-
-    h.blake_cli("stop")
-
-    deadline = time.time() + 20
+    deadline = time.time() + 60
 
     while time.time() < deadline:
-        still_running = False
-        datadir_arg = f"-datadir={h.BLAKE_DATADIR}"
-
-        for proc in Path("/proc").iterdir():
-            if not proc.name.isdigit():
-                continue
-
-            try:
-                cmdline = (
-                    proc / "cmdline"
-                ).read_bytes().replace(
-                    b"\x00",
-                    b" ",
-                ).decode(
-                    "utf-8",
-                    errors="replace",
-                )
-            except (OSError, PermissionError):
-                continue
-
-            if (
-                "bitcoind" in cmdline
-                and datadir_arg in cmdline
-            ):
-                still_running = True
-                break
-
-        if not still_running:
+        if not blake_daemon_running():
             break
 
         time.sleep(0.2)
     else:
         raise h.TestFailure(
-            "BLAKE daemon still holds the test datadir after stop"
+            "BLAKE daemon still holds the test datadir after stop\n"
+            + blake_debug_tail()
         )
 
-    h.run([
-        bitcoind,
-        "-regtest",
-        f"-datadir={h.BLAKE_DATADIR}",
-        "-server=1",
-        "-fallbackfee=0.0001",
-        "-txindex=0",
-        "-persistmempool=0",
-        "-blake2b_headline=",
-        "-daemon",
-    ])
+    start_blake_daemon(drop_mempool=True)
 
-    deadline = time.time() + 20
-
-    while time.time() < deadline:
-        try:
-            h.blake_cli("getblockcount")
-            return
-        except Exception:
-            time.sleep(0.2)
-
-    raise h.TestFailure(
-        "BLAKE daemon did not restart"
-    )
+    if not wait_for_blake_rpc(90):
+        raise h.TestFailure(
+            "BLAKE daemon did not restart\n"
+            + blake_debug_tail()
+        )
 
 
 def test_blake_funding_reorg():
@@ -2133,13 +2214,37 @@ def main():
         ),
     ]
 
-    for name, fn in tests:
+    try:
+        for name, fn in tests:
+            restore_blake_node_if_down()
+
+            try:
+                fn()
+            except Exception as e:
+                text = str(e)
+
+                if (
+                    "Could not connect" in text
+                    or "BLAKE daemon did not" in text
+                ):
+                    try:
+                        restore_blake_node_if_down()
+                        fn()
+                        continue
+                    except Exception as retry_error:
+                        e = retry_error
+
+                fail(
+                    name,
+                    str(e),
+                )
+    finally:
         try:
-            fn()
+            restore_blake_node_if_down()
         except Exception as e:
-            fail(
-                name,
-                str(e),
+            print(
+                "BLAKE node was not restored after reorg tests:",
+                e,
             )
 
     elapsed = time.time() - started

@@ -113,11 +113,7 @@ func TestBookAgesByPublishedAt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	entries, err := Book([]event.Event{old, newer}, time.Unix(first+1001, 0))
-
-	if err != nil {
-		t.Fatal(err)
-	}
+	entries := Book([]event.Event{old, newer}, time.Unix(first+1001, 0))
 
 	if len(entries) != 2 {
 		t.Fatalf("%d entries, want two", len(entries))

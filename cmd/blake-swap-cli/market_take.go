@@ -50,11 +50,7 @@ func runInspectMarketTake(ctx context.Context, engine *swap.Engine, args []strin
 	events := append([]event.Event{}, report.Events...)
 	events = append(events, cachedEvents(ctx, client.Cache)...)
 
-	entries, err := marketflow.Book(events, now)
-
-	if err != nil {
-		return err
-	}
+	entries := marketflow.Book(events, now)
 
 	open := marketflow.OpenOffers(entries)
 	var listed *marketflow.Entry

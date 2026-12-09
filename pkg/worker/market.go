@@ -302,11 +302,7 @@ func (d *marketDomain) list(ctx context.Context, request proto.Request) proto.Re
 	events := append([]event.Event{}, report.Events...)
 	events = append(events, cachedEvents(ctx, client.Cache)...)
 
-	entries, err := marketflow.Book(events, d.clock())
-
-	if err != nil {
-		return failed(request.Command, err)
-	}
+	entries := marketflow.Book(events, d.clock())
 
 	read := "Nostr market read: " + strconv.Itoa(len(report.Events)) + " unique event(s) from " +
 		strconv.Itoa(report.Answered) + "/" + strconv.Itoa(report.Relays) + " relay(s)"
@@ -550,11 +546,7 @@ func (d *marketDomain) take(ctx context.Context, request proto.Request) proto.Re
 	events := append([]event.Event{}, report.Events...)
 	events = append(events, cachedEvents(ctx, client.Cache)...)
 
-	entries, err := marketflow.Book(events, d.clock())
-
-	if err != nil {
-		return failed(request.Command, err)
-	}
+	entries := marketflow.Book(events, d.clock())
 
 	var selected *marketflow.Entry
 

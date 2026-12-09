@@ -237,11 +237,7 @@ func nextMarketEvidence(ctx context.Context, limit int) []event.Event {
 
 // nextOpenOffers derives the offers that are open now.
 func nextOpenOffers(events []event.Event, now time.Time) []marketflow.Entry {
-	entries, err := marketflow.Book(events, now)
-
-	if err != nil {
-		return nil
-	}
+	entries := marketflow.Book(events, now)
 
 	return marketflow.OpenOffers(entries)
 }

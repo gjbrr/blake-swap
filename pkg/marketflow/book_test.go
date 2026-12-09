@@ -48,11 +48,7 @@ func bookOfferAt(t *testing.T, keySecret string, createdAt int64) event.Event {
 func bookAt(t *testing.T, events []event.Event) []Entry {
 	t.Helper()
 
-	entries, err := Book(events, time.Unix(bookNow, 0))
-
-	if err != nil {
-		t.Fatal(err)
-	}
+	entries := Book(events, time.Unix(bookNow, 0))
 
 	return entries
 }
@@ -199,11 +195,7 @@ func TestBookCancellationFromAStrangerIsNotEvidence(t *testing.T) {
 func TestBookExpiredOfferIsExpiredButStillReported(t *testing.T) {
 	f := buildStateFixture(t)
 
-	entries, err := Book([]event.Event{f.offerEvent}, time.Unix(f.offer.ExpiresAt+1, 0))
-
-	if err != nil {
-		t.Fatal(err)
-	}
+	entries := Book([]event.Event{f.offerEvent}, time.Unix(f.offer.ExpiresAt+1, 0))
 
 	if len(entries) != 1 || entries[0].State != StateExpired {
 		t.Fatalf("entries = %+v, want one EXPIRED", entries)

@@ -43,7 +43,7 @@ func (e Entry) Takeable() bool { return e.State.Takeable() }
 //
 // Invalid offers are skipped rather than failing the scan: a marketplace is a stream
 // from strangers, and one malformed advertisement must not blind a client to the rest.
-func Book(events []event.Event, now time.Time) ([]Entry, error) {
+func Book(events []event.Event, now time.Time) []Entry {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -139,7 +139,7 @@ func Book(events []event.Event, now time.Time) ([]Entry, error) {
 		return left.EventID > right.EventID
 	})
 
-	return entries, nil
+	return entries
 }
 
 // offerSlot is the addressable slot one listing occupies.

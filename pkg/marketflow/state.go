@@ -42,48 +42,29 @@ type StateResult struct {
 // that offer" is the normal case, not a failure. Authenticity is still required —
 // an unverifiable event is not evidence of anything.
 func CancellationApplies(e event.Event, offerID, maker, dealID string, now time.Time) bool {
-	if err := event.Verify(e, now); err != nil {
-		return false
-	}
-
 	slot, err := marketEventSlot(e, event.KindMarketCancel, CancelTag)
 
 	if err != nil {
 		return false
 	}
 
-	//
-	// A v2 cancellation names the deal's slot. When both sides know the slot and
-	// disagree, the cancellation is about a different advertisement: an `e` tag is
-	// not enough on its own if the event claims a different deal.
-	//
 	if slotConflicts(slot, dealID) {
 		return false
 	}
 
-	var message map[string]any
+	//
+	// One validator, the same one every other reader of a cancellation uses. The
+	// hand-written version here accepted only version 1 and skipped the platform
+	// and tag checks, so a cancellation could verify and parse everywhere and be
+	// ignored when the state was derived.
+	//
+	cancel, err := ParseCancel(e, now)
 
-	if err := json.Unmarshal([]byte(e.Content), &message); err != nil {
+	if err != nil {
 		return false
 	}
 
-	if message["type"] != "market-cancel" {
-		return false
-	}
-
-	if version, ok := message["version"]; !ok || toInt(version) != 1 {
-		return false
-	}
-
-	if createdAt, ok := message["created_at"]; !ok || toInt(createdAt) != e.CreatedAt {
-		return false
-	}
-
-	if message["offer_id"] != offerID {
-		return false
-	}
-
-	if !e.HasTag("e", offerID) {
+	if cancel.OfferID != offerID {
 		return false
 	}
 

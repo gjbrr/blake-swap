@@ -191,9 +191,208 @@ _MAINNET_DASHBOARD_ACTIVE = False
 
 _MAINNET_DISCOVERY_ACTIVE = False
 
+_MAINNET_SETTLEMENT_ACTIVE = False
+
+# blake-for-btc funding, claims, refunds, and the coordination those
+# need in order to resume. btc-for-blake is deliberately absent.
+MAINNET_BLAKE_FOR_BTC_COMMANDS = frozenset({
+    "next",
+    "accept-take",
+    "accept-match",
+    "fund",
+    "fund-blake",
+    "fund-btc",
+    "verify-blake",
+    "verify-btc",
+    "claim-btc",
+    "claim-blake",
+    "extract-secret",
+    "refund-blake",
+    "refund-btc",
+    "publish-offer",
+    "accept-offer",
+    "receive-accept",
+    "publish-blake-funded",
+    "publish-btc-funded",
+    "receive-btc-funded",
+    "publish-btc-claimed",
+    "receive-btc-claimed",
+    "publish-blake-claimed",
+    "receive-blake-claimed",
+    "publish-btc-refunded",
+    "receive-btc-refunded",
+    "complete",
+    "refresh-timeouts",
+    "sync-funding",
+    "sync-settlement",
+    "watch-htlc",
+    "recovery-plan",
+    "rebroadcast-nostr-event",
+    "resume",
+    "resume-all",
+    "run",
+})
+
+MAINNET_REVERSE_COMMANDS = frozenset({
+    "accept-reverse-market-match",
+    "accept-reverse-swap-offer",
+})
+
+# Every chain method the settlement path already calls, except
+# generatetoaddress. Mining is not a mainnet operation.
+MAINNET_SETTLEMENT_RPC_METHODS = frozenset({
+    "getrawmempool",
+    "scan-mempool-address",
+    "getindexinfo",
+    "scanblocks",
+    "getblockchaininfo",
+    "getblockhash",
+    "getblockcount",
+    "estimatesmartfee",
+    "getmempoolinfo",
+    "getmempoolentry",
+    "getaddressinfo",
+    "getnewaddress",
+    "gettxout",
+    "getblock",
+    "getdescriptorinfo",
+    "deriveaddresses",
+    "getrawtransaction",
+    "listwallets",
+    "getbalances",
+    "getwalletinfo",
+    "gettransaction",
+    "listtransactions",
+    "listunspent",
+    "decoderawtransaction",
+    "decodepsbt",
+    "createrawtransaction",
+    "converttopsbt",
+    "finalizepsbt",
+    "utxoupdatepsbt",
+    "walletprocesspsbt",
+    "help",
+    "testmempoolaccept",
+    "loadwallet",
+    "createwallet",
+    "importdescriptors",
+    "sendtoaddress",
+    "sendrawtransaction",
+})
+
 
 class ChainConfigurationError(RuntimeError):
     """Required chain-node configuration is missing."""
+
+
+def refuse_mainnet_reverse():
+    """btc-for-blake stays off on mainnet, whichever command reached it."""
+    if BLAKE_NETWORK != "main":
+        return
+
+    raise ChainConfigurationError(
+        "Reverse mainnet acceptance is not enabled yet"
+    )
+
+
+def reverse_swap_recorded(swap_id):
+    """
+    Whether local market records bind this swap to btc-for-blake.
+
+    Forward blake-for-btc bindings do not carry that direction. An
+    unreadable binding for this swap fails closed: a spend must not
+    proceed when the direction cannot be read.
+    """
+    if not isinstance(swap_id, str) or not swap_id:
+        return False
+
+    binding = market_match_binding_dir() / f"{swap_id}.json"
+    candidates = []
+
+    if binding.exists():
+        candidates.append(binding)
+
+    selection_dir = BASE_SWAP_DIR / "market-selections"
+
+    if selection_dir.is_dir():
+        candidates.extend(
+            path for path in selection_dir.glob("*.json")
+            if path.is_file()
+        )
+
+    for path in candidates:
+        try:
+            with open(path) as handle:
+                data = json.load(handle)
+        except (OSError, ValueError) as exc:
+            if path == binding:
+                raise ChainConfigurationError(
+                    "Reverse-settlement check could not read "
+                    f"{path}; refusing to guess"
+                ) from exc
+            continue
+
+        if not isinstance(data, dict):
+            continue
+
+        if path != binding and data.get("swap_id") != swap_id:
+            continue
+
+        if data.get("direction") == MARKET_DIRECTION_BTC_FOR_BLAKE:
+            return True
+
+        if (
+            data.get("version") == 2
+            and data.get("maker_role") == "bob"
+        ):
+            return True
+
+    return False
+
+
+def guard_mainnet_spend(swap_id=None):
+    """
+    Mainnet funding, claims, and refunds.
+
+    Mining is refused before any broadcast. A swap bound to
+    btc-for-blake is refused even when the blake-for-btc opt-in is set.
+    Regtest returns immediately.
+    """
+    if BLAKE_NETWORK != "main":
+        return
+
+    auto_mine_enabled()
+
+    if swap_id and reverse_swap_recorded(swap_id):
+        raise ChainConfigurationError(
+            "Reverse mainnet settlement is not enabled. "
+            "btc-for-blake funding, claims, and refunds stay refused."
+        )
+
+
+def guard_mainnet_settlement_rpc(label, wallet, args):
+    """RPC firewall for an opted-in blake-for-btc settlement command."""
+    method = args[0] if args else None
+
+    if method not in MAINNET_SETTLEMENT_RPC_METHODS:
+        raise ChainConfigurationError(
+            f"Settlement RPC firewall blocked {method!r}"
+        )
+
+    if method == "sendtoaddress":
+        expected = (
+            BTC_WALLET if label == "Bitcoin"
+            else BLAKE_WALLET if label == "BLAKE"
+            else None
+        )
+
+        if wallet != expected:
+            raise ChainConfigurationError(
+                "Settlement RPC firewall refused sendtoaddress "
+                "for an unexpected wallet"
+            )
+
+    guard_discovery_filter_scan(wallet, args)
 
 
 # BLAKE node
@@ -1907,6 +2106,9 @@ def _call_chain_cli(label, base_cmd, wallet, args):
     if _MAINNET_DASHBOARD_ACTIVE or _MAINNET_DISCOVERY_ACTIVE:
         guard_discovery_filter_scan(wallet, args)
 
+    if _MAINNET_SETTLEMENT_ACTIVE:
+        guard_mainnet_settlement_rpc(label, wallet, args)
+
     rendered = [_rpc_argument(x) for x in args]
 
     cmd = list(base_cmd)
@@ -3389,24 +3591,48 @@ def command_extract_secret(args):
     )
 
 def auto_mine_enabled():
-    raw = os.environ.get(
-        "BLAKE_SWAP_AUTO_MINE",
-        "1",
-    ).strip().lower()
+    """
+    Whether to mine a confirmation after a broadcast.
 
-    if raw in {"1", "true", "yes", "on"}:
-        return True
+    Regtest defaults to on. Mainnet never mines. An explicit request
+    to mine on mainnet is refused so a broadcast is not followed by a
+    generatetoaddress call.
+    """
+    raw = os.environ.get("BLAKE_SWAP_AUTO_MINE")
 
-    if raw in {"0", "false", "no", "off"}:
+    if raw is None:
+        enabled = True
+    else:
+        value = raw.strip().lower()
+
+        if value in {"1", "true", "yes", "on"}:
+            enabled = True
+        elif value in {"0", "false", "no", "off"}:
+            enabled = False
+        else:
+            raise ValueError(
+                "BLAKE_SWAP_AUTO_MINE must be 0/1, "
+                "false/true, no/yes, or off/on"
+            )
+
+    if BLAKE_NETWORK == "main":
+        if enabled and raw is not None:
+            raise ChainConfigurationError(
+                "BLAKE_SWAP_AUTO_MINE must be 0 on mainnet. "
+                "Mainnet cannot mine a confirmation."
+            )
+
         return False
 
-    raise ValueError(
-        "BLAKE_SWAP_AUTO_MINE must be 0/1, "
-        "false/true, no/yes, or off/on"
-    )
+    return enabled
 
 
 def mine_btc(blocks=1):
+    if BLAKE_NETWORK != "regtest":
+        raise ChainConfigurationError(
+            "Refusing to mine: block generation is only for regtest"
+        )
+
     wallet = BTC_WALLET
 
     addr = btc_cli(
@@ -3705,6 +3931,11 @@ def get_wallet_pubkey(
 
 
 def mine_blake(blocks=1):
+    if BLAKE_NETWORK != "regtest":
+        raise ChainConfigurationError(
+            "Refusing to mine: block generation is only for regtest"
+        )
+
     wallet = BLAKE_WALLET
 
     addr = blake_cli(
@@ -4308,6 +4539,8 @@ def command_fund_ready_swap(args):
     fund-blake implementation. The underlying funding command retains
     all of its normal validation, serialization, and crash recovery.
     """
+    guard_mainnet_spend(None)
+
     import asyncio
     import json
     from types import SimpleNamespace
@@ -4493,6 +4726,8 @@ def command_fund_ready_swap(args):
 
 @serialized_funding("blake")
 def command_fund_blake(args):
+    guard_mainnet_spend(args.swap_id)
+
     swap = load_swap(
         args.swap_id,
         role="alice",
@@ -8034,6 +8269,8 @@ def command_verify_blake(args):
 
 @serialized_funding("btc")
 def command_fund_btc(args):
+    guard_mainnet_spend(args.swap_id)
+
     swap = load_swap(
         args.swap_id,
         role="bob",
@@ -8999,6 +9236,7 @@ def build_dynamic_settlement_spend(
 
 @serialized_funding("blake")
 def command_claim_blake(args):
+    guard_mainnet_spend(args.swap_id)
 
     swap = load_swap(
         args.swap_id,
@@ -9517,6 +9755,8 @@ def verify_confirmed_btc_refund_for_blake(swap):
 
 @serialized_funding("blake")
 def command_refund_blake(args):
+    guard_mainnet_spend(args.swap_id)
+
     swap = load_swap(
         args.swap_id,
         role="alice",
@@ -10358,6 +10598,8 @@ def command_receive_btc_claimed(args):
 
 @serialized_funding("btc")
 def command_claim_btc(args):
+    guard_mainnet_spend(args.swap_id)
+
     swap = load_swap(args.swap_id, role="alice")
 
     require_local_protocol_role(
@@ -10635,6 +10877,8 @@ def command_claim_btc(args):
 
 @serialized_funding("btc")
 def command_refund_btc(args):
+    guard_mainnet_spend(args.swap_id)
+
     swap = load_swap(args.swap_id,role="bob")
 
     require_local_protocol_role(
@@ -13502,6 +13746,14 @@ def publish_market_event_with_journal(
 def command_publish_market_offer(args):
     import asyncio
 
+    if (
+        BLAKE_NETWORK == "main"
+        and args.direction == MARKET_DIRECTION_BTC_FOR_BLAKE
+    ):
+        raise ChainConfigurationError(
+            "Reverse mainnet publication is not enabled yet"
+        )
+
     if args.blake <= 0:
         raise ValueError(
             "BLAKE amount must be positive"
@@ -15937,6 +16189,8 @@ def command_accept_reverse_market_match(args):
     Import a validated v2 btc-for-blake market match
     as the TAKING participant.
 
+    Refused on mainnet before any relay or wallet call.
+
     For this direction:
 
         market maker -> protocol Bob
@@ -15945,6 +16199,8 @@ def command_accept_reverse_market_match(args):
     This command is the point where protocol Alice
     creates secret S.
     """
+    refuse_mainnet_reverse()
+
     import asyncio
 
     if len(args.match_id) != 64:
@@ -16274,11 +16530,15 @@ def command_accept_reverse_swap_offer(args):
     Import the ordinary atomic-swap offer after a
     btc-for-blake market match.
 
+    Refused on mainnet before any relay or wallet call.
+
     In this direction:
 
         market maker -> protocol Bob
         market taker -> protocol Alice
     """
+    refuse_mainnet_reverse()
+
     import asyncio
     import json
     from types import SimpleNamespace
@@ -17224,6 +17484,8 @@ def accept_reverse_market_take(
     Bob may select the take and reserve the public swap_id,
     but MUST NOT create Alice's secret S.
     """
+    refuse_mainnet_reverse()
+
     import asyncio
     import json
     from types import SimpleNamespace
@@ -17700,10 +17962,7 @@ def command_accept_market_take(args):
         selected.get("direction")
         == MARKET_DIRECTION_BTC_FOR_BLAKE
     ):
-        if _MAINNET_NEGOTIATION_COMMAND is not None:
-            raise ChainConfigurationError(
-                "Reverse mainnet acceptance is not enabled yet"
-            )
+        refuse_mainnet_reverse()
 
         return accept_reverse_market_take(
             args,
@@ -23216,6 +23475,8 @@ def command_resume_all(args):
 
     Initial BLAKE funding is not performed here.
     """
+    guard_mainnet_spend(None)
+
     import json as _json
     from types import SimpleNamespace
 
@@ -23348,6 +23609,8 @@ def command_resume_all(args):
 
 
 def command_resume(args):
+    guard_mainnet_spend(getattr(args, "swap_id", None))
+
     import contextlib
     import io
     from types import SimpleNamespace
@@ -23613,6 +23876,8 @@ def command_resume(args):
 
 
 def command_run(args):
+    guard_mainnet_spend(getattr(args, "swap_id", None))
+
     from types import SimpleNamespace
 
     #
@@ -23956,6 +24221,9 @@ def command_mainnet_preflight(args):
             "mainnet-preflight requires BLAKE_SWAP_BLAKE_NETWORK=main"
         )
 
+    # Keep this height and these two hashes identical to HEIGHT and
+    # the checkpoint hashes in scripts/mainnet-preflight. See that
+    # script's header for how to move the checkpoint forward.
     checkpoints = (
         (
             "BTC",
@@ -23999,10 +24267,17 @@ def command_mainnet_preflight(args):
 
     print()
     print("PASS  Both configured mainnet endpoints verified")
-    print("NOTE  Trading remains disabled.")
+    print(
+        "NOTE  No wallet or transaction operations were performed."
+    )
+    print(
+        "NOTE  blake-for-btc settlement still requires "
+        "BLAKE_SWAP_MAINNET_BLAKE_FOR_BTC=1."
+    )
 
 def main():
     global _MAINNET_DISCOVERY_ACTIVE
+    global _MAINNET_SETTLEMENT_ACTIVE
 
     parser = argparse.ArgumentParser(
         description="BTC/BLAKE atomic swap prototype"
@@ -24919,8 +25194,8 @@ def main():
     args = parser.parse_args()
     try:
         # Mainnet operation is not authorized by network selection alone.
-        # Live-chain observation, funding, and recovery must be validated
-        # before mainnet commands can be enabled.
+        # Each allowlist has its own opt-in. blake-for-btc settlement is
+        # the only direction that may fund, claim, or refund.
         if BLAKE_NETWORK == "main" and args.command != "mainnet-preflight":
             if args.command in MAINNET_NEGOTIATION_COMMANDS:
                 if os.environ.get(
@@ -24955,6 +25230,23 @@ def main():
                 globals()["_MAINNET_DASHBOARD_ACTIVE"] = (
                     args.command == "dashboard"
                 )
+
+            elif args.command in MAINNET_REVERSE_COMMANDS:
+                raise ChainConfigurationError(
+                    "Reverse mainnet acceptance is not enabled yet"
+                )
+
+            elif args.command in MAINNET_BLAKE_FOR_BTC_COMMANDS:
+                if os.environ.get(
+                    "BLAKE_SWAP_MAINNET_BLAKE_FOR_BTC"
+                ) != "1":
+                    raise ChainConfigurationError(
+                        "Mainnet blake-for-btc settlement is disabled. "
+                        "Set BLAKE_SWAP_MAINNET_BLAKE_FOR_BTC=1 to fund, "
+                        "claim, refund, and resume that direction only."
+                    )
+
+                _MAINNET_SETTLEMENT_ACTIVE = True
 
             else:
                 raise ChainConfigurationError(

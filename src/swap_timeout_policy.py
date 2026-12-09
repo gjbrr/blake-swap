@@ -335,6 +335,18 @@ def build_proposal_timeout_plan(
     blake_height: int,
     policy: TimeoutPolicy | None = None,
 ) -> TimeoutPlan:
+    """
+    Timeout plan offered to a counterparty.
+
+    Every policy-derived offer uses this plan: a new swap with no
+    explicit heights, timeout refresh, blake-for-btc take acceptance,
+    and reverse-match import. The extra hour on Alice's Bitcoin window
+    and the extra hour on Bob's recovery are applied in all of those
+    paths. Bob's acceptance check still uses the minimum plan from
+    build_timeout_plan as a floor, so a shorter offer is refused.
+    Explicit --btc-timeout and --blake-timeout heights are a regtest
+    override and are not padded further.
+    """
     return build_timeout_plan(
         btc_height=btc_height,
         blake_height=blake_height,

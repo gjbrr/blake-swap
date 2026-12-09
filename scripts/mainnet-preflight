@@ -1,29 +1,104 @@
 #!/usr/bin/env python3
-"""Read-only BTC/BLAKE mainnet endpoint identity check."""
+"""Read-only BTC/BLAKE mainnet endpoint identity check.
+
+Paths default to one operator machine and can be overridden. The
+checkpoint height and the two block hashes are not defaults to change
+from the environment: they are the identity this checker and
+``command_mainnet_preflight`` in ``src/swap_v2.py`` share. Update them
+together, and only after both nodes return those hashes.
+
+How to move the checkpoint forward:
+
+1. Choose a height both nodes have already passed. Use a buried block,
+   not the tip.
+2. On the Bitcoin node, record ``getblockhash <height>``.
+3. On the BLAKE node, record ``getblockhash`` for the same height.
+4. Replace ``HEIGHT`` and the two hashes below.
+5. Replace the same height and the same two hashes in
+   ``command_mainnet_preflight`` in ``src/swap_v2.py``.
+
+The engine command uses ``BLAKE_SWAP_BTC_CLI`` and
+``BLAKE_SWAP_BLAKE_CLI``. This script is a separate checker. Its paths
+are:
+
+- ``BLAKE_SWAP_PREFLIGHT_BTC_CLI``
+- ``BLAKE_SWAP_PREFLIGHT_BTC_DATADIR``
+- ``BLAKE_SWAP_PREFLIGHT_BTC_RPC_ARGS`` (default: none)
+- ``BLAKE_SWAP_PREFLIGHT_BLAKE_CLI``
+- ``BLAKE_SWAP_PREFLIGHT_BLAKE_DATADIR``
+- ``BLAKE_SWAP_PREFLIGHT_BLAKE_RPC_ARGS`` (default: ``-rpcport=18332``)
+
+Set an RPC-args variable to an empty string to pass no extra arguments.
+"""
 
 import json
+import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
 
 HOME = Path.home()
+
+# Checkpoint identity. Do not change one hash without the other, and
+# keep src/swap_v2.py command_mainnet_preflight in lockstep.
 HEIGHT = 961640
+
+BTC_CHECKPOINT = (
+    "00000000000000000001d82da6ecccf08e07afa383f9212b0e1b95cc72430c00"
+)
+BLAKE_CHECKPOINT = (
+    "0000000000000050c1e5f69672f459293be14f46e5a494e7a8c8541396f18eeb"
+)
+
+
+def configured(name, default):
+    if name not in os.environ:
+        return default
+    return os.environ[name]
+
+
+def node_command(cli, datadir, rpc_args):
+    command = [cli, f"-datadir={datadir}"]
+    if rpc_args:
+        command.extend(shlex.split(rpc_args))
+    return command
+
 
 NODES = {
     "BTC": {
-        "command": [
-            str(HOME / "Downloads/bitcoin-31.1/bin/bitcoin-cli"),
-            f"-datadir={HOME / '.bitcoin'}",
-        ],
-        "checkpoint": "00000000000000000001d82da6ecccf08e07afa383f9212b0e1b95cc72430c00",
+        "command": node_command(
+            configured(
+                "BLAKE_SWAP_PREFLIGHT_BTC_CLI",
+                str(HOME / "Downloads/bitcoin-31.1/bin/bitcoin-cli"),
+            ),
+            configured(
+                "BLAKE_SWAP_PREFLIGHT_BTC_DATADIR",
+                str(HOME / ".bitcoin"),
+            ),
+            configured(
+                "BLAKE_SWAP_PREFLIGHT_BTC_RPC_ARGS",
+                "",
+            ),
+        ),
+        "checkpoint": BTC_CHECKPOINT,
     },
     "BLAKE": {
-        "command": [
-            str(HOME / "bitcoin-blake-rc2/build-rc2/bin/bitcoin-cli"),
-            f"-datadir={HOME / 'blake-mainnet/data'}",
-            "-rpcport=18332",
-        ],
-        "checkpoint": "0000000000000050c1e5f69672f459293be14f46e5a494e7a8c8541396f18eeb",
+        "command": node_command(
+            configured(
+                "BLAKE_SWAP_PREFLIGHT_BLAKE_CLI",
+                str(HOME / "bitcoin-blake-rc2/build-rc2/bin/bitcoin-cli"),
+            ),
+            configured(
+                "BLAKE_SWAP_PREFLIGHT_BLAKE_DATADIR",
+                str(HOME / "blake-mainnet/data"),
+            ),
+            configured(
+                "BLAKE_SWAP_PREFLIGHT_BLAKE_RPC_ARGS",
+                "-rpcport=18332",
+            ),
+        ),
+        "checkpoint": BLAKE_CHECKPOINT,
     },
 }
 

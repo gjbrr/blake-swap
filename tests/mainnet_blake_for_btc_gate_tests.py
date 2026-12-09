@@ -859,6 +859,97 @@ def test_mainnet_rpc_firewalls():
     )
 
 
+def test_mainnet_preflight_command():
+    sys.path.insert(0, str(ROOT / "src"))
+    import swap_v2
+
+    btc_hash = (
+        "00000000000000000001d82da6ecccf08e07afa383f9212b0e1b95cc72430c00"
+    )
+    blake_hash = (
+        "0000000000000050c1e5f69672f459293be14f46e5a494e7a8c8541396f18eeb"
+    )
+
+    def fake(expected_hash, info):
+        def cli(method, *args, wallet=None):
+            if method == "getblockchaininfo":
+                return info
+            if method == "getblockhash":
+                return expected_hash
+            raise AssertionError(method)
+        return cli
+
+    ready = {
+        "chain": "main",
+        "initialblockdownload": False,
+        "blocks": 1_000_000,
+    }
+    saved = (
+        swap_v2.BLAKE_NETWORK,
+        swap_v2.btc_cli,
+        swap_v2.blake_cli,
+    )
+
+    def expect_error(fragment):
+        try:
+            swap_v2.command_mainnet_preflight(None)
+        except swap_v2.ChainConfigurationError as exc:
+            return fragment in str(exc)
+        return False
+
+    try:
+        swap_v2.BLAKE_NETWORK = "regtest"
+        check(
+            "mainnet-preflight requires the main network",
+            expect_error("requires BLAKE_SWAP_BLAKE_NETWORK=main"),
+        )
+
+        swap_v2.BLAKE_NETWORK = "main"
+        swap_v2.btc_cli = fake(btc_hash, ready)
+        swap_v2.blake_cli = fake(blake_hash, ready)
+        swap_v2.command_mainnet_preflight(None)
+        ok("mainnet-preflight accepts both checkpoints")
+
+        swap_v2.btc_cli = fake(
+            btc_hash,
+            {**ready, "chain": "test"},
+        )
+        check(
+            "mainnet-preflight rejects a non-main chain",
+            expect_error("not mainnet"),
+        )
+
+        swap_v2.btc_cli = fake(
+            btc_hash,
+            {**ready, "initialblockdownload": True},
+        )
+        check(
+            "mainnet-preflight rejects IBD",
+            expect_error("not completed IBD"),
+        )
+
+        swap_v2.btc_cli = fake(
+            btc_hash,
+            {**ready, "blocks": 10},
+        )
+        check(
+            "mainnet-preflight rejects a short chain",
+            expect_error("below checkpoint height"),
+        )
+
+        swap_v2.btc_cli = fake("00" * 32, ready)
+        check(
+            "mainnet-preflight rejects a checkpoint mismatch",
+            expect_error("checkpoint mismatch"),
+        )
+    finally:
+        (
+            swap_v2.BLAKE_NETWORK,
+            swap_v2.btc_cli,
+            swap_v2.blake_cli,
+        ) = saved
+
+
 def test_reverse_calls_are_wired():
     text = ENGINE.read_text()
     problems = []
@@ -917,6 +1008,7 @@ def main():
         test_settlement_firewall(state_path)
         test_publication_journal_and_recovery_signer(state_path)
         test_mainnet_rpc_firewalls()
+        test_mainnet_preflight_command()
 
     test_preflight_paths_are_configurable()
     test_reverse_calls_are_wired()

@@ -24,6 +24,7 @@ import (
 	"github.com/gjbrr/blake-swap/pkg/event"
 	"github.com/gjbrr/blake-swap/pkg/keys"
 	"github.com/gjbrr/blake-swap/pkg/nip44"
+	"github.com/gjbrr/blake-swap/pkg/platform"
 )
 
 // Conn is one WebSocket connection to a relay.
@@ -215,7 +216,18 @@ func BuildCoordinationEvent(
 			return event.Event{}, err
 		}
 
-		encrypted, err := nip44.Encrypt(conversationKey, canonical, nil)
+		//
+		// The nonce comes from the platform's source rather than the library default:
+		// on wasm the default is the runtime's entropy, which pkg/keys refuses to rely
+		// on for secret material. WebCrypto is what platform.ReadRandom uses there.
+		//
+		nonce := make([]byte, nip44.NonceSize)
+
+		if _, err := platform.ReadRandom(nonce); err != nil {
+			return event.Event{}, fmt.Errorf("nip44 nonce: %w", err)
+		}
+
+		encrypted, err := nip44.Encrypt(conversationKey, canonical, nonce)
 
 		if err != nil {
 			return event.Event{}, err

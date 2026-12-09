@@ -230,6 +230,24 @@ func TestEncryptedRoundTrip(t *testing.T) {
 		t.Fatalf("the content is plaintext: %q", built.Content)
 	}
 
+	// Two encryptions of one message must differ: the nonce is drawn from the
+	// platform's source rather than fixed, and a repeated nonce under one
+	// conversation key leaks plaintext.
+	again, err := BuildCoordinationEvent(alice, swapID, "accept", message(swapID, "accept"), BuildOptions{
+		Expiration: 4000000000,
+		Mode:       ModeNIP44,
+		PeerPubkey: bob.Public,
+		CreatedAt:  1_700_000_000,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if again.Content == built.Content {
+		t.Fatal("two encryptions of one message produced identical content")
+	}
+
 	decoded, err := DecodeContent(bob, built, swapID, "accept", ModeNIP44)
 
 	if err != nil {

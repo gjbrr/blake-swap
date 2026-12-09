@@ -103,10 +103,15 @@ func Book(events []event.Event, now time.Time) ([]Entry, error) {
 
 	entries := make([]Entry, 0, len(order))
 
+	// One index for the whole scan: grouping each match and cancellation under the
+	// offer it names is what keeps a book read from parsing every event once per
+	// listing.
+	index := NewMarketIndex(verified)
+
 	for _, key := range order {
 		winner := slots[key]
 
-		derived, err := DeriveState(winner.event, verified, now.Unix())
+		derived, err := DeriveStateIndexed(winner.event, verified, index, now.Unix())
 
 		if err != nil {
 			continue

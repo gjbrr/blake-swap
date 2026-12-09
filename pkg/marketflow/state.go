@@ -102,6 +102,66 @@ type terminal struct {
 func DeriveState(
 	offerEvent event.Event, marketEvents []event.Event, now int64,
 ) (*StateResult, error) {
+	return DeriveStateIndexed(offerEvent, marketEvents, NewMarketIndex(marketEvents), now)
+}
+
+// MarketIndex is one scan's prepared view of the market events.
+//
+// It holds the events by id and the matches and cancellations grouped by the offer
+// they name, so a book scan parses each content once instead of once per offer. A
+// marketplace is a stream from strangers: without the grouping, every listing paid
+// for a JSON parse of every event in the set.
+type MarketIndex struct {
+	byID    map[string]event.Event
+	matches map[string][]event.Event
+	cancels map[string][]event.Event
+}
+
+// NewMarketIndex prepares the index for a scan over these events.
+func NewMarketIndex(events []event.Event) *MarketIndex {
+	index := &MarketIndex{
+		byID:    make(map[string]event.Event, len(events)),
+		matches: make(map[string][]event.Event),
+		cancels: make(map[string][]event.Event),
+	}
+
+	for _, e := range events {
+		if e.ID == "" {
+			continue
+		}
+
+		index.byID[e.ID] = e
+
+		var message map[string]any
+
+		if err := json.Unmarshal([]byte(e.Content), &message); err != nil {
+			continue
+		}
+
+		offerID, _ := message["offer_id"].(string)
+
+		if offerID == "" {
+			continue
+		}
+
+		switch message["type"] {
+		case "market-match":
+			index.matches[offerID] = append(index.matches[offerID], e)
+		case "market-cancel":
+			index.cancels[offerID] = append(index.cancels[offerID], e)
+		}
+	}
+
+	return index
+}
+
+// DeriveStateIndexed is DeriveState over an index built once for a whole scan.
+func DeriveStateIndexed(
+	offerEvent event.Event, marketEvents []event.Event, index *MarketIndex, now int64,
+) (*StateResult, error) {
+	if index == nil {
+		index = NewMarketIndex(marketEvents)
+	}
 	if now == 0 {
 		now = time.Now().Unix()
 	}
@@ -118,19 +178,13 @@ func DeriveState(
 		return &StateResult{State: offer.Status, Offer: *offer}, nil
 	}
 
-	byID := map[string]event.Event{}
-
-	for _, e := range marketEvents {
-		if e.ID != "" {
-			byID[e.ID] = e
-		}
-	}
+	byID := index.byID
 
 	var terminalEvents []terminal
 
-	for _, e := range marketEvents {
+	consider := func(e event.Event) (bool, error) {
 		if e.CreatedAt >= offer.ExpiresAt {
-			continue
+			return false, nil
 		}
 
 		if CancellationApplies(e, offer.EventID, offer.Maker, offer.DealID, asOf) {
@@ -142,17 +196,17 @@ func DeriveState(
 				cancelID:  e.ID,
 			})
 
-			continue
+			return true, nil
 		}
 
 		var message map[string]any
 
 		if err := json.Unmarshal([]byte(e.Content), &message); err != nil {
-			continue
+			return false, nil
 		}
 
 		if message["type"] != "market-match" {
-			continue
+			return false, nil
 		}
 
 		takeID, _ := message["take_id"].(string)
@@ -160,11 +214,11 @@ func DeriveState(
 		takeEvent, ok := byID[takeID]
 
 		if !ok {
-			continue
+			return false, nil
 		}
 
 		if _, err := ParseMatch(e, offerEvent, takeEvent, asOf); err != nil {
-			continue
+			return false, nil
 		}
 
 		terminalEvents = append(terminalEvents, terminal{
@@ -174,6 +228,25 @@ func DeriveState(
 			state:     StateInProgress,
 			matchID:   e.ID,
 		})
+
+		return true, nil
+	}
+
+	//
+	// Only this offer's cancellations and matches can change its state, and the index
+	// has already grouped them. The order within each group is the input order, and the
+	// terminal sort below decides anyway.
+	//
+	for _, e := range index.cancels[offer.EventID] {
+		if _, err := consider(e); err != nil {
+			return nil, err
+		}
+	}
+
+	for _, e := range index.matches[offer.EventID] {
+		if _, err := consider(e); err != nil {
+			return nil, err
+		}
 	}
 
 	if len(terminalEvents) > 0 {

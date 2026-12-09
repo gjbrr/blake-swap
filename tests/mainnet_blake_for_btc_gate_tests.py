@@ -621,6 +621,64 @@ def test_publication_journal_and_recovery_signer(state):
     else:
         fail("journal rejects a bad request id", "no error")
 
+    link = journal / f"{'ee' * 16}.json"
+    link.symlink_to(journal / f"{request_id}.json")
+    try:
+        publication_journal.prepare_publication(
+            journal,
+            "ee" * 16,
+            terms,
+            build_event=lambda: event,
+            verify_event=verify_event,
+            write_json=write_json,
+        )
+    except RuntimeError as exc:
+        check(
+            "journal refuses a symlinked record",
+            "Invalid journal record" in str(exc),
+            str(exc),
+        )
+    else:
+        fail("journal refuses a symlinked record", "no error")
+
+    try:
+        publication_journal.mark_publication(
+            journal, request_id, event["id"], "nope",
+            write_json=write_json,
+        )
+    except ValueError:
+        ok("journal rejects a bad status")
+    else:
+        fail("journal rejects a bad status", "no error")
+
+    try:
+        publication_journal.mark_publication(
+            journal, "ff" * 16, event["id"], "uncertain",
+            write_json=write_json,
+        )
+    except RuntimeError as exc:
+        check(
+            "journal refuses a missing record",
+            "missing" in str(exc),
+            str(exc),
+        )
+    else:
+        fail("journal refuses a missing record", "no error")
+
+    try:
+        publication_journal.mark_publication(
+            journal, request_id, "00" * 32, "uncertain",
+            write_json=write_json,
+        )
+    except RuntimeError as exc:
+        check(
+            "journal refuses an event id mismatch",
+            "mismatch" in str(exc),
+            str(exc),
+        )
+    else:
+        fail("journal refuses an event id mismatch", "no error")
+
     pubkey = "02" + "ab" * 32
     unsigned = "psbt-unsigned"
     signed = "psbt-signed"
@@ -722,6 +780,85 @@ def test_publication_journal_and_recovery_signer(state):
                 os.environ[name] = value
 
 
+def test_mainnet_rpc_firewalls():
+    sys.path.insert(0, str(ROOT / "src"))
+    import swap_v2
+
+    swap_v2.guard_mainnet_negotiation_rpc(
+        "Bitcoin", None, ["getblockcount"],
+    )
+    swap_v2.guard_mainnet_negotiation_rpc(
+        "Bitcoin", None, ["estimatesmartfee"],
+    )
+    swap_v2.guard_mainnet_negotiation_rpc(
+        "BLAKE", None, ["getblockhash"],
+    )
+    swap_v2.guard_mainnet_negotiation_rpc(
+        "Bitcoin",
+        swap_v2.BTC_WALLET,
+        ["getnewaddress"],
+    )
+    swap_v2.guard_mainnet_negotiation_rpc(
+        "BLAKE",
+        swap_v2.BLAKE_WALLET,
+        ["getaddressinfo"],
+    )
+
+    blocked = 0
+    for label, wallet, args in (
+        ("other", None, ["getblockcount"]),
+        ("BLAKE", None, ["estimatesmartfee"]),
+        ("Bitcoin", "other-wallet", ["getnewaddress"]),
+        ("Bitcoin", swap_v2.BTC_WALLET, ["sendtoaddress"]),
+    ):
+        try:
+            swap_v2.guard_mainnet_negotiation_rpc(label, wallet, args)
+        except swap_v2.ChainConfigurationError:
+            blocked += 1
+    check(
+        "negotiation RPC firewall allows reads and blocks the rest",
+        blocked == 4,
+        str(blocked),
+    )
+
+    swap_v2.guard_discovery_filter_scan(
+        None,
+        [
+            "scanblocks",
+            "start",
+            '["addr(bcrt1qexample)"]',
+            1,
+            2,
+            "basic",
+        ],
+    )
+    refused = 0
+    for wallet, args in (
+        (None, ["getblockcount"]),
+        ("wallet", [
+            "scanblocks", "start", "[]", 1, 2, "basic",
+        ]),
+        (None, [
+            "scanblocks", "start", "not-json", 1, 2, "basic",
+        ]),
+        (None, [
+            "scanblocks", "start", '["notaddr"]', 1, 2, "basic",
+        ]),
+    ):
+        try:
+            swap_v2.guard_discovery_filter_scan(wallet, args)
+        except swap_v2.ChainConfigurationError:
+            refused += 1
+        else:
+            if args and args[0] == "scanblocks":
+                refused -= 1
+    check(
+        "discovery scan firewall accepts one address and refuses the rest",
+        refused == 3,
+        str(refused),
+    )
+
+
 def test_reverse_calls_are_wired():
     text = ENGINE.read_text()
     problems = []
@@ -779,6 +916,7 @@ def main():
         test_auto_mine_and_reverse_helper(state_path)
         test_settlement_firewall(state_path)
         test_publication_journal_and_recovery_signer(state_path)
+        test_mainnet_rpc_firewalls()
 
     test_preflight_paths_are_configurable()
     test_reverse_calls_are_wired()

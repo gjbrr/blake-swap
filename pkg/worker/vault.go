@@ -785,6 +785,19 @@ func handleCommand(
 }
 
 // dispatchToDomain routes one request to the domain that answers it.
+//
+// The rule is a prefix table, read top to bottom, with exact matches first:
+//
+//	wallets.status, wallets.create   engine   (exact: they configure the head)
+//	vault.*, activity.*, state.*,
+//	identity.*, proxy.*, wallets.*,
+//	ui.*                            vault
+//	everything else                  the settlement and market domains
+//
+// The two exact names are ahead of the wallets. prefix because they build the head
+// the rest of the vault commands operate on; a rename on either side has to be made
+// in both lists, and the default branch answers "unsupported command" so a typo is
+// loud rather than routed to the wrong domain.
 func dispatchToDomain(
 	ctx context.Context,
 	vault *vaultDomain,

@@ -81,6 +81,13 @@ test:
 # Run the value-layer tests compiled to wasm. This is how a package that
 # accidentally depends on something TinyGo lacks gets caught here rather than
 # at browser runtime.
+# The rig suites skip when no rig is present, and a skipped suite exits 0. This
+# target requires one, so a run that was meant to exercise the rig cannot pass
+# without doing so.
+rigtest:
+	BLAKE_SWAP_REQUIRE_RIG=1 NOSTRINO_RIG=1 $(GO) test -p 1 -timeout 45m \
+		./internal/rigsuites/ ./pkg/localwallet/ ./internal/relaycheck/ ./internal/vectors/
+
 wasmtest:
 	# One build job at a time: wasm-opt and the asyncify pass are the memory
 	# peak, and TinyGo's default of 8 parallel jobs would run several of them

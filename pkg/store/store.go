@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -70,7 +71,7 @@ type Message struct {
 // It is a sentinel to match on, not a phrase to print: the messages that carry it
 // are the reference's, word for word, because a refusal is part of the command
 // surface an operator reads.
-var ErrNotFound = fmt.Errorf("not found")
+var ErrNotFound = errors.New("not found")
 
 // notFound is an error whose text is exactly what the reference says, and which
 // still matches ErrNotFound under errors.Is.

@@ -463,3 +463,30 @@ func TestRoleOfARecordWrittenBeforeTheTag(t *testing.T) {
 		t.Fatalf("the migration did not record the role: %q", role)
 	}
 }
+
+// TestMemoryGetReturnsACopy: Put copies on the way in, so Get must copy on the
+// way out; otherwise a caller that mutated the returned ciphertext would rewrite
+// what the store holds.
+func TestMemoryGetReturnsACopy(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemory()
+
+	plain := []byte("ciphertext")
+	if err := store.Put(ctx, "k", plain); err != nil {
+		t.Fatal(err)
+	}
+
+	first, found, err := store.Get(ctx, "k")
+
+	if err != nil || !found {
+		t.Fatalf("get = %v, %v", found, err)
+	}
+
+	first[0] = 'X'
+
+	second, _, _ := store.Get(ctx, "k")
+
+	if string(second) != "ciphertext" {
+		t.Fatalf("the store was mutated through a returned slice: %q", second)
+	}
+}

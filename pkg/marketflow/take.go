@@ -399,22 +399,6 @@ func signTake(
 }
 
 // signEvent sets the time, signs and bounds a coordination-shaped event.
-func signEvent(
-	key *nostr.Key, content []byte, tags [][]string, createdAt int64, kind uint16,
-) (event.Event, error) {
-	signer, err := keys.FromSecretHex(key.Secret)
-
-	if err != nil {
-		return event.Event{}, err
-	}
-
-	return signWith(key.Public, signer, content, tags, createdAt, kind, 0)
-}
-
-// signWith signs an event with a key that is not a Nostr identity.
-//
-// A listing is signed by a key derived for it, so the pubkey and the signer are two values
-// rather than one: the identity is never the author of the events a relay reads.
 func signWith(
 	pubkey string, signer *keys.Key, content []byte, tags [][]string, createdAt int64,
 	kind uint16, powBits int,

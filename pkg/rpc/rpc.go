@@ -391,6 +391,13 @@ func (t *HTTPTransport) Do(ctx context.Context, body []byte) ([]byte, error) {
 		if t.Timeout > 0 {
 			client.Timeout = t.Timeout
 		}
+	} else if t.Timeout > 0 {
+		// A shared client has no per-attempt deadline, so the timeout has to be
+		// on the request context or a caller that set one gets none.
+		var cancel context.CancelFunc
+
+		ctx, cancel = context.WithTimeout(ctx, t.Timeout)
+		defer cancel()
 	}
 
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, t.URL, bytes.NewReader(body))

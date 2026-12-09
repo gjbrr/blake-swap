@@ -261,6 +261,7 @@ func TakesFor(offer *ListedOffer, evidence []event.Event, now time.Time) []TakeE
 		if e.ID == "" || seen[e.ID] {
 			continue
 		}
+		seen[e.ID] = true
 
 		if !event.MessageKind(e, event.TypeMarketTake) {
 			continue

@@ -319,9 +319,6 @@ type ListedOffer struct {
 	Status market.Status
 }
 
-// Expired reports whether the offer's lifetime has passed.
-func (o ListedOffer) ExpiredAt(now int64) bool { return o.Offer.Expired(now) }
-
 // OwnedBy reports whether this identity holds the listing.
 //
 // Two things count as holding it: the listing key derived from the identity and the deal

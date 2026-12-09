@@ -714,6 +714,13 @@ func intField(message map[string]any, field string) (int64, error) {
 			return 0, fmt.Errorf("%s must be an integer", field)
 		}
 
+		// A float that is integral can still be far outside int64, and the
+		// conversion of such a value is implementation-defined: refuse it rather
+		// than hand the caller garbage from a hostile offer.
+		if value > math.MaxInt64 || value < math.MinInt64 {
+			return 0, fmt.Errorf("%s is outside the integer range", field)
+		}
+
 		return int64(value), nil
 	case int64:
 		return value, nil

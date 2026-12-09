@@ -76,11 +76,11 @@ func TestOfferRoundTrip(t *testing.T) {
 		t.Fatalf("roles = %s/%s", parsed.MakerRole, parsed.TakerRole)
 	}
 
-	if parsed.ExpiredAt(1_700_000_100) {
+	if parsed.Offer.Expired(1_700_000_100) {
 		t.Fatal("a fresh offer is already expired")
 	}
 
-	if !parsed.ExpiredAt(1_700_000_000 + 30*60) {
+	if !parsed.Offer.Expired(1_700_000_000 + 30*60) {
 		t.Fatal("an offer did not expire at its lifetime")
 	}
 }

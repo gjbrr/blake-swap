@@ -603,7 +603,16 @@ func (m *Memory) Get(_ context.Context, key string) ([]byte, bool, error) {
 
 	value, found := m.items[key]
 
-	return value, found, nil
+	if !found {
+		return nil, false, nil
+	}
+
+	// A copy, as Put makes one on the way in: a caller that mutated the returned
+	// slice would be rewriting the ciphertext the store holds.
+	out := make([]byte, len(value))
+	copy(out, value)
+
+	return out, true, nil
 }
 
 // Put implements KV.

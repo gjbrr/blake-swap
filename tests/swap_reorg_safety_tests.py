@@ -28,11 +28,41 @@ def ok(message):
     print("PASS ", message)
 
 
+FAILED = []
+
+
 def fail(name, exc):
     global FAIL
     FAIL += 1
+    FAILED.append((name, str(exc)))
     print("FAIL ", name)
     print("     ", exc)
+
+
+def wait_for_mempool(cli, txid, seconds=15):
+    """
+    invalidateblock puts the disconnected transaction back in the
+    mempool asynchronously. A claim that runs first treats the tx as
+    absent and then fails to replace it.
+    """
+    deadline = time.time() + seconds
+    last = "not seen"
+
+    while time.time() < deadline:
+        try:
+            entry = cli("getmempoolentry", txid)
+        except Exception as exc:
+            last = str(exc)
+            entry = None
+
+        if entry:
+            return entry
+
+        time.sleep(0.25)
+
+    raise h.TestFailure(
+        f"{txid} did not return to the mempool within {seconds}s: {last}"
+    )
 
 
 def output_of(proc):
@@ -1180,13 +1210,10 @@ def test_final_blake_claim_pending_reorg():
         # Disconnected claim should normally be
         # returned to the mempool.
         #
-        entry = h.blake_cli(
-            "getmempoolentry",
-            txid,
-        )
+        wait_for_mempool(h.blake_cli, txid)
 
         h.require(
-            bool(entry),
+            True,
             "reorged final BLAKE claim "
             "did not return to mempool",
         )
@@ -1263,6 +1290,8 @@ def test_final_blake_claim_reappears_after_rollback():
         "invalidateblock",
         blockhash,
     )
+
+    wait_for_mempool(h.blake_cli, txid)
 
     try:
         #
@@ -1688,16 +1717,7 @@ def test_final_blake_refund_pending_reorg():
     )
 
     try:
-        entry = h.blake_cli(
-            "getmempoolentry",
-            txid,
-        )
-
-        h.require(
-            bool(entry),
-            "reorged final BLAKE refund "
-            "did not return to mempool",
-        )
+        wait_for_mempool(h.blake_cli, txid)
 
         proc = h.swap_cmd(
             "sync-settlement",
@@ -1823,19 +1843,12 @@ def test_final_blake_refund_reappears_after_rollback():
         blockhash,
     )
 
+    wait_for_mempool(h.blake_cli, txid)
+
     try:
         #
         # invalidateblock returns the exact old refund to mempool.
         #
-        entry = h.blake_cli(
-            "getmempoolentry",
-            txid,
-        )
-
-        h.require(
-            bool(entry),
-            "reorged BLAKE refund did not return to mempool",
-        )
 
         #
         # Model the authoritative durable rollback:
@@ -2256,6 +2269,11 @@ def main():
     print("passes:  ", PASS)
     print("failures:", FAIL)
     print(f"elapsed:  {elapsed:.1f}s")
+
+    for name, detail in FAILED:
+        print("FAILED TEST:", name)
+        lines = detail.splitlines()
+        print("\n".join(lines[-12:]))
     print()
     print(
         "Local regtest only. "

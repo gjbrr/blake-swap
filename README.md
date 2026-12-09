@@ -164,7 +164,7 @@ source scripts/participant-env
 
 `scripts/blake` is the operator interface. There is a smaller
 market-only wrapper at `scripts/blake-swap`, and the underlying engine
-is `src/swap_v2.py` with 56 subcommands.
+is `src/swap_v2.py` with 58 subcommands.
 
 ### Safety model
 
@@ -304,7 +304,7 @@ Node-free unit suites run anywhere:
 ./scripts/test.sh --unit-only
 ```
 
-The full suite covers all 59 test files, including the regtest
+The full suite covers all 60 test files, including the regtest
 integration suites and the independent-implementation wire suites. The
 regtest suites need two chain nodes; `scripts/test-nodes` starts a
 disposable Bitcoin Core + Bitcoin Knots rig for them:

@@ -54,8 +54,10 @@ on one machine.
 
 The fix is that the listing names the deal it will become, in its signed `d` tag. The maker
 generates it (`marketflow.BuildOffer`, six random bytes), the taker copies it into the take's `d`,
-and `AcceptTake` passes it to the engine as the swap id instead of generating one. The content is
-unchanged: no field was added, so a pre-v2 reader parses a listing and ignores the slot.
+and `AcceptTake` passes it to the engine as the swap id instead of generating one. The reverse
+direction is the exception: there the offer's maker is Bob, so `acceptReverseTake` reserves a
+fresh swap id. The content is unchanged: no field was added, so a pre-v2 reader parses a listing
+and ignores the slot.
 
 Because the id now comes from a stranger's signed advertisement, `AcceptTake` refuses a listing
 whose deal id is already a live local swap. Without that check the engine's upsert would overwrite
@@ -102,7 +104,7 @@ The value is derived from the deal, never from a constant:
 | kind | expiration | where it is computed |
 |---|---|---|
 | 30340 market listing | the offer's own `expires_at` | `marketflow.BuildOffer` |
-| 30341, 30342 market take, cancel | a week from signing, never before the listing expires | `marketflow.BuildTake`, `BuildCancel` |
+| 30341, 30342 market take, cancel | a week from signing, except a cancel on a listing whose own expiry is earlier | `marketflow.BuildTake`, `BuildCancel` |
 | 30343 market match | a week from signing | `marketops` at accept time |
 | 30344 settlement offer, 30345 accept | the deal's last timeout | `model.Swap.MessageExpiry` |
 | 30346, 30347 funded | the deal's last timeout | `model.Swap.MessageExpiry` |

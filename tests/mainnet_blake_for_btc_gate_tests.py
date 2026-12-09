@@ -950,6 +950,458 @@ def test_mainnet_preflight_command():
         ) = saved
 
 
+def test_journaled_publication_and_reverse_records(state):
+    """
+    The journaled publish path and the unreadable-record refusals.
+
+    These decide whether a mainnet offer is republished and whether a
+    spend proceeds when the local direction cannot be read.
+    """
+    sys.path.insert(0, str(ROOT / "src"))
+    import fee_policy
+    import swap_timeout_policy
+    import swap_v2
+    import swap_wire
+    from coincurve import PrivateKey
+
+    key = PrivateKey()
+    key_path = Path(state) / "participant.key"
+    key_path.write_text(key.secret.hex() + "\n")
+    saved_env = os.environ.get("BLAKE_SWAP_PARTICIPANT_KEY_FILE")
+    os.environ["BLAKE_SWAP_PARTICIPANT_KEY_FILE"] = str(key_path)
+
+    published = []
+
+    async def publish_same(event):
+        published.append(event["id"])
+        return event["id"]
+
+    async def publish_other(event):
+        return "00" * 32
+
+    saved = (
+        swap_v2.nostr_publish_event,
+        swap_v2._MAINNET_PUBLICATION_COMMAND,
+        swap_v2.BASE_SWAP_DIR,
+    )
+
+    def publication_args(**kwargs):
+        return type("Args", (), kwargs)()
+
+    try:
+        swap_v2.nostr_publish_event = publish_same
+
+        try:
+            swap_v2.publish_market_event_with_journal(
+                publication_args(request_id="ab" * 16, journal_dir=None),
+                {},
+                lambda: None,
+            )
+        except ValueError as exc:
+            check(
+                "a request id requires a journal directory",
+                "supplied together" in str(exc),
+                str(exc),
+            )
+        else:
+            fail("a request id requires a journal directory", "no error")
+
+        swap_v2._MAINNET_PUBLICATION_COMMAND = "publish-market-offer"
+        try:
+            swap_v2.publish_market_event_with_journal(
+                publication_args(request_id=None, journal_dir=None),
+                {},
+                lambda: None,
+            )
+        except swap_v2.ChainConfigurationError as exc:
+            check(
+                "mainnet publication without a journal is refused",
+                "durable request journal" in str(exc),
+                str(exc),
+            )
+        else:
+            fail(
+                "mainnet publication without a journal is refused",
+                "no error",
+            )
+        swap_v2._MAINNET_PUBLICATION_COMMAND = None
+
+        offer, message = swap_v2.build_market_offer_v2_event(
+            1,
+            100_000,
+            60,
+            "blake-for-btc",
+        )
+        direct_id, direct_event = (
+            swap_v2.publish_market_event_with_journal(
+                publication_args(request_id=None, journal_dir=None),
+                {},
+                lambda: offer,
+            )
+        )
+        check(
+            "an unjournaled offer publishes once",
+            direct_id == offer["id"] and direct_event is offer,
+        )
+
+        journal = str(Path(state) / "offer-journal")
+        terms = {
+            "operation": "publish",
+            "direction": message["direction"],
+            "blake_amount": message["blake_amount"],
+            "btc_sats": message["btc_sats"],
+            "minutes": 60,
+        }
+        published.clear()
+        event_id, stored = swap_v2.publish_market_event_with_journal(
+            publication_args(
+                request_id="11" * 16,
+                journal_dir=journal,
+            ),
+            terms,
+            lambda: offer,
+        )
+        check(
+            "a journaled offer is published and acknowledged",
+            event_id == offer["id"]
+            and stored["id"] == offer["id"]
+            and published == [offer["id"]],
+        )
+
+        published.clear()
+        again_id, _again = swap_v2.publish_market_event_with_journal(
+            publication_args(
+                request_id="11" * 16,
+                journal_dir=journal,
+            ),
+            terms,
+            lambda: (_ for _ in ()).throw(AssertionError("rebuilt")),
+        )
+        check(
+            "an acknowledged offer is not republished",
+            again_id == offer["id"] and published == [],
+        )
+
+        try:
+            swap_v2.publish_market_event_with_journal(
+                publication_args(
+                    request_id="22" * 16,
+                    journal_dir=journal,
+                ),
+                {**terms, "btc_sats": 1},
+                lambda: offer,
+            )
+        except RuntimeError as exc:
+            check(
+                "journaled offer terms must match the event",
+                "terms mismatch" in str(exc),
+                str(exc),
+            )
+        else:
+            fail("journaled offer terms must match the event", "no error")
+
+        other = PrivateKey()
+
+        def signed(private_key, payload, created_at):
+            pubkey = private_key.public_key.format(
+                compressed=True
+            )[1:].hex()
+            event = {
+                "pubkey": pubkey,
+                "created_at": int(created_at),
+                "kind": 1,
+                "tags": [["t", "blake-swap-market"]],
+                "content": json.dumps(
+                    payload,
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ),
+            }
+            event_id_bytes = swap_v2.nostr_event_id(event)
+            event["id"] = event_id_bytes.hex()
+            event["sig"] = private_key.sign_schnorr(
+                event_id_bytes
+            ).hex()
+            return event
+
+        foreign = signed(other, message, message["created_at"])
+        try:
+            swap_v2.publish_market_event_with_journal(
+                publication_args(
+                    request_id="33" * 16,
+                    journal_dir=journal,
+                ),
+                terms,
+                lambda: foreign,
+            )
+        except RuntimeError as exc:
+            check(
+                "a journal event from another key is refused",
+                "another participant" in str(exc),
+                str(exc),
+            )
+        else:
+            fail("a journal event from another key is refused", "no error")
+
+        expired_message = dict(message)
+        expired_message["created_at"] = int(message["created_at"]) - 120
+        expired_message["expires_at"] = int(message["created_at"]) - 60
+        expired = signed(key, expired_message, message["created_at"])
+        expired_terms = {**terms, "minutes": 1}
+        try:
+            swap_v2.publish_market_event_with_journal(
+                publication_args(
+                    request_id="44" * 16,
+                    journal_dir=journal,
+                ),
+                expired_terms,
+                lambda: expired,
+            )
+        except RuntimeError as exc:
+            check(
+                "an expired journaled offer is not republished",
+                "expired" in str(exc),
+                str(exc),
+            )
+        else:
+            fail("an expired journaled offer is not republished", "no error")
+
+        cancel = swap_v2.build_market_cancel_event(offer["id"])
+        cancel_terms = {
+            "operation": "cancel",
+            "offer_id": offer["id"],
+        }
+        cancel_id, _cancel_event = (
+            swap_v2.publish_market_event_with_journal(
+                publication_args(
+                    request_id="55" * 16,
+                    journal_dir=journal,
+                ),
+                cancel_terms,
+                lambda: cancel,
+            )
+        )
+        check(
+            "a journaled cancellation is published",
+            cancel_id == cancel["id"],
+        )
+
+        try:
+            swap_v2.publish_market_event_with_journal(
+                publication_args(
+                    request_id="66" * 16,
+                    journal_dir=journal,
+                ),
+                {**cancel_terms, "offer_id": "00" * 32},
+                lambda: cancel,
+            )
+        except RuntimeError as exc:
+            check(
+                "a journaled cancellation must match its offer",
+                "cancellation mismatch" in str(exc),
+                str(exc),
+            )
+        else:
+            fail(
+                "a journaled cancellation must match its offer",
+                "no error",
+            )
+
+        try:
+            swap_v2.publish_market_event_with_journal(
+                publication_args(
+                    request_id="77" * 16,
+                    journal_dir=journal,
+                ),
+                {"operation": "nope"},
+                lambda: offer,
+            )
+        except RuntimeError as exc:
+            check(
+                "an unknown publication operation is refused",
+                "Unknown publication operation" in str(exc),
+                str(exc),
+            )
+        else:
+            fail("an unknown publication operation is refused", "no error")
+
+        swap_v2.nostr_publish_event = publish_other
+        try:
+            swap_v2.publish_market_event_with_journal(
+                publication_args(
+                    request_id="88" * 16,
+                    journal_dir=journal,
+                ),
+                terms,
+                lambda: offer,
+            )
+        except RuntimeError as exc:
+            check(
+                "a relay event id must match the journal",
+                "event ID mismatch" in str(exc),
+                str(exc),
+            )
+        else:
+            fail("a relay event id must match the journal", "no error")
+
+        base = Path(state) / "reverse-records"
+        swap_v2.BASE_SWAP_DIR = base
+        swap_id = SWAP_ID
+        check(
+            "a blank swap id is not a reverse record",
+            swap_v2.reverse_swap_recorded("") is False
+            and swap_v2.reverse_swap_recorded(None) is False,
+        )
+        check(
+            "no local record is not reverse",
+            swap_v2.reverse_swap_recorded(swap_id) is False,
+        )
+
+        binding = (
+            base / "market-match-bindings" / f"{swap_id}.json"
+        )
+        binding.parent.mkdir(parents=True)
+        binding.write_text("{")
+        try:
+            swap_v2.reverse_swap_recorded(swap_id)
+        except swap_v2.ChainConfigurationError as exc:
+            check(
+                "an unreadable binding fails closed",
+                "refusing to guess" in str(exc),
+                str(exc),
+            )
+        else:
+            fail("an unreadable binding fails closed", "no error")
+
+        binding.write_text("[]")
+        check(
+            "a non-object binding is not reverse",
+            swap_v2.reverse_swap_recorded(swap_id) is False,
+        )
+        binding.write_text(json.dumps({
+            "version": 2,
+            "maker_role": "bob",
+        }))
+        check(
+            "a version-2 Bob binding is reverse",
+            swap_v2.reverse_swap_recorded(swap_id) is True,
+        )
+
+        binding.unlink()
+        selections = base / "market-selections"
+        selections.mkdir()
+        (selections / "broken.json").write_text("{")
+        (selections / "list.json").write_text("[]")
+        (selections / "other.json").write_text(json.dumps({
+            "swap_id": "someoneelse00",
+            "direction": "btc-for-blake",
+        }))
+        (selections / "this.json").write_text(json.dumps({
+            "swap_id": swap_id,
+            "direction": "btc-for-blake",
+        }))
+        check(
+            "a selection record can mark the swap reverse",
+            swap_v2.reverse_swap_recorded(swap_id) is True,
+        )
+
+        for call in (
+            lambda: fee_policy.minimum_input_for_rate(1, 0),
+            lambda: fee_policy.minimum_input_for_rate(0, 140),
+            lambda: fee_policy.minimum_input_for_rate(
+                1, 140, max_percent=100
+            ),
+        ):
+            try:
+                call()
+            except ValueError:
+                continue
+            fail("fee policy rejects an impossible input", "no error")
+            break
+        else:
+            ok("fee policy rejects an impossible input")
+
+        for kwargs in (
+            {"negotiation_buffer_seconds": -1},
+            {"recovery_buffer_seconds": -1},
+        ):
+            try:
+                swap_timeout_policy.build_timeout_plan(
+                    btc_height=1,
+                    blake_height=1,
+                    **kwargs,
+                )
+            except ValueError:
+                continue
+            fail("a negative timeout buffer is refused", "no error")
+            break
+        else:
+            ok("a negative timeout buffer is refused")
+
+        for value in (True, -1):
+            try:
+                swap_wire._require_nonnegative_int({"n": value}, "n")
+            except swap_wire.WireError:
+                continue
+            fail("a bad wire integer is refused", "no error")
+            break
+        else:
+            ok("a bad wire integer is refused")
+    finally:
+        (
+            swap_v2.nostr_publish_event,
+            swap_v2._MAINNET_PUBLICATION_COMMAND,
+            swap_v2.BASE_SWAP_DIR,
+        ) = saved
+        if saved_env is None:
+            os.environ.pop("BLAKE_SWAP_PARTICIPANT_KEY_FILE", None)
+        else:
+            os.environ["BLAKE_SWAP_PARTICIPANT_KEY_FILE"] = saved_env
+
+    negotiated = run_engine(
+        "main",
+        ["accept-market-take", MATCH_ID],
+        state,
+    )
+    check(
+        "mainnet negotiation stays disabled without its opt-in",
+        negotiated.returncode == 2
+        and "Mainnet negotiation is disabled" in combined(negotiated),
+        combined(negotiated),
+    )
+
+    published_offer = run_engine(
+        "main",
+        [
+            "publish-market-offer",
+            "--blake",
+            "1",
+            "--sats",
+            "100000",
+        ],
+        state,
+    )
+    check(
+        "mainnet publication stays disabled without its opt-in",
+        published_offer.returncode == 2
+        and "marketplace publication is disabled"
+        in combined(published_offer),
+        combined(published_offer),
+    )
+
+    listed = run_engine(
+        "main",
+        ["list"],
+        state,
+        extra={"BLAKE_SWAP_MAINNET_DISCOVERY": "1"},
+    )
+    check(
+        "mainnet discovery list is allowed with its opt-in",
+        listed.returncode == 0 and "No swaps." in combined(listed),
+        combined(listed),
+    )
+
+
 def test_reverse_calls_are_wired():
     text = ENGINE.read_text()
     problems = []
@@ -1009,6 +1461,7 @@ def main():
         test_publication_journal_and_recovery_signer(state_path)
         test_mainnet_rpc_firewalls()
         test_mainnet_preflight_command()
+        test_journaled_publication_and_reverse_records(state_path)
 
     test_preflight_paths_are_configurable()
     test_reverse_calls_are_wired()

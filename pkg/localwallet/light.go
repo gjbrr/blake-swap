@@ -338,6 +338,19 @@ func (l *LightChain) blockHeight(parsed *btcblock.Block) uint32 {
 	return 0
 }
 
+// spentScanFrom is the first height a spent check reads for a coin.
+//
+// The domain does not prune a coin when a later block spends it, so the check
+// has to cover the coin's whole life. Clamping to a recent window is what made a
+// restored record report a claimed HTLC as funded.
+func spentScanFrom(coinHeight, tip uint32) uint32 {
+	if coinHeight > tip {
+		return tip
+	}
+
+	return coinHeight
+}
+
 func (l *LightChain) TxOut(_ context.Context, txid string, vout int64) (*chain.TxOut, error) {
 	coins, err := l.Wallet.SpendableOn(l.WalletName)
 
@@ -355,11 +368,10 @@ func (l *LightChain) TxOut(_ context.Context, txid string, vout int64) (*chain.T
 		// The domain does not prune a coin when a later block spends it, so a
 		// coin in the table is not proof that the outpoint is unspent. Ask the
 		// verified blocks the same question gettxout would.
-		from := coin.Height
-
-		if tip > from+20 {
-			from = tip - 20
-		}
+		// The whole life of the coin, not a recent window: a record can be
+		// restored long after the spend, and the 20-block window this used to
+		// read reported every older spend as unspent.
+		from := spentScanFrom(coin.Height, tip)
 
 		spent, err := l.spentIn(printTxID(coin.TxID), int64(coin.Vout), from, tip)
 

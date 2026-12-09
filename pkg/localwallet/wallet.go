@@ -61,9 +61,27 @@ type Policy struct {
 // Wallet is what the swap needs from tinywallet. It is an interface so this package can be
 // tested without a browser or a wasm module, and so the channel client is the only thing that
 // knows how the bytes travel.
+// Sent is one payment this wallet made.
+type Sent struct {
+	// Address is where the payment went.
+	Address string
+	// TxID is the transaction id as it is printed.
+	TxID string
+	// Amount is what the payment carried, in base units.
+	Amount uint64
+	// Vout is the payment's output index.
+	Vout uint32
+	// Height is the confirming block, or zero while unconfirmed.
+	Height uint32
+}
+
 type Wallet interface {
 	// Height is the chain's verified tip.
 	Height(ctx context.Context, chain string) (int64, error)
+	// Sents lists the payments this wallet made, newest last. A send is not a
+	// coin and the node has no wallet history to search, so this is the only
+	// place funding recovery can find one.
+	Sents(ctx context.Context, chain string) ([]Sent, error)
 	// Coins lists the chain's own spendable coins. A unified XBT profile includes
 	// pre-fork coins because the spend opts into SIGHASH_UNIFIED; a legacy profile
 	// filters them.

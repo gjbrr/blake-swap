@@ -994,3 +994,39 @@ func TestFundRefusesANonNativeWallet(t *testing.T) {
 		t.Fatalf("a refused funding left an intent: %v", keys)
 	}
 }
+
+// TestWriteIntentRefusesToOverwriteABroadcast: the intent is the only record of
+// a broadcast that may be in flight. Overwriting it loses the txid, and the
+// retry that follows pays the contract a second time.
+func TestWriteIntentRefusesToOverwriteABroadcast(t *testing.T) {
+	ctx := context.Background()
+	node := newFakeChain()
+	swap := testSwap()
+	store := NewMemStore()
+
+	derived, err := contract.Derive(ctx, node, swap, chain.Blake)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := WriteIntent(ctx, store, swap, chain.Blake, derived.Address); err != nil {
+		t.Fatal(err)
+	}
+
+	// Before a broadcast the intent is still replaceable.
+	if _, err := WriteIntent(ctx, store, swap, chain.Blake, derived.Address); err != nil {
+		t.Fatalf("a fresh intent was refused: %v", err)
+	}
+
+	txid := strings.Repeat("ab", 32)
+
+	if err := RecordBroadcast(ctx, store, swap.SwapID, chain.Blake, txid, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := WriteIntent(ctx, store, swap, chain.Blake, derived.Address); err == nil ||
+		!strings.Contains(err.Error(), "already has an intent naming transaction") {
+		t.Fatalf("a broadcast intent was overwritten: %v", err)
+	}
+}

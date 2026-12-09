@@ -23,6 +23,7 @@ type fakeWallet struct {
 	address  string
 	pubkey   []byte
 	sent     string
+	sents    []Sent
 	sendArgs struct {
 		chain, address string
 		sats, fee      uint64
@@ -75,6 +76,8 @@ func (f *fakeWallet) SignPSBT(_ context.Context, _ string, _ []byte, policy Poli
 }
 
 func (f *fakeWallet) RawTx(context.Context, string, string) (string, error) { return f.raw, nil }
+
+func (f *fakeWallet) Sents(context.Context, string) ([]Sent, error) { return f.sents, nil }
 
 // fakeChain answers the tip locally; the rest is the embedded node.
 type fakeChain struct {
@@ -296,4 +299,53 @@ func witnessPSBT(t *testing.T, amount uint64) []byte {
 	}
 
 	return raw
+}
+
+// TestListTransactionsIncludesSends: a send is not a coin, and this build has no
+// node wallet history to search, so funding recovery finds a prior payment only
+// through this list. Without it a retry after a crash funds a second HTLC to the
+// same contract address.
+func TestListTransactionsIncludesSends(t *testing.T) {
+	node, wallet := adapter(t)
+
+	wallet.sents = []Sent{{
+		Address: "bcrt1qexamplecontractaddress",
+		TxID:    strings.Repeat("ab", 32),
+		Amount:  25_000,
+		Vout:    0,
+	}}
+
+	entries, err := node.Bind("btc").ListTransactions(context.Background(), 1000, 0)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, entry := range entries {
+		if entry.Category != "send" {
+			continue
+		}
+
+		if entry.Address != "bcrt1qexamplecontractaddress" {
+			t.Fatalf("send address = %q", entry.Address)
+		}
+
+		if entry.TxID != strings.Repeat("ab", 32) || entry.Vout != 0 {
+			t.Fatalf("send = %+v", entry)
+		}
+
+		if !strings.HasPrefix(entry.Amount.String(), "-") {
+			t.Fatalf("a send is reported as %q, want a negative amount", entry.Amount)
+		}
+
+		want := "-" + amount.Sats(25_000).Coin().String()
+
+		if entry.Amount.String() != want {
+			t.Fatalf("amount = %q, want %q", entry.Amount, want)
+		}
+
+		return
+	}
+
+	t.Fatal("no send entry was listed")
 }

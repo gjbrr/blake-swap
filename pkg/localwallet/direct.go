@@ -32,6 +32,29 @@ func (d *Direct) Height(_ context.Context, chain string) (int64, error) {
 	return int64(status.Position.Tip), nil
 }
 
+// Sents lists the payments this wallet made.
+func (d *Direct) Sents(_ context.Context, chain string) ([]Sent, error) {
+	sends, err := d.Domain.Sends(chain)
+
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]Sent, 0, len(sends))
+
+	for _, sent := range sends {
+		out = append(out, Sent{
+			Address: sent.Address,
+			TxID:    sent.TxID,
+			Amount:  sent.Amount,
+			Vout:    sent.Vout,
+			Height:  sent.Height,
+		})
+	}
+
+	return out, nil
+}
+
 // Coins lists the chain's own spendable money. The unified XBT profile
 // includes pre-fork coins because the spend opts into SIGHASH_UNIFIED; a
 // legacy profile filters them.

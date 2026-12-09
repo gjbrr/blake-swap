@@ -3,6 +3,7 @@ package marketops
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 
@@ -10,8 +11,36 @@ import (
 	"github.com/gjbrr/blake-swap/pkg/event"
 	"github.com/gjbrr/blake-swap/pkg/market"
 	"github.com/gjbrr/blake-swap/pkg/marketflow"
+	"github.com/gjbrr/blake-swap/pkg/store"
 	"github.com/gjbrr/blake-swap/pkg/swap"
 )
+
+// checkListingIsFree refuses a deal id that already names a live swap.
+//
+// A listing's deal id comes from a stranger's signed advertisement and becomes
+// the swap id. The save that follows is an upsert, so an id that is already in
+// use would overwrite that swap's record and its secret. An error that is not
+// "not found" is not permission: a record this call cannot read may still be
+// there.
+func checkListingIsFree(ctx context.Context, records store.Store, dealID string) error {
+	if dealID == "" {
+		return nil
+	}
+
+	switch _, err := records.Load(ctx, dealID); {
+	case err == nil:
+		return fmt.Errorf(
+			"SECURITY FAILURE: the listing's deal id %s is already a local swap",
+			dealID,
+		)
+	case !errors.Is(err, store.ErrNotFound):
+		return fmt.Errorf(
+			"checking the listing's deal id %s against local swaps: %w", dealID, err,
+		)
+	}
+
+	return nil
+}
 
 // errNotExist is what Files returns for an absent document.
 var errNotExist = fs.ErrNotExist
@@ -202,13 +231,8 @@ func AcceptTake(
 	// against local state first: an id that is already a live swap would otherwise
 	// overwrite that swap's record.
 	//
-	if set.Listed.DealID != "" {
-		if _, err := env.Records.Load(ctx, set.Listed.DealID); err == nil {
-			return nil, fmt.Errorf(
-				"SECURITY FAILURE: the listing's deal id %s is already a local swap",
-				set.Listed.DealID,
-			)
-		}
+	if err := checkListingIsFree(ctx, env.Records, set.Listed.DealID); err != nil {
+		return nil, err
 	}
 
 	created, err := env.Engine.New(ctx, swap.NewRequest{

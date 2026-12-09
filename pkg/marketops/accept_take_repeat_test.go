@@ -3,6 +3,7 @@ package marketops
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -158,5 +159,52 @@ func TestSameSelectionComparesEveryField(t *testing.T) {
 		if sameSelection(base, other) {
 			t.Errorf("%s compared equal", name)
 		}
+	}
+}
+
+// loadResult is a store whose Load answers with one canned result, so the
+// deal-id guard can be tested without a full accept fixture.
+type loadResult struct {
+	store.Store
+
+	err error
+}
+
+func (l loadResult) Load(context.Context, string) (*model.Swap, error) {
+	if l.err != nil {
+		return nil, l.err
+	}
+
+	return &model.Swap{SwapID: "aaaa00000001"}, nil
+}
+
+// TestCheckListingIsFreeRefusesAnUnreadableRecord: a listing's deal id becomes
+// the swap id and the save that follows is an upsert, so an id in use would
+// overwrite that swap's record and its secret. A read that failed is not a read
+// that found nothing.
+func TestCheckListingIsFreeRefusesAnUnreadableRecord(t *testing.T) {
+	ctx := context.Background()
+	memory := store.NewMemory()
+
+	if err := checkListingIsFree(ctx, loadResult{Store: memory}, "aaaa00000001"); err == nil ||
+		!strings.Contains(err.Error(), "already a local swap") {
+		t.Fatalf("a live record was not refused: %v", err)
+	}
+
+	if err := checkListingIsFree(ctx, memory, "bbbb00000002"); err != nil {
+		t.Fatalf("an absent record was refused: %v", err)
+	}
+
+	if err := checkListingIsFree(
+		ctx, loadResult{Store: memory, err: errors.New("disk on fire")}, "cccc00000003",
+	); err == nil || !strings.Contains(err.Error(), "disk on fire") {
+		t.Fatalf("an unreadable store was treated as empty: %v", err)
+	}
+
+	// No deal id is not a deal id to check.
+	if err := checkListingIsFree(
+		ctx, loadResult{Store: memory, err: errors.New("disk on fire")}, "",
+	); err != nil {
+		t.Fatalf("an empty deal id was checked: %v", err)
 	}
 }

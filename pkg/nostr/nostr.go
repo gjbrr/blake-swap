@@ -1143,6 +1143,11 @@ func hasRelay(relays []string, relay string) bool {
 	return false
 }
 
+// maxSubscriptionEvents bounds one subscription's reply. The filter's Limit is
+// advisory, so a relay is free to send more; the caller parses and keeps what it
+// is given, which is the whole answer held in memory.
+const maxSubscriptionEvents = 4096
+
 // fetchFromRelay opens a subscription, reads until EOSE and closes it.
 func (c *Client) fetchFromRelay(ctx context.Context, relay string, filters ...Filter) ([]event.Event, error) {
 	conn, err := c.dial(ctx, relay)
@@ -1249,6 +1254,15 @@ func (c *Client) fetchFromRelay(ctx context.Context, relay string, filters ...Fi
 
 			if err := json.Unmarshal(encoded, &candidate); err != nil {
 				continue
+			}
+
+			// Filter.Limit is advisory. A relay that ignores it and streams
+			// events is bounded here rather than parsed and held in full.
+			if len(events) >= maxSubscriptionEvents {
+				return events, fmt.Errorf(
+					"relay sent more than %d events for one subscription",
+					maxSubscriptionEvents,
+				)
 			}
 
 			events = append(events, candidate)

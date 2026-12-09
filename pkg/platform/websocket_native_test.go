@@ -4,6 +4,7 @@ package platform
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"io"
@@ -368,5 +369,50 @@ func TestAcceptKeyIsTheRFCExample(t *testing.T) {
 
 	if got := acceptKey("dGhlIHNhbXBsZSBub25jZQ=="); got != want {
 		t.Fatalf("acceptKey = %q, want %q", got, want)
+	}
+}
+
+// TestWebSocketRefusesAnOversizedFragmentedMessage: a single frame is bounded at
+// dial, and a message made of continuations was not, so a relay could grow the
+// client's assembly buffer without limit.
+func TestWebSocketRefusesAnOversizedFragmentedMessage(t *testing.T) {
+	const chunk = 32 << 10
+
+	var wire bytes.Buffer
+
+	for first, total := true, 0; total <= maxFrameBytes+chunk; first, total = false, total+chunk {
+		frame := make([]byte, 4+chunk)
+		op := byte(0x00)
+
+		if first {
+			op = opText
+		}
+
+		frame[0] = op
+		frame[1] = 0x7e
+		binary.BigEndian.PutUint16(frame[2:4], uint16(chunk))
+
+		for i := 4; i < len(frame); i++ {
+			frame[i] = 'x'
+		}
+
+		wire.Write(frame)
+	}
+
+	server, client := net.Pipe()
+
+	ws := &WebSocket{conn: server, read: bufio.NewReader(server)}
+
+	go func() {
+		_, _ = client.Write(wire.Bytes())
+		_ = client.Close()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if _, err := ws.Receive(ctx); err == nil ||
+		!strings.Contains(err.Error(), "fragmented message") {
+		t.Fatalf("err = %v", err)
 	}
 }

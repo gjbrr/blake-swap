@@ -248,6 +248,14 @@ func (w *WebSocket) Receive(ctx context.Context) (string, error) {
 		case opContinuation:
 			assembled = append(assembled, payload...)
 
+			// A frame is bounded, a message made of frames is not: a relay that
+			// keeps sending continuations grows this buffer without bound.
+			if len(assembled) > maxFrameBytes {
+				return "", fmt.Errorf(
+					"websocket: a fragmented message passed %d bytes", maxFrameBytes,
+				)
+			}
+
 			if !fin {
 				continue
 			}

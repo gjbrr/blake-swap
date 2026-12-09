@@ -1,6 +1,10 @@
 # BTC ↔ BLAKE Atomic Swap Wire Protocol
 
-**Status:** Experimental Draft 0.2
+**Status:** Experimental Draft 0.2. Superseded for the event envelope by
+[`PROTOCOL_V2.md`](PROTOCOL_V2.md): settlement and market messages are addressable events in
+the 30340-30350 range, not kind 1. The message bodies below still describe the wire format;
+the envelope section that follows describes the pre-v2 one and is kept for the reference
+implementation only.
 **Reference implementation:** `f61eeb285914216ec130fe78d1b8c635d3e28315`
 **Canonical validator:** `src/swap_wire.py`
 **Inventory tool:** `scripts/wire_inventory.py`
@@ -159,7 +163,18 @@ cryptographically authenticated transport.
 
 ### 3.3 Nostr transport
 
-Settlement messages are published as **kind 1** events.
+Settlement messages are addressable events, one kind per message type. Kind 1 is the
+migration twin and is only published while the dual-write window is open.
+
+| Message | Kind |
+|---|---|
+| offer | 30344 |
+| accept | 30345 |
+| blake-funded | 30346 |
+| btc-funded | 30347 |
+| btc-claimed | 30348 |
+| blake-claimed | 30349 |
+| btc-refunded | 30350 |
 
 **Event construction** (all fields below are covered by the signature):
 
@@ -167,7 +182,7 @@ Settlement messages are published as **kind 1** events.
 |---|---|
 | `pubkey` | x-only public key, 32-byte lowercase hex (no `02`/`03` prefix) |
 | `created_at` | Unix seconds |
-| `kind` | `1` |
+| `kind` | from the table above |
 | `tags` | see below |
 | `content` | canonical JSON of the settlement message |
 | `id` | `sha256(JSON([0, pubkey, created_at, kind, tags, content]))` |
@@ -189,15 +204,19 @@ json.dumps([0, pubkey, created_at, kind, tags, content],
 **Settlement tags:**
 
 ```
-["t", "blake-swap"]
 ["d", "<swap_id>"]
 ["type", "<message-type>"]
+["y", "<role>"]          where the message carries one
+["z", "<status>"]        where the message carries one
+["expiration", "<unix>"] NIP-40, written by the code that publishes
 ```
+
+There is no `t` tag on a settlement event: the kind is the type, and `d` is the slot.
 
 **Subscription filter:**
 
 ```json
-{"kinds": [1], "#d": ["<swap_id>"], "limit": 20}
+{"kinds": [30344, 30345, 30346, 30347, 30348, 30349, 30350], "#d": ["<swap_id>"], "limit": 20}
 ```
 
 with `"authors": ["<expected-pubkey>"]` added when the counterparty
@@ -214,7 +233,10 @@ concurrently, deduplicates by event id, and then:
    message type.
 4. MUST reject events whose `pubkey` differs from the expected author
    when an author is pinned.
-5. Selects the surviving event with the greatest `(created_at, id)`.
+5. Selects the surviving event with the greatest `created_at`, and the smallest `id` when two
+   share one `created_at`. That is the order `pkg/nostr` sorts in and the first event
+   `coord.Receive` takes; two clients that chose the other way would act on different
+   settlements when a peer published two with one timestamp.
 
 Relay-side `authors` filtering is an optimization only. The local
 signature and field checks are the security boundary.
@@ -425,6 +447,7 @@ Tags: `["t","blake-swap-market"]`, `["base","BLAKE"]`,
 | `btc_sats` | integer | > 0 |
 | `created_at` | integer | MUST equal the event's `created_at` |
 | `expires_at` | integer | MUST be > `created_at` |
+| `published_at` | integer | when the listing was first published; survives a republish |
 | `nonce` | hex string | 8 random bytes, 16 hex chars |
 
 **Version 1 (legacy, parsed but no longer produced):** identical except
@@ -447,9 +470,9 @@ and the market read is a `#t` subscription with a limit. The
 `expiration` tag (NIP-40) is how the maker tells a relay when it may
 forget the offer; without it every expired advertisement stays on the
 relay for ever and only the reader's own `EXPIRED` rule hides it. The
-tag MUST equal the content's `expires_at`; a reader refuses an event
-whose two disagree, so a relay's retention cannot outlive the terms the
-maker signed. A relay used for the market therefore needs to store kind
+tag is `expires_at` plus the one-day grace (`event.ExpirationFor`), and a reader accepts
+anything in `[expires_at, expires_at + 86400]`; a relay's retention therefore cannot cut the
+terms short, and cannot outlive them by more than the grace. A relay used for the market therefore needs to store kind
 `1`, index the `#t` tag, and — if it implements NIP-40 — drop the event
 at the tag's time. A relay that treats kind `1` as ephemeral loses every
 offer; a client that ignores the tag accumulates stale ones.

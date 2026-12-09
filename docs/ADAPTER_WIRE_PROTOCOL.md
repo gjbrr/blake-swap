@@ -34,7 +34,8 @@ response on stdout.
   "swap_id": "abcdef123456"
 }
 
-The implementation returns its current durable swap record in JSON.
+The implementation returns an envelope whose `state` is the swap record projected to the
+portable fields `pkg/adapter` defines.
 
 The Python reference bridge currently receives an additional
 `state_path` field as test metadata because Python state is stored as

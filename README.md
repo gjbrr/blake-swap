@@ -387,7 +387,8 @@ silently omitting them.
 
 This is experimental software and has not been audited. In particular:
 
-- Nostr events are **plaintext** kind-1 events by default. Amounts,
+- Nostr events are **plaintext** addressable events by default (kind 1 only as the
+  migration twin). Amounts,
   timeouts, transaction IDs, and identities are publicly readable by
   anyone watching the relays. An optional NIP-44 mode
   (`BLAKE_SWAP_NOSTR_ENCRYPTION=nip44_v2`, enabled on both participants)

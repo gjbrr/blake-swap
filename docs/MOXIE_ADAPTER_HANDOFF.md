@@ -1,5 +1,8 @@
 # Moxie Adapter Handoff
 
+> **External and speculative.** This handoff describes work on a Moxie implementation that is not
+> in this repository. It is kept as a target, not as a description of shipped code.
+
 ## Objective
 
 Implement one executable that speaks:

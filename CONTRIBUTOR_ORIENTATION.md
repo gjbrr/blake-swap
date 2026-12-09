@@ -7,7 +7,10 @@ This project currently has two repositories:
 
 ## Canonical source of truth
 
-Protocol behavior lives in `blake-swap`.
+Protocol behavior lives in `blake-swap`, and inside it the Go tree is the implementation:
+`cmd/blake-swap-cli` for the operator surface, `pkg/` for the protocol, `internal/` for the gates.
+`src/swap_v2.py` and `checkpoints/` are the Python reference oracle: kept for parity vectors and
+cross-implementation tests, not the thing to run.
 
 The directory:
 
@@ -98,13 +101,14 @@ Start with:
 
 Then review the `swap_cross_impl_*` tests, which are intended to exercise implementation boundaries.
 
-## Independent implementation goal
+## The implementation is here
 
-One goal of this review is an independent Go implementation of the protocol.
+The independent Go implementation exists: the CLI has 58 subcommands, and the browser runs the
+same `pkg/swap` engine behind `pkg/worker`. It does not mirror the Python code structure, and it
+does not need to.
 
-It does not need to mirror the Python code structure.
-
-A headless CLI or daemon is sufficient initially. GUI work is not a priority.
+The Python engine is the oracle it is checked against, not a second product. A change that the Go
+side and the reference disagree about is either a bug in the Go side or a documented divergence.
 
 The important interoperability target is:
 

@@ -1,5 +1,9 @@
 # BLAKE Swap — Moxie Security Conformance Checklist
 
+> **External and speculative.** This checklist describes a Moxie implementation that is not in this
+> repository and has not been built. It is kept as a conformance target, not as a description of
+> shipped code.
+
 **Reference implementation:** Python `v1.8-two-host`  
 **Reference checkpoint:** `9b513c3`  
 **Python protocol suite at checkpoint:** 97 passes / 0 failures

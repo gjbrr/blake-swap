@@ -22,7 +22,7 @@ Wallet-scoped on `chain.Wallet` (must be local or refused):
 | `Decode` | fund settle | node: `decoderawtransaction` is not a wallet call |
 | `AddressInfo` | engine key naming | local: the next address and its pubkey |
 | `NewAddress` | fund | local: the next receive address |
-| `ImportDescriptor` | fund watch-only | refused: the local watch set replaces it |
+| `ImportDescriptor` | fund watch-only | local: parses the descriptor and adds its output script to the watch set |
 | `ProcessPSBT` | settle | local: `domain.SignPSBT` (P2WPKH; P2WSH HTLC inputs next) |
 
 Node-wide on the three `Node` interfaces (stay on the node):
@@ -35,7 +35,7 @@ Node-wide on the three `Node` interfaces (stay on the node):
 Refused by name (no local equivalent):
 
 `ListWallets`, `EnsureWallet`, `GetWalletInfo`, `ChainInfo`, `DescriptorInfo`,
-`DeriveAddresses`, `ImportDescriptor`, `WalletTxIn`.
+`DeriveAddresses`, `WalletTxIn`.
 
 The last two of the local derivations replace their node counterparts: a contract is derived
 from its terms through `domain.DeriveHTLC` (pinned to the node's compiled vector), and a
@@ -101,7 +101,7 @@ then simply not there yet.
 - A node-driven settlement now signs within a bound derived from the PSBT itself (its inputs, and
   at most a tenth as fee) instead of the empty policy.
 - The reference rig suites need the rig exclusively: `TestCrossImplRefundBothLegs`,
-  `TestSettlementDurability*` and `TestHTLCKeyRecoverySuite` pass when run alone (214 s), and fail,
+  the settlement durability suite and `TestHTLCKeyRecoverySuite` pass when run alone (214 s), and fail,
   with errors about transactions the node's wallet does not know, when another rig test is mining
   beside them. The whole `internal/rigsuites` package is longer than a 25-minute window and should
   be given its own.

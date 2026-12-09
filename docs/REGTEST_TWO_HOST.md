@@ -160,8 +160,8 @@ variables, which you should add to each participant profile:
 
 ```bash
 export BLAKE_SWAP_CANONICAL_HOST="<hub-host>"
-export BLAKE_SWAP_CANONICAL_BTC_PORT=19444
-export BLAKE_SWAP_CANONICAL_BLAKE_PORT=18444
+export BLAKE_SWAP_CANONICAL_BTC_PORT=18444
+export BLAKE_SWAP_CANONICAL_BLAKE_PORT=19444
 export BLAKE_SWAP_CANONICAL_BTC_CHECKPOINT="<btc-checkpoint-blockhash>"
 export BLAKE_SWAP_CANONICAL_BLAKE_CHECKPOINT="<blake-checkpoint-blockhash>"
 ```

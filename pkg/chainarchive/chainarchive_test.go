@@ -183,3 +183,36 @@ func TestDecodeRefusesAnImpossibleCount(t *testing.T) {
 		t.Fatalf("an impossible count decoded: %v", err)
 	}
 }
+
+// TestVerifyRefusesABrokenChain: a restore clears the live store before it
+// applies, so a snapshot that does not link has to be refused while the chain is
+// still there.
+func TestVerifyRefusesABrokenChain(t *testing.T) {
+	store, _ := fixture(t)
+
+	snapshot, err := Capture("btc", "regtest", store)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := snapshot.Verify(); err != nil {
+		t.Fatalf("a captured snapshot did not verify: %v", err)
+	}
+
+	broken := *snapshot
+	broken.Headers = append([]Header(nil), snapshot.Headers...)
+	broken.Headers[1].Raw = snapshot.Headers[2].Raw
+
+	if err := broken.Verify(); err == nil {
+		t.Fatal("a header that does not link to its predecessor verified")
+	}
+
+	skipped := *snapshot
+	skipped.Headers = append([]Header(nil), snapshot.Headers...)
+	skipped.Headers[1].Height += 5
+
+	if err := skipped.Verify(); err == nil {
+		t.Fatal("a height gap verified")
+	}
+}

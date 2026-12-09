@@ -337,8 +337,10 @@ func TestInstalledBinaryNodeFreeMarketRead(t *testing.T) {
 		t.Fatalf("offer direction = %q, want %q", got.Direction, market.BlakeForBTC)
 	}
 
-	if got.State != string(marketflow.StatePending) {
-		t.Fatalf("offer state = %q, want %q", got.State, marketflow.StatePending)
+	// The JSON state is the reference's word for the state, not the state's own
+	// name: the machine-readable boundary is a contract with other people's tools.
+	if got.State != "OPEN" {
+		t.Fatalf("offer state = %q, want OPEN", got.State)
 	}
 
 	if got.BTCSats != 25_000 {

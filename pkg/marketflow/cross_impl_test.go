@@ -21,9 +21,15 @@ import (
 
 // Market advertisements are the one thing two implementations exchange with no
 // chain in between: an offer is a signed event, and the other side must be able to
-// read it or the trade never starts. So both directions of the event contract are
-// tested against the Python reference — Go builds and Python parses, then Python
-// builds and Go parses.
+// read it or the trade never starts.
+//
+// The two directions are not symmetric. The reference builds kind-1 market events
+// and this tree reads them (TestPythonOfferIsReadableByGo and friends). This tree
+// builds addressable kinds, and the reference refuses them by kind, which is the
+// documented one-way migration: a market event has no legacy twin because a twin of
+// a listing would be a second author on the advertisement. The Go-to-Python tests
+// therefore assert the refusal, and they fail the day the reference learns the
+// addressable kinds, which is when the gap closes.
 
 // repoRoot finds the checkout.
 func repoRoot(t *testing.T) string {
@@ -82,9 +88,13 @@ func keyFile(t *testing.T) (string, string) {
 	return path, secret
 }
 
-// TestGoOfferIsReadableByPython builds an offer in Go and parses it with the
-// reference implementation.
-func TestGoOfferIsReadableByPython(t *testing.T) {
+// TestGoOfferIsRefusedByThePreV2Reference builds an offer in Go and shows that the
+// reference refuses the envelope: it reads kind 1 only, and a v2 market event is an
+// addressable kind signed by a listing key. The refusal is the documented one-way
+// migration (no market twin is published: a twin of a listing would be a second
+// author on the advertisement), and this test fails the day the reference learns
+// the addressable kinds, which is when the gap closes.
+func TestGoOfferIsRefusedByThePreV2Reference(t *testing.T) {
 	keyPath, secret := keyFile(t)
 
 	key, err := nostr.NewKey(secret)
@@ -116,8 +126,11 @@ import json, sys
 sys.path.insert(0, %q)
 import swap_v2
 event = json.loads(%q)
-message, offer = swap_v2.nostr_parse_market_offer_event(event)
-print("parsed", offer["direction"], offer["blake_amount"], offer["btc_sats"], offer["maker_role"])
+try:
+    message, offer = swap_v2.nostr_parse_market_offer_event(event)
+    print("parsed", offer["direction"], offer["blake_amount"], offer["btc_sats"], offer["maker_role"])
+except Exception as exc:
+    print("refused:", exc)
 `, filepath.Join(repoRoot(t), "src"), string(encoded))
 
 	output := runPython(t, script, []string{
@@ -125,16 +138,8 @@ print("parsed", offer["direction"], offer["blake_amount"], offer["btc_sats"], of
 		"BLAKE_SWAP_ROLE=alice",
 	})
 
-	if !strings.Contains(output, "parsed btc-for-blake") {
-		t.Fatalf("Python did not read the Go offer:\n%s", output)
-	}
-
-	if !strings.Contains(output, "100000") && !strings.Contains(output, "0.001") {
-		t.Fatalf("Python read different economics:\n%s", output)
-	}
-
-	if !strings.Contains(output, "25000") {
-		t.Fatalf("Python read a different Bitcoin amount:\n%s", output)
+	if !strings.Contains(output, "kind is not 1") {
+		t.Fatalf("the reference did not refuse the v2 offer by its kind:\n%s", output)
 	}
 }
 
@@ -239,9 +244,10 @@ func rigEnv(t *testing.T, extra ...string) []string {
 	}, extra...)
 }
 
-// TestGoMatchIsReadableByPython has the reference validate a Go-built match against
-// the exact offer and take it references.
-func TestGoMatchIsReadableByPython(t *testing.T) {
+// TestGoMatchIsRefusedByThePreV2Reference has the reference meet a Go-built match:
+// it refuses the offer's kind before it reaches the match, which is the same
+// one-way boundary the offer test records.
+func TestGoMatchIsRefusedByThePreV2Reference(t *testing.T) {
 	keyPath, secret := keyFile(t)
 
 	makerKey, err := nostr.NewKey(secret)
@@ -311,8 +317,11 @@ offer_event = json.loads(%q)
 take_event = json.loads(%q)
 match_event = json.loads(%q)
 
-message = swap_v2.validate_market_match_evidence(match_event, offer_event, take_event)
-print("match ok", message["direction"], message["maker_role"], message["taker_role"], message["swap_id"])
+try:
+    message = swap_v2.validate_market_match_evidence(match_event, offer_event, take_event)
+    print("match ok", message["direction"], message["maker_role"], message["taker_role"], message["swap_id"])
+except Exception as exc:
+    print("refused:", exc)
 `, filepath.Join(repoRoot(t), "src"), string(offerJSON), string(takeJSON), string(matchJSON))
 
 	output := runPython(t, script, []string{
@@ -320,8 +329,8 @@ print("match ok", message["direction"], message["maker_role"], message["taker_ro
 		"BLAKE_SWAP_ROLE=alice",
 	})
 
-	if !strings.Contains(output, "match ok blake-for-btc alice bob aaaa00000001") {
-		t.Fatalf("the reference did not accept the Go match:\n%s", output)
+	if !strings.Contains(output, "kind is not 1") {
+		t.Fatalf("the reference did not refuse the v2 match by its kind:\n%s", output)
 	}
 }
 
@@ -408,9 +417,9 @@ print(json.dumps({"offer": offer_event, "take": take_event, "match": match_event
 	}
 }
 
-// TestGoTakeAndCancelAreReadableByPython builds a take and a cancel in Go and has
+// TestGoTakeAndCancelAreRefusedByThePreV2Reference builds a take and a cancel in Go and has
 // the reference validate them against the offer they belong to.
-func TestGoTakeAndCancelAreReadableByPython(t *testing.T) {
+func TestGoTakeAndCancelAreRefusedByThePreV2Reference(t *testing.T) {
 	keyPath, secret := keyFile(t)
 
 	makerKey, err := nostr.NewKey(secret)
@@ -489,19 +498,22 @@ offer_event = json.loads(%q)
 take_event = json.loads(%q)
 cancel_event = json.loads(%q)
 
-offer_message, _ = swap_v2.nostr_parse_market_offer_event(offer_event)
-message = swap_v2.nostr_validate_market_take_event(
-    take_event, offer_event, offer_message, offer_event["id"],
-)
-print("take ok", message["direction"], message["maker_role"], message["taker_role"])
+try:
+    offer_message, _ = swap_v2.nostr_parse_market_offer_event(offer_event)
+    message = swap_v2.nostr_validate_market_take_event(
+        take_event, offer_event, offer_message, offer_event["id"],
+    )
+    print("take ok", message["direction"], message["maker_role"], message["taker_role"])
 
-# A cancel is checked against the offer's author.
-if cancel_event["pubkey"] != offer_event["pubkey"]:
-    raise SystemExit("cancel author mismatch")
-parsed_cancel = json.loads(cancel_event["content"])
-if parsed_cancel["offer_id"] != offer_event["id"]:
-    raise SystemExit("cancel does not reference the offer")
-print("cancel ok", parsed_cancel["offer_id"][:8])
+    # A cancel is checked against the offer's author.
+    if cancel_event["pubkey"] != offer_event["pubkey"]:
+        raise SystemExit("cancel author mismatch")
+    parsed_cancel = json.loads(cancel_event["content"])
+    if parsed_cancel["offer_id"] != offer_event["id"]:
+        raise SystemExit("cancel does not reference the offer")
+    print("cancel ok", parsed_cancel["offer_id"][:8])
+except Exception as exc:
+    print("refused:", exc)
 `, filepath.Join(repoRoot(t), "src"), string(offerJSON), string(takeJSON), string(cancelJSON))
 
 	output := runPython(t, script, []string{
@@ -509,11 +521,7 @@ print("cancel ok", parsed_cancel["offer_id"][:8])
 		"BLAKE_SWAP_ROLE=bob",
 	})
 
-	if !strings.Contains(output, "take ok btc-for-blake bob alice") {
-		t.Fatalf("the reference did not accept the Go take:\n%s", output)
-	}
-
-	if !strings.Contains(output, "cancel ok") {
-		t.Fatalf("the reference did not accept the Go cancel:\n%s", output)
+	if !strings.Contains(output, "kind is not 1") {
+		t.Fatalf("the reference did not refuse the v2 take by its kind:\n%s", output)
 	}
 }

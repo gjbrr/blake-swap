@@ -122,8 +122,8 @@ func TestRenderMarketStateMatchesTheReference(t *testing.T) {
 BLAKE/BTC MARKET STATE
 ======================
 
-abababababab pending blake-for-btc 0.1 BLAKE 25,000 sats
-efefefefefef in-progress btc-for-blake 2.5 BLAKE 1,000,000 sats
+abababababab OPEN blake-for-btc 0.1 BLAKE 25,000 sats
+efefefefefef MATCHED btc-for-blake 2.5 BLAKE 1,000,000 sats
 `
 
 	if got := renderMarketState([]marketflow.Entry{open, matched}); got != want {

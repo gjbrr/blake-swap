@@ -510,6 +510,218 @@ def test_preflight_paths_are_configurable():
     )
 
 
+def test_publication_journal_and_recovery_signer(state):
+    """
+    Cover the publication journal and the explicit recovery signer.
+
+    Both are on the mainnet fund/refund path and otherwise stay almost
+    unexecuted under the regtest suite.
+    """
+    sys.path.insert(0, str(ROOT / "src"))
+    import publication_journal
+    import swap_v2
+
+    journal = Path(state) / "journal"
+    request_id = "ab" * 16
+    terms = {"operation": "publish", "direction": "blake-for-btc"}
+    event = {
+        "id": "cd" * 32,
+        "pubkey": "11" * 32,
+        "content": "{}",
+    }
+
+    def write_json(path, data, mode=0o600, fsync_directory=False):
+        path.write_text(json.dumps(data))
+        path.chmod(mode)
+
+    def verify_event(item):
+        if item.get("id") != event["id"]:
+            raise RuntimeError("bad event")
+
+    created = publication_journal.prepare_publication(
+        journal,
+        request_id,
+        terms,
+        build_event=lambda: event,
+        verify_event=verify_event,
+        write_json=write_json,
+    )
+    again = publication_journal.prepare_publication(
+        journal,
+        request_id,
+        terms,
+        build_event=lambda: (_ for _ in ()).throw(
+            AssertionError("rebuilt")
+        ),
+        verify_event=verify_event,
+        write_json=write_json,
+    )
+    check(
+        "journal reuses the same request",
+        again["event"] == created["event"] == event,
+    )
+
+    try:
+        publication_journal.prepare_publication(
+            journal,
+            request_id,
+            {"operation": "other"},
+            build_event=lambda: event,
+            verify_event=verify_event,
+            write_json=write_json,
+        )
+    except RuntimeError as exc:
+        check(
+            "journal refuses a reused request id",
+            "different terms" in str(exc),
+            str(exc),
+        )
+    else:
+        fail("journal refuses a reused request id", "no error")
+
+    marked = publication_journal.mark_publication(
+        journal,
+        request_id,
+        event["id"],
+        "uncertain",
+        write_json=write_json,
+    )
+    acked = publication_journal.mark_publication(
+        journal,
+        request_id,
+        event["id"],
+        "acknowledged",
+        write_json=write_json,
+    )
+    sticky = publication_journal.mark_publication(
+        journal,
+        request_id,
+        event["id"],
+        "uncertain",
+        write_json=write_json,
+    )
+    check(
+        "journal acknowledgement is sticky",
+        marked["status"] == "uncertain"
+        and acked["status"] == "acknowledged"
+        and sticky["status"] == "acknowledged",
+    )
+
+    try:
+        publication_journal.prepare_publication(
+            journal,
+            "zz",
+            terms,
+            build_event=lambda: event,
+            verify_event=verify_event,
+            write_json=write_json,
+        )
+    except ValueError:
+        ok("journal rejects a bad request id")
+    else:
+        fail("journal rejects a bad request id", "no error")
+
+    pubkey = "02" + "ab" * 32
+    unsigned = "psbt-unsigned"
+    signed = "psbt-signed"
+    tx = {"vout": [{"n": 0}]}
+    before = {
+        "tx": tx,
+        "inputs": [{
+            "witness_utxo": {"amount": 1},
+            "witness_script": "script",
+        }],
+    }
+    after = {
+        "tx": tx,
+        "inputs": [{
+            "witness_utxo": {"amount": 1},
+            "witness_script": "script",
+            "partial_signatures": {pubkey: "sig"},
+        }],
+    }
+
+    def signer_cli(method, *args, wallet=None):
+        if method == "getwalletinfo":
+            return {"private_keys_enabled": True}
+        if method == "getdescriptorinfo":
+            return {"descriptor": "wpkh(key)"}
+        if method == "deriveaddresses":
+            return ["bcrt1qrecovery"]
+        if method == "getaddressinfo":
+            return {
+                "ismine": True,
+                "iswatchonly": False,
+                "pubkey": pubkey,
+            }
+        if method == "decodepsbt":
+            return before if args[0] == unsigned else after
+        raise AssertionError(method)
+
+    saved = (
+        swap_v2.btc_cli,
+        swap_v2.blake_cli,
+        swap_v2.sign_wallet_psbt,
+        os.environ.get("BLAKE_SWAP_RECOVERY_SWAP_ID"),
+        os.environ.get("BLAKE_SWAP_RECOVERY_SIGNER_CHAIN"),
+        os.environ.get("BLAKE_SWAP_RECOVERY_SIGNER_WALLET"),
+    )
+    swap = swap_v2.Swap(
+        swap_id="abc123def456",
+        state="BTC_FUNDED",
+        created_at=1,
+        btc_sats=25000,
+        secret_hex=None,
+        secret_hash="11" * 32,
+        blake_timeout=200,
+        btc_timeout=100,
+        blake_amount_base_units=100000,
+        btc_bob_pub=pubkey,
+    )
+
+    try:
+        swap_v2.btc_cli = signer_cli
+        swap_v2.blake_cli = signer_cli
+        swap_v2.sign_wallet_psbt = (
+            lambda cli, psbt, wallet: {"psbt": signed}
+        )
+        os.environ["BLAKE_SWAP_RECOVERY_SWAP_ID"] = swap.swap_id
+        os.environ["BLAKE_SWAP_RECOVERY_SIGNER_CHAIN"] = "btc"
+        os.environ["BLAKE_SWAP_RECOVERY_SIGNER_WALLET"] = "recover"
+        result = swap_v2.sign_refund_psbt(swap, "btc", unsigned)
+        check(
+            "recovery signer signs one refund",
+            result["psbt"] == signed,
+        )
+
+        os.environ["BLAKE_SWAP_RECOVERY_SIGNER_CHAIN"] = ""
+        try:
+            swap_v2.sign_refund_psbt(swap, "btc", unsigned)
+        except RuntimeError as exc:
+            check(
+                "incomplete recovery signer is refused",
+                "Incomplete" in str(exc),
+                str(exc),
+            )
+        else:
+            fail("incomplete recovery signer is refused", "no error")
+    finally:
+        swap_v2.btc_cli, swap_v2.blake_cli, swap_v2.sign_wallet_psbt = (
+            saved[0],
+            saved[1],
+            saved[2],
+        )
+        for name, value in (
+            ("BLAKE_SWAP_RECOVERY_SWAP_ID", saved[3]),
+            ("BLAKE_SWAP_RECOVERY_SIGNER_CHAIN", saved[4]),
+            ("BLAKE_SWAP_RECOVERY_SIGNER_WALLET", saved[5]),
+        ):
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
 def test_reverse_calls_are_wired():
     text = ENGINE.read_text()
     problems = []
@@ -566,6 +778,7 @@ def main():
         test_other_commands_stay_closed(state_path)
         test_auto_mine_and_reverse_helper(state_path)
         test_settlement_firewall(state_path)
+        test_publication_journal_and_recovery_signer(state_path)
 
     test_preflight_paths_are_configurable()
     test_reverse_calls_are_wired()

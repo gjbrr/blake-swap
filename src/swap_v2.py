@@ -3200,9 +3200,17 @@ def find_confirmed_htlc_spend(
         cli("getblockcount")
     )
 
-    if not 0 <= start_height <= tip_height:
+    if start_height < 0:
         raise RuntimeError(
             "Invalid historical settlement scan range"
+        )
+
+    # A reorg can disconnect the recorded funding block. Its height is
+    # then above the new tip. That is "not confirmed", not a bad range.
+    if start_height > tip_height:
+        raise RuntimeError(
+            "SECURITY FAILURE: recorded funding block is not confirmed "
+            "on the active chain"
         )
 
     scan_count = tip_height - start_height + 1

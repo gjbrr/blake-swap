@@ -345,7 +345,62 @@ func (e Event) Serialize() ([]byte, error) {
 		return nil, err
 	}
 
-	return bytes.TrimRight(buffer.Bytes(), "\n"), nil
+	return unescapeLineSeparators(bytes.TrimRight(buffer.Bytes(), "\n")), nil
+}
+
+// unescapeLineSeparators rewrites the two escapes Go's encoder always emits.
+//
+// encoding/json escapes U+2028 and U+2029 so its output stays safe inside a
+// <script>, and SetEscapeHTML(false) does not turn that off. The protocol's
+// canonical form is Python's json.dumps(ensure_ascii=False), which leaves both
+// runes raw, so a value containing either one hashed differently on the two
+// sides. Only these two sequences are rewritten, and only when the backslash
+// that begins them is not itself escaped.
+func unescapeLineSeparators(encoded []byte) []byte {
+	if !bytes.Contains(encoded, []byte(`\u202`)) {
+		return encoded
+	}
+
+	out := make([]byte, 0, len(encoded))
+
+	for i := 0; i < len(encoded); {
+		if encoded[i] != '\\' {
+			out = append(out, encoded[i])
+			i++
+
+			continue
+		}
+
+		j := i
+
+		for j < len(encoded) && encoded[j] == '\\' {
+			j++
+		}
+
+		run := j - i
+
+		if run%2 == 1 && j+5 <= len(encoded) {
+			switch string(encoded[j : j+5]) {
+			case "u2028":
+				out = append(out, encoded[i:j-1]...)
+				out = append(out, "\u2028"...)
+				i = j + 5
+
+				continue
+			case "u2029":
+				out = append(out, encoded[i:j-1]...)
+				out = append(out, "\u2029"...)
+				i = j + 5
+
+				continue
+			}
+		}
+
+		out = append(out, encoded[i:j]...)
+		i = j
+	}
+
+	return out
 }
 
 // normalizeTags makes a nil tag list encode as [] rather than null.
@@ -809,5 +864,5 @@ func canonicalMap(message map[string]any) ([]byte, error) {
 		return nil, err
 	}
 
-	return bytes.TrimRight(buffer.Bytes(), "\n"), nil
+	return unescapeLineSeparators(bytes.TrimRight(buffer.Bytes(), "\n")), nil
 }

@@ -378,3 +378,46 @@ func TestDuplicateKeyIsRefused(t *testing.T) {
 		t.Fatal("malformed JSON was accepted")
 	}
 }
+
+// TestCanonicalKeepsLineSeparatorsRaw: Go's encoder escapes U+2028 and U+2029
+// even with SetEscapeHTML(false), while the protocol's canonical form is
+// Python's json.dumps(ensure_ascii=False), which leaves them raw. A value
+// containing either rune used to hash differently on the two sides.
+func TestCanonicalKeepsLineSeparatorsRaw(t *testing.T) {
+	canonical, err := CanonicalJSON(map[string]any{
+		"later": "x\u2028y\u2029z",
+		"text":  `\u2028`,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := "{\"later\":\"x\u2028y\u2029z\",\"text\":\"\\\\u2028\"}"
+
+	if string(canonical) != want {
+		t.Fatalf("canonical = %q, want %q", canonical, want)
+	}
+
+	built, err := Build(strings.Repeat("ab", 32), WithContent([]byte("{\"a\":\"x\u2028y\"}")))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	serialized, err := built.Serialize()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(string(serialized), "\u2028") {
+		t.Fatalf("serialize did not keep the separator raw: %s", serialized)
+	}
+
+	// The literal text of an escape is untouched: it is two characters, not the
+	// rune, and the canonical form must say so.
+	if !strings.Contains(string(canonical), `"text":"\\u2028"`) {
+		t.Fatalf("a literal escape was rewritten: %s", canonical)
+	}
+}

@@ -85,6 +85,13 @@ func MustParse(s string) Dec {
 // optional exponent ("1e-8", "1.19", "-0.5e3"). Rejected: everything else,
 // including NaN and infinities, so callers get one class of failure.
 func Parse(s string) (Dec, error) {
+	const (
+		// maxExponent bounds the scientific-notation exponent.
+		maxExponent = 64
+		// maxDigits bounds the significand before it becomes a big.Int.
+		maxDigits = 128
+	)
+
 	text := strings.TrimSpace(s)
 
 	if text == "" {
@@ -122,6 +129,16 @@ func Parse(s string) (Dec, error) {
 			return Dec{}, fmt.Errorf("decimal: %q has an invalid exponent", s)
 		}
 
+		// An exponent is a shape, not a free multiplier. Without a bound,
+		// `1e-5000000` makes every later formatter build a five-million-digit
+		// power of ten, and `1e-2147483648` wraps the scale negative. The finest
+		// unit this protocol moves is 1e-8, so 64 is far beyond any real value.
+		if parsed > maxExponent || parsed < -maxExponent {
+			return Dec{}, fmt.Errorf(
+				"decimal: %q has an exponent outside +/-%d", s, maxExponent,
+			)
+		}
+
 		exp = parsed
 	}
 
@@ -147,6 +164,10 @@ func Parse(s string) (Dec, error) {
 				return Dec{}, fmt.Errorf("decimal: %q is not a number", s)
 			}
 		}
+	}
+
+	if len(intPart)+len(fracPart) > maxDigits {
+		return Dec{}, fmt.Errorf("decimal: %q has more than %d digits", s, maxDigits)
 	}
 
 	digits := intPart + fracPart

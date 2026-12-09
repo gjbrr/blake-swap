@@ -1212,12 +1212,6 @@ def test_final_blake_claim_pending_reorg():
         #
         wait_for_mempool(h.blake_cli, txid)
 
-        h.require(
-            True,
-            "reorged final BLAKE claim "
-            "did not return to mempool",
-        )
-
         for role in (
             "alice",
             "bob",

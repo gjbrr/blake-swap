@@ -467,3 +467,52 @@ func TestClaimBlakeNeedsTheRevealedSecret(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// TestClaimBTCRefusesWithinTheRefundMargin: claiming once the refund timelock is
+// at hand publishes the preimage while the counterparty can still take the
+// funding back, so the claimer can lose the whole trade. The guard lives in the
+// engine because the browser worker and resume-all call it directly, and a guard
+// in one command line is not a guard.
+func TestClaimBTCRefusesWithinTheRefundMargin(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemory()
+
+	btc := &fakeNode{height: 399}
+	engine := NewEngine(st, fund.NewMemStore(), nil, btc)
+	engine.Identity = aliceIdentity
+
+	record := settlementSwap(t, st, "aaaa00000290", state.BTCFunded)
+	record.BTCTimeout = 400
+
+	if err := st.Save(ctx, store.Alice, record); err != nil {
+		t.Fatal(err)
+	}
+
+	// The default margin is two blocks, so 398 and later are refused.
+	if _, err := engine.ClaimBTC(ctx, record.SwapID); err == nil ||
+		!strings.Contains(err.Error(), "would race a refund") {
+		t.Fatalf("claim at 399 with a 400 timelock answered %v", err)
+	}
+
+	if err := engine.requireClaimMargin(ctx, chain.BTC, btc, 400); err == nil {
+		t.Fatal("399 was accepted against a 400 timelock")
+	}
+
+	btc.height = 397
+
+	if err := engine.requireClaimMargin(ctx, chain.BTC, btc, 400); err != nil {
+		t.Fatalf("397 was refused against a 400 timelock: %v", err)
+	}
+
+	// The same rule binds the BLAKE leg.
+	if err := engine.requireClaimMargin(ctx, chain.Blake, btc, 400); err != nil {
+		t.Fatalf("397 was refused against a BLAKE timelock: %v", err)
+	}
+
+	// A caller that needs a wider margin gets one.
+	engine.MinClaimBlocks = 10
+
+	if err := engine.requireClaimMargin(ctx, chain.BTC, btc, 400); err == nil {
+		t.Fatal("397 was accepted with a ten-block margin")
+	}
+}

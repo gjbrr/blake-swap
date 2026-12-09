@@ -2658,6 +2658,16 @@ func buildEngine() (*swap.Engine, func(), error) {
 	engine.Funding.FeeTargetBlocks = fundingTarget
 
 	engine.Funding.AutoMine = autoMine()
+
+	// One margin, read once: the engine refuses the claim and the driver's own
+	// pre-checks use the same number, so the two cannot drift apart again.
+	claimMargin, err := minBTCClaimBlocks()
+	if err != nil {
+		return nil, cleanup, err
+	}
+
+	engine.MinClaimBlocks = claimMargin
+
 	engine.Now = time.Now
 	engine.BeforeSettlement = func(
 		ctx context.Context, record *model.Swap, ch chain.Chain, branch htlc.Branch,

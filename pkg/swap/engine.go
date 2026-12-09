@@ -44,6 +44,10 @@ type Node interface {
 	InMempool(ctx context.Context, txid string) (bool, error)
 }
 
+// DefaultMinClaimBlocks is the margin a claim leaves before the refund
+// timelock, when the caller does not choose one.
+const DefaultMinClaimBlocks int64 = 2
+
 // The engine must be wireable to the real node surface, not just to test doubles.
 var _ Node = (*chain.Node)(nil)
 
@@ -80,6 +84,11 @@ type Engine struct {
 	// regtest/no-fork case (or a caller that has not wired provenance). The XBT
 	// leg no longer needs a native guard: its wallet signs SIGHASH_UNIFIED.
 	NativeBlake, NativeBTC fund.NativeGuard
+	// MinClaimBlocks is the margin, in blocks, that a claim must still leave
+	// before the refund timelock matures. Claiming once the timelock is close
+	// publishes the preimage while the counterparty's refund is also valid, so
+	// the claim can lose the whole trade. Zero means DefaultMinClaimBlocks.
+	MinClaimBlocks int64
 	// RequireUnifiedBlake makes a taker reject BLAKE funding whose input
 	// signatures are not SIGHASH_UNIFIED. It is set on mainnet XBT, where a
 	// shared coin spent with a legacy signature would be valid on Bitcoin; it

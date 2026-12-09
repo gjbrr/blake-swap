@@ -331,7 +331,7 @@ func minBTCClaimBlocks() (int64, error) {
 	raw := os.Getenv("BLAKE_SWAP_RUN_MIN_BTC_CLAIM_BLOCKS")
 
 	if raw == "" {
-		return 2, nil
+		return swap.DefaultMinClaimBlocks, nil
 	}
 
 	value, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)

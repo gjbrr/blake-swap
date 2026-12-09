@@ -531,6 +531,23 @@ func (e *Engine) ReceiveAccept(ctx context.Context, swapID string) (*MessageResu
 		return nil, err
 	}
 
+	//
+	// An acceptance is only meaningful before the swap starts. A second one that
+	// arrives after funding would replace the keys the funded HTLC was paid to,
+	// and neither the claim nor the refund would find it.
+	//
+	if swap.State != state.Offered {
+		return nil, fmt.Errorf(
+			"receive-accept requires state OFFERED; this swap is %s", swap.State,
+		)
+	}
+
+	if swap.BlakeBobPub != nil || swap.BTCBobPub != nil {
+		return nil, fmt.Errorf(
+			"SECURITY FAILURE: the swap already carries Bob's contract keys",
+		)
+	}
+
 	peer, err := e.peerFor(swap)
 
 	if err != nil {

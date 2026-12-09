@@ -516,3 +516,38 @@ func TestClaimBTCRefusesWithinTheRefundMargin(t *testing.T) {
 		t.Fatal("397 was accepted with a ten-block margin")
 	}
 }
+
+// TestReceiveAcceptRefusesAfterFunding: a second acceptance that arrives after
+// funding would replace the keys the funded HTLC was paid to, and neither the
+// claim nor the refund would find it. The state gate refuses before the
+// transport is read, so the test needs no peer.
+func TestReceiveAcceptRefusesAfterFunding(t *testing.T) {
+	ctx := context.Background()
+	engine, st := newEngine(t)
+
+	record := newRecord(t, "aaaa00000301")
+	record.State = state.BTCFunded
+
+	if err := st.Save(ctx, store.Alice, record); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := engine.ReceiveAccept(ctx, record.SwapID); err == nil ||
+		!strings.Contains(err.Error(), "requires state OFFERED") {
+		t.Fatalf("a post-funding acceptance was not refused: %v", err)
+	}
+
+	// An offered swap that already pinned Bob's keys is a contradiction too.
+	offered := newRecord(t, "aaaa00000302")
+	key := strings.Repeat("ab", 32)
+	offered.BlakeBobPub = &key
+
+	if err := st.Save(ctx, store.Alice, offered); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := engine.ReceiveAccept(ctx, offered.SwapID); err == nil ||
+		!strings.Contains(err.Error(), "already carries Bob's contract keys") {
+		t.Fatalf("an acceptance over pinned keys was not refused: %v", err)
+	}
+}

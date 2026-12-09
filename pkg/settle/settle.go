@@ -508,9 +508,15 @@ func Refund(ctx context.Context, node Node, req Request, opts Options) (*Plan, e
 			})
 		}
 
+		// A refund is time-locked: the input must be non-final or the node is
+		// free to mine the transaction before the HTLC's branch is valid, and
+		// the locktime would be a comment rather than a constraint.
+		funding := req.Funding
+		funding.Sequence = chain.NonFinalSequence
+
 		raw, err := node.CreateRawTransactionAt(
 			ctx,
-			[]chain.Outpoint{req.Funding},
+			[]chain.Outpoint{funding},
 			map[string]decimal.Dec{
 				req.Destination: amount.Sats(outputSats).Coin(),
 			},

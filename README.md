@@ -91,7 +91,8 @@ are in [`docs/NOSTRINO_PULL.md`](docs/NOSTRINO_PULL.md).
 > wired into the worker. The browser's fund/claim buttons therefore cannot move
 > money in this tree. The dev proxy also needs authentication before it is safe
 > to run on a shared machine. Both are findings in
-> [`docs/AUDIT_2026-11-20.md`](docs/AUDIT_2026-11-20.md). The strict
+> [`docs/AUDIT_2026-11-20.md`](docs/AUDIT_2026-11-20.md), and again at `77a3b43` in
+> [`docs/AUDIT_2026-12-09.md`](docs/AUDIT_2026-12-09.md). The strict
 > fork-native UTXO rule — and why the current CLI does not yet enforce it — is
 > in [`docs/FORK_NATIVE.md`](docs/FORK_NATIVE.md).
 

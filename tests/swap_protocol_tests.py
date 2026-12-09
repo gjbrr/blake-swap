@@ -95,6 +95,9 @@ node_config_problems = node_config.node_config_problems
 
 ALICE_WALLET = "alice"
 BOB_WALLET = "bob"
+# scripts/test-nodes mines its bootstrap blocks to this wallet. On a
+# fresh datadir that is the whole finite BLAKE pool.
+RIG_WALLET = "rig"
 
 ALICE_PARTICIPANT_KEY = ALICE_BASE / "test-participant.key"
 BOB_PARTICIPANT_KEY = BOB_BASE / "test-participant.key"
@@ -562,6 +565,98 @@ def ensure_bitcoin_wallet_funds(
     )
 
 
+def blake_wallet_available(wallet: str) -> bool:
+    """Load `wallet` when it already exists. Do not create an empty one."""
+    loaded = blake_cli("listwallets")
+
+    if isinstance(loaded, list) and wallet in loaded:
+        return True
+
+    listing = blake_cli("listwalletdir")
+    names = []
+
+    if isinstance(listing, dict):
+        names = [
+            entry.get("name")
+            for entry in listing.get("wallets", [])
+            if isinstance(entry, dict)
+        ]
+
+    if wallet not in names:
+        return False
+
+    blake_cli("loadwallet", wallet)
+    return True
+
+
+def recycle_blake_to_alice(source_wallet: str) -> None:
+    """
+    Move one wallet's spendable BLAKE to Alice and confirm it.
+
+    A fresh rig keeps the finite subsidy in the bootstrap wallet, and
+    those coinbases are immature until they have 100 confirmations.
+    Mining confirms them; it does not mint a replacement once issuance
+    has stopped.
+    """
+    if source_wallet == ALICE_WALLET:
+        return
+
+    if not blake_wallet_available(source_wallet):
+        return
+
+    balance = trusted_balance(blake_cli, source_wallet)
+
+    if balance <= 0:
+        info = blake_cli("getbalances", wallet=source_wallet)
+        immature = 0.0
+
+        if isinstance(info, dict):
+            immature = float(
+                info.get("mine", {}).get("immature", 0) or 0
+            )
+
+        if immature <= 0:
+            return
+
+        addr = blake_cli(
+            "getnewaddress",
+            "",
+            "bech32",
+            wallet=source_wallet,
+        )
+        blake_cli("generatetoaddress", 100, addr)
+        balance = trusted_balance(blake_cli, source_wallet)
+
+        if balance <= 0:
+            return
+
+    alice_addr = blake_cli(
+        "getnewaddress",
+        "",
+        "bech32",
+        wallet=ALICE_WALLET,
+    )
+
+    txid = blake_cli(
+        "sendall",
+        json.dumps([alice_addr]),
+        wallet=source_wallet,
+    )
+
+    mine_addr = blake_cli(
+        "getnewaddress",
+        "",
+        "bech32",
+        wallet=ALICE_WALLET,
+    )
+    blake_cli("generatetoaddress", 1, mine_addr)
+
+    print(
+        f"  BLAKE recycled {source_wallet} -> Alice:",
+        txid,
+    )
+
+
 def ensure_blake_alice_reserve(
     minimum: float = 0.05,
 ) -> None:
@@ -575,7 +670,9 @@ def ensure_blake_alice_reserve(
     Protocol Alice is always the BLAKE funder. Bob does not require an
     initial BLAKE reserve: successful swaps naturally transfer BLAKE to
     Bob, and that accumulated spendable balance is swept back to Alice
-    when her reserve drops below `minimum`.
+    when her reserve drops below `minimum`. A fresh `scripts/test-nodes`
+    datadir holds that pool in the `rig` wallet instead, so that wallet
+    is swept the same way.
     """
     alice_balance = trusted_balance(
         blake_cli,
@@ -596,43 +693,15 @@ def ensure_blake_alice_reserve(
         f"bob={bob_balance:.8f}"
     )
 
-    if bob_balance > 0:
-        alice_addr = blake_cli(
-            "getnewaddress",
-            "",
-            "bech32",
-            wallet=ALICE_WALLET,
+    for source in (BOB_WALLET, RIG_WALLET):
+        recycle_blake_to_alice(source)
+        alice_balance = trusted_balance(
+            blake_cli,
+            ALICE_WALLET,
         )
 
-        txid = blake_cli(
-            "sendall",
-            json.dumps(
-                [alice_addr]
-            ),
-            wallet=BOB_WALLET,
-        )
-
-        #
-        # Mining still confirms transactions even though fresh BLAKE
-        # issuance at this height is exhausted.
-        #
-        mine_addr = blake_cli(
-            "getnewaddress",
-            "",
-            "bech32",
-            wallet=ALICE_WALLET,
-        )
-
-        blake_cli(
-            "generatetoaddress",
-            1,
-            mine_addr,
-        )
-
-        print(
-            "  BLAKE recycled Bob -> Alice:",
-            txid,
-        )
+        if alice_balance >= minimum:
+            break
 
     alice_balance = trusted_balance(
         blake_cli,

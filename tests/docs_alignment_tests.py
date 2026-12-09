@@ -88,6 +88,22 @@ def script_source():
     )
 
 
+def go_source():
+    """The Go tree is the implementation too.
+
+    A variable the docs tell an operator to set may be read by the Go engine
+    rather than by the reference, and the specification covers both. Scanning
+    only src/ and scripts/ made the Go-only knobs look undocumented.
+    """
+    sources = []
+
+    for directory in ("pkg", "cmd", "internal"):
+        for path in sorted(ROOT.joinpath(directory).rglob("*.go")):
+            sources.append(path.read_text())
+
+    return "\n".join(sources)
+
+
 # ---------------------------------------------------------------- checks
 
 
@@ -127,7 +143,7 @@ def test_referenced_paths_exist(docs):
 
 
 def test_documented_env_vars_are_read(docs):
-    haystack = engine_source() + script_source()
+    haystack = engine_source() + script_source() + go_source()
     problems = []
 
     for path, text in docs.items():
@@ -135,7 +151,7 @@ def test_documented_env_vars_are_read(docs):
             if variable not in haystack:
                 problems.append(
                     f"{path.relative_to(ROOT)}: {variable} is read nowhere "
-                    "in src/ or scripts/"
+                    "in src/, scripts/ or the Go tree"
                 )
 
     check("every documented environment variable is read by the code", problems)

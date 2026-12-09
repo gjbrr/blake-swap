@@ -134,7 +134,8 @@ the new test asserts 21 BTC blocks, 46 BLAKE blocks, and 14700
 seconds of Bob's recovery. The proposal plan asserts 27 BTC blocks
 and 58 BLAKE blocks, with the same 14700-second recovery figure.
 Offers, timeout refresh, and reverse-match acceptance on this branch
-call the proposal plan rather than the minimum plan.
+call the proposal plan rather than the minimum plan. The owner
+leans toward keeping that for every offer, if it is the safer plan.
 
 The Go package `pkg/timeout` on `dev` has no proposal buffers.
 
@@ -168,7 +169,11 @@ allowlists and the matching opt-in is `1`.
   `list`, `show`, `take-market-offer`, `accept-market-match`,
   `receive-blake-funded`, `reconcile`). `dashboard` uses a slightly
   smaller RPC allowlist. Other commands, including funding, claims,
-  and refunds, stay refused on mainnet.
+  and refunds, stay refused on mainnet. That refusal is the code at
+  `4b673d3`. The owner says funding, claims, and refunds are meant
+  to be unblocked, and that work is starting on a separate branch
+  off `wip-chatgpt`, for `blake-for-btc` first. Reverse
+  (`btc-for-blake`) follows after that direction is validated.
 
 The engine command `mainnet-preflight` requires the network setting
 `main`. It calls `getblockchaininfo` and `getblockhash` on both
@@ -182,6 +187,8 @@ It shells out to hardcoded paths under the home directory
 (`Downloads/bitcoin-31.1`, `.bitcoin`, `bitcoin-blake-rc2`,
 `blake-mainnet/data`, BLAKE RPC port 18332) and checks the same
 height and the same two hashes. It is tied to one operator machine.
+The owner is not sure those paths or that checkpoint are still
+current.
 
 ### Publication journal
 
@@ -237,8 +244,8 @@ inside the funding-scan cap.
 33 unit, 29 regtest, and 2 nostr: 64 suites. `README.md` says 63.
 `tests/README.md` says 63 and "32 unit" and lists three of the four
 new files. `recovery_discovery_tests.py` is registered and is not in
-that inventory table. The alignment suite on `dev` would reject
-those counts; this commit was not run here.
+that inventory table. The owner says the suite has at least 64
+tests, so 64 is the count and 63 is stale.
 
 ## Conflict with this pull request
 
@@ -1151,6 +1158,9 @@ The code does not settle these.
    swap process sleeps. Which of those is the intended shape?
 10. `BLAKE_SWAP_AUTO_MINE` defaults to on. Is that still wanted
     anywhere except the regtest rig?
+11. Should `wip-chatgpt` be replayed onto `dev`, or reworked for
+    the Go port? The owner has not decided. The mainnet funding
+    work is starting on a branch off `wip-chatgpt`, not off `dev`.
 
 ## 16. Glossary
 

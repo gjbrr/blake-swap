@@ -18,6 +18,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+
+	"github.com/gjbrr/blake-swap/pkg/event"
 	"io"
 	"regexp"
 	"sort"
@@ -595,71 +597,10 @@ func Encode(message any, expected *Kind) ([]byte, error) {
 	return encoded, nil
 }
 
-// rejectDuplicateKeys walks the JSON token stream and refuses repeated keys in
-// any object.
+// rejectDuplicateKeys refuses a document with a repeated object key.
+//
+// One scanner, in pkg/event, so the rule holds on every path that reads signed
+// content, not only where the settlement decoder happens to look.
 func rejectDuplicateKeys(data []byte) error {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-
-	if err := scanValue(decoder); err != nil {
-		return refuse("invalid JSON")
-	}
-
-	return nil
-}
-
-func scanValue(decoder *json.Decoder) error {
-	token, err := decoder.Token()
-
-	if err != nil {
-		return err
-	}
-
-	delim, ok := token.(json.Delim)
-
-	if !ok {
-		return nil
-	}
-
-	switch delim {
-	case '{':
-		seen := map[string]bool{}
-
-		for decoder.More() {
-			keyToken, err := decoder.Token()
-
-			if err != nil {
-				return err
-			}
-
-			key, _ := keyToken.(string)
-
-			if seen[key] {
-				return refuse("duplicate JSON key: %s", key)
-			}
-
-			seen[key] = true
-
-			if err := scanValue(decoder); err != nil {
-				return err
-			}
-		}
-
-		_, err = decoder.Token()
-
-		return err
-
-	case '[':
-		for decoder.More() {
-			if err := scanValue(decoder); err != nil {
-				return err
-			}
-		}
-
-		_, err = decoder.Token()
-
-		return err
-	}
-
-	return nil
+	return event.DuplicateKey(data)
 }

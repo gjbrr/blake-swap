@@ -406,6 +406,19 @@ func DecodeContent(
 		payload = []byte(raw)
 	}
 
+	//
+	// A signed content with a repeated key means one thing to this reader and
+	// another to a reader that keeps the first value, so it is refused rather
+	// than resolved last-wins.
+	//
+	if err := event.DuplicateKey(payload); err != nil {
+		if hasDeclaration {
+			return nil, fmt.Errorf("SECURITY FAILURE: coordination content: %w", err)
+		}
+
+		return nil, nil
+	}
+
 	var message map[string]any
 
 	if err := json.Unmarshal(payload, &message); err != nil {

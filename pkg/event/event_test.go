@@ -2,6 +2,7 @@ package event
 
 import (
 	"encoding/hex"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -340,5 +341,40 @@ func TestExpirationOutlivesTheTerms(t *testing.T) {
 
 	if ExpirationFor(expires) != expires+ExpirationGrace {
 		t.Fatalf("expiration = %d, want expires+%d", ExpirationFor(expires), ExpirationGrace)
+	}
+}
+
+// TestDuplicateKeyIsRefused: encoding/json keeps the last value, so a signed
+// content with two values of one field reads differently here and in a reader
+// that keeps the first. The reference refuses the document, and so does this.
+func TestDuplicateKeyIsRefused(t *testing.T) {
+	cases := map[string]string{
+		`{"type":"x","type":"y"}`:           "type",
+		`{"a":{"b":1,"b":2}}`:               "b",
+		`{"a":[{"c":1,"c":2}]}`:             "c",
+		`{"type":"x","version":2,"a":1}`:    "",
+		`{"nested":{"deep":{"k":1,"k":2}}}`: "k",
+	}
+
+	for document, key := range cases {
+		err := DuplicateKey([]byte(document))
+
+		if key == "" {
+			if err != nil {
+				t.Fatalf("%s: %v", document, err)
+			}
+
+			continue
+		}
+
+		var duplicate *DuplicateKeyError
+
+		if !errors.As(err, &duplicate) || duplicate.Key != key {
+			t.Fatalf("%s: err = %v, want a duplicate of %q", document, err, key)
+		}
+	}
+
+	if err := DuplicateKey([]byte(`{"a":`)); err == nil {
+		t.Fatal("malformed JSON was accepted")
 	}
 }

@@ -350,6 +350,68 @@ def reverse_swap_recorded(swap_id):
     return False
 
 
+# One margin for both chains. The Go engine reads this same variable,
+# defaults it to 2, and applies it to ClaimBTC and ClaimBlake. There is
+# no separate BLAKE name there, so this engine does not invent one.
+CLAIM_MARGIN_ENV = "BLAKE_SWAP_RUN_MIN_BTC_CLAIM_BLOCKS"
+DEFAULT_CLAIM_MARGIN_BLOCKS = 2
+
+
+def claim_margin_blocks():
+    """
+    Blocks a new claim must leave before the refund timelock.
+
+    A claim inside the margin publishes the preimage while the
+    counterparty's refund is also valid, so the claim can lose the
+    trade. The same number is used for Bitcoin and BLAKE.
+    """
+    raw = os.environ.get(
+        CLAIM_MARGIN_ENV,
+        str(DEFAULT_CLAIM_MARGIN_BLOCKS),
+    )
+
+    try:
+        margin = int(str(raw).strip())
+    except ValueError:
+        raise ValueError(
+            f"{CLAIM_MARGIN_ENV} must be an integer"
+        ) from None
+
+    if margin < 1:
+        raise ValueError(
+            f"{CLAIM_MARGIN_ENV} must be >= 1"
+        )
+
+    return margin
+
+
+def require_claim_margin(chain, timeout):
+    """
+    Refuse a new claim that would race the refund timelock.
+
+    The height is read from that chain here, so a direct command, run,
+    and resume all see the same rule. A claim the record already names
+    does not call this: that path is recovery, and the preimage is
+    already public. A non-positive timeout has no timelock to race.
+    """
+    timeout = int(timeout)
+
+    if timeout <= 0:
+        return
+
+    margin = claim_margin_blocks()
+    cli = btc_cli if chain == "btc" else blake_cli
+    height = int(cli("getblockcount"))
+
+    if height >= timeout - margin:
+        label = "Bitcoin" if chain == "btc" else "BLAKE"
+        raise RuntimeError(
+            f"{label} claim refused: height {height} is within "
+            f"{margin} blocks of the refund timelock {timeout}, "
+            "so the claim would race a refund"
+        )
+
+
 def guard_mainnet_spend(swap_id=None):
     """
     Mainnet funding, claims, and refunds.
@@ -9280,6 +9342,17 @@ def command_claim_blake(args):
         )
 
     #
+    # A recorded BLAKE claim, including one remembered across a reorg,
+    # is recovery of a preimage that was already published. A new claim
+    # reads the BLAKE height itself and refuses inside the margin.
+    #
+    if (
+        not swap.blake_claim_txid
+        and not swap.blake_reorg_claim_txid
+    ):
+        require_claim_margin("blake", swap.blake_timeout)
+
+    #
     # Knowing S is not sufficient. Before Bob moves BLAKE,
     # the Bitcoin spend which revealed S must still be
     # confirmed on Bitcoin's active chain.
@@ -10620,6 +10693,14 @@ def command_claim_btc(args):
         raise ValueError(
             "claim-btc requires state BTC_FUNDED"
         )
+
+    #
+    # A recorded Bitcoin claim is recovery: the preimage is already
+    # public. A new claim reads the Bitcoin height itself and refuses
+    # inside the margin, whichever command reached this function.
+    #
+    if not swap.btc_claim_txid:
+        require_claim_margin("btc", swap.btc_timeout)
 
     recovered = require_recovered_branch(
         swap,
@@ -24025,17 +24106,7 @@ def command_run(args):
                     print("reason: protocol Alice secret preconditions are not proven")
                     return
 
-                min_blocks = int(
-                    os.environ.get(
-                        "BLAKE_SWAP_RUN_MIN_BTC_CLAIM_BLOCKS",
-                        "2",
-                    )
-                )
-
-                if min_blocks < 1:
-                    raise ValueError(
-                        "BLAKE_SWAP_RUN_MIN_BTC_CLAIM_BLOCKS must be >= 1"
-                    )
+                min_blocks = claim_margin_blocks()
 
                 remaining = int(
                     report.get("timeouts", {}).get(
@@ -24044,7 +24115,9 @@ def command_run(args):
                     )
                 )
 
-                if remaining < min_blocks:
+                # Same boundary as require_claim_margin: height >=
+                # timeout - margin is remaining <= margin.
+                if remaining <= min_blocks:
                     print()
                     print("RUN RESULT: refusing automatic claim-btc")
                     print(

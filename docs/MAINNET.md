@@ -80,9 +80,17 @@ budgets for two confirmations on each claim and does not enforce that
 depth. A reorg can still unconfirm a funding or a claim that this code
 has already acted on.
 
-`run` and `resume` refuse an automatic Bitcoin claim when fewer than
-`BLAKE_SWAP_RUN_MIN_BTC_CLAIM_BLOCKS` blocks remain before the Bitcoin
-timeout (default 2). A direct `claim-btc` does not apply that margin.
+`claim-btc` and `claim-blake` read the current chain height themselves
+and refuse a new claim when that height is within
+`BLAKE_SWAP_RUN_MIN_BTC_CLAIM_BLOCKS` of the refund timelock (default
+2). The same variable and default cover both chains. The Go engine does
+the same and has no separate BLAKE name, so this one is not given a
+second name here. Exactly that many blocks remaining is refused
+(`height >= timeout - margin`). A claim the record already names is
+recovery and is not refused, because the preimage is already public.
+`run` and `resume` apply the same margin before an automatic Bitcoin
+claim, and the claim function checks again. This holds on regtest as
+well as mainnet: a direct claim near the timelock now stops.
 
 ## Checkpoint
 

@@ -1402,6 +1402,243 @@ def test_journaled_publication_and_reverse_records(state):
     )
 
 
+def test_claim_margin_binds_direct_claims(state):
+    """
+    claim-btc and claim-blake refuse inside the margin themselves.
+
+    The height comes from the chain, on mainnet and on regtest. A claim
+    the record already names is recovery and is not stopped.
+    """
+    sys.path.insert(0, str(ROOT / "src"))
+    import hashlib
+    import swap_v2
+    from coincurve import PrivateKey
+
+    key = PrivateKey()
+    pubkey = key.public_key.format(compressed=True)[1:].hex()
+    other = "ab" * 32
+    key_path = Path(state) / "claim-margin.key"
+    key_path.write_text(key.secret.hex() + "\n")
+
+    saved_env = {
+        name: os.environ.get(name)
+        for name in (
+            "BLAKE_SWAP_PARTICIPANT_KEY_FILE",
+            "BLAKE_SWAP_AUTO_MINE",
+            "BLAKE_SWAP_RUN_MIN_BTC_CLAIM_BLOCKS",
+            "BLAKE_SWAP_MAINNET_BLAKE_FOR_BTC",
+        )
+    }
+    saved = (
+        swap_v2.BLAKE_NETWORK,
+        swap_v2.btc_cli,
+        swap_v2.blake_cli,
+        swap_v2.load_swap,
+        swap_v2.BASE_SWAP_DIR,
+    )
+    swap_v2.BASE_SWAP_DIR = Path(state) / "claim-margin"
+    os.environ["BLAKE_SWAP_PARTICIPANT_KEY_FILE"] = str(key_path)
+    os.environ.pop("BLAKE_SWAP_AUTO_MINE", None)
+    os.environ.pop("BLAKE_SWAP_RUN_MIN_BTC_CLAIM_BLOCKS", None)
+
+    secret = "11" * 32
+    secret_hash = hashlib.sha256(bytes.fromhex(secret)).hexdigest()
+    timeout = 400
+
+    def make_swap(chain, **extra):
+        fields = dict(
+            swap_id=SWAP_ID,
+            state=(
+                swap_v2.State.BTC_FUNDED.value
+                if chain == "btc"
+                else swap_v2.State.BTC_CLAIMED.value
+            ),
+            created_at=1,
+            btc_sats=100_000,
+            secret_hex=secret,
+            secret_hash=secret_hash,
+            blake_timeout=timeout,
+            btc_timeout=timeout,
+            blake_amount_base_units=100_000_000,
+            nostr_alice_pub=pubkey if chain == "btc" else other,
+            nostr_bob_pub=other if chain == "btc" else pubkey,
+            revealed_secret_hex=secret if chain == "blake" else None,
+        )
+        fields.update(extra)
+        return swap_v2.Swap(**fields)
+
+    def run_claim(chain, swap, height):
+        calls = []
+
+        def cli(method, *args, wallet=None):
+            calls.append(method)
+            if method == "getblockcount":
+                return height
+            raise RuntimeError(f"past the claim margin via {method}")
+
+        swap_v2.btc_cli = cli
+        swap_v2.blake_cli = cli
+        swap_v2.load_swap = lambda *args, **kwargs: swap
+        command = (
+            swap_v2.command_claim_btc
+            if chain == "btc"
+            else swap_v2.command_claim_blake
+        )
+        try:
+            command(type("Args", (), {"swap_id": SWAP_ID})())
+        except Exception:
+            run_claim.calls = calls
+            raise
+        run_claim.calls = calls
+        return calls
+
+    def expect_margin(chain, network, height):
+        swap = make_swap(chain)
+        try:
+            run_claim(chain, swap, height)
+        except RuntimeError as exc:
+            return "would race a refund" in str(exc)
+        return False
+
+    def expect_past(chain, network, height):
+        swap = make_swap(chain)
+        try:
+            run_claim(chain, swap, height)
+        except RuntimeError as exc:
+            text = str(exc)
+            return (
+                "past the claim margin" in text
+                or "no Bitcoin claim txid" in text
+                or "no Bitcoin funding txid" in text
+            )
+        except ValueError as exc:
+            return "funding txid" in str(exc)
+        return False
+
+    try:
+        for network in ("main", "regtest"):
+            swap_v2.BLAKE_NETWORK = network
+            if network == "main":
+                os.environ["BLAKE_SWAP_MAINNET_BLAKE_FOR_BTC"] = "1"
+            else:
+                os.environ.pop("BLAKE_SWAP_MAINNET_BLAKE_FOR_BTC", None)
+
+            for chain in ("btc", "blake"):
+                check(
+                    f"{network} claim-{chain} refuses inside the margin",
+                    expect_margin(chain, network, timeout - 2),
+                )
+                check(
+                    f"{network} claim-{chain} proceeds outside the margin",
+                    expect_past(chain, network, timeout - 3),
+                )
+
+            recorded = make_swap(
+                "btc",
+                btc_claim_txid="cc" * 32,
+                btc_funding_txid="dd" * 32,
+                btc_funding_vout=0,
+            )
+            calls = []
+
+            def recovering(method, *args, wallet=None):
+                calls.append(method)
+                if method == "getblockcount":
+                    raise AssertionError(
+                        "a recorded claim consulted the margin"
+                    )
+                if method == "getmempoolentry":
+                    return {"vsize": 100}
+                if method == "getrawtransaction":
+                    return {
+                        "vin": [{
+                            "txid": recorded.btc_funding_txid,
+                            "vout": 0,
+                            "txinwitness": [
+                                recorded.secret_hex,
+                                "aa",
+                                "01",
+                                "bb",
+                            ],
+                        }],
+                    }
+                raise AssertionError(method)
+
+            swap_v2.btc_cli = recovering
+            swap_v2.blake_cli = recovering
+            swap_v2.load_swap = lambda *args, **kwargs: recorded
+            swap_v2.command_claim_btc(
+                type("Args", (), {"swap_id": SWAP_ID})()
+            )
+            check(
+                f"{network} claim-btc recovers a recorded claim "
+                "inside the margin",
+                "getblockcount" not in calls,
+            )
+
+        os.environ["BLAKE_SWAP_RUN_MIN_BTC_CLAIM_BLOCKS"] = "5"
+        swap_v2.BLAKE_NETWORK = "regtest"
+        check(
+            "a wider margin refuses one block further out",
+            expect_margin("btc", "regtest", timeout - 5),
+        )
+        check(
+            "a wider margin still allows a claim beyond it",
+            expect_past("btc", "regtest", timeout - 6),
+        )
+
+        os.environ["BLAKE_SWAP_RUN_MIN_BTC_CLAIM_BLOCKS"] = "nope"
+        try:
+            run_claim("btc", make_swap("btc"), timeout - 3)
+        except ValueError as exc:
+            check(
+                "a non-integer claim margin is refused",
+                "must be an integer" in str(exc),
+                str(exc),
+            )
+        else:
+            fail("a non-integer claim margin is refused", "no error")
+
+        os.environ["BLAKE_SWAP_RUN_MIN_BTC_CLAIM_BLOCKS"] = "0"
+        try:
+            run_claim("blake", make_swap("blake"), 1)
+        except ValueError as exc:
+            check(
+                "a zero claim margin is refused",
+                "must be >= 1" in str(exc),
+                str(exc),
+            )
+        else:
+            fail("a zero claim margin is refused", "no error")
+
+        os.environ.pop("BLAKE_SWAP_RUN_MIN_BTC_CLAIM_BLOCKS", None)
+        untimed = make_swap("btc")
+        untimed.btc_timeout = 0
+        try:
+            run_claim("btc", untimed, 999)
+        except ValueError as exc:
+            check(
+                "a claim with no timelock does not read the margin",
+                "funding txid" in str(exc) and run_claim.calls == [],
+                f"{exc}; calls={run_claim.calls}",
+            )
+        else:
+            fail("a claim with no timelock does not read the margin", "no error")
+    finally:
+        (
+            swap_v2.BLAKE_NETWORK,
+            swap_v2.btc_cli,
+            swap_v2.blake_cli,
+            swap_v2.load_swap,
+            swap_v2.BASE_SWAP_DIR,
+        ) = saved
+        for name, value in saved_env.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
 def test_reverse_calls_are_wired():
     text = ENGINE.read_text()
     problems = []
@@ -1462,6 +1699,7 @@ def main():
         test_mainnet_rpc_firewalls()
         test_mainnet_preflight_command()
         test_journaled_publication_and_reverse_records(state_path)
+        test_claim_margin_binds_direct_claims(state_path)
 
     test_preflight_paths_are_configurable()
     test_reverse_calls_are_wired()

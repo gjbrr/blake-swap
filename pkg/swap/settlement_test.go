@@ -13,7 +13,9 @@ import (
 	"github.com/gjbrr/blake-swap/pkg/chain"
 	"github.com/gjbrr/blake-swap/pkg/contract"
 	"github.com/gjbrr/blake-swap/pkg/fund"
+	"github.com/gjbrr/blake-swap/pkg/htlc"
 	"github.com/gjbrr/blake-swap/pkg/model"
+	"github.com/gjbrr/blake-swap/pkg/settle"
 	"github.com/gjbrr/blake-swap/pkg/state"
 	"github.com/gjbrr/blake-swap/pkg/store"
 )
@@ -33,6 +35,11 @@ type mempoolNode struct {
 	// walletEntries and walletTxs are what any bound wallet reports.
 	walletEntries []chain.WalletEntry
 	walletTxs     map[string]*chain.WalletTx
+
+	// sendErr makes the broadcast fail, which is the case the durable candidate
+	// has to survive; sent records what was offered to the node.
+	sendErr error
+	sent    []string
 }
 
 func newMempoolNode() *mempoolNode {
@@ -79,6 +86,10 @@ type stubWallet struct {
 
 func (w *stubWallet) Name() string { return w.name }
 
+func (w *stubWallet) NewAddress(context.Context) (string, error) {
+	return "bcrt1qdestination", nil
+}
+
 func (w *stubWallet) AddressInfo(_ context.Context, address string) (*chain.AddressInfo, error) {
 	return &chain.AddressInfo{Address: address, Solvable: true}, nil
 }
@@ -99,6 +110,24 @@ func (w *stubWallet) Tx(_ context.Context, txid string) (*chain.WalletTx, error)
 	}
 
 	return tx, nil
+}
+
+// SendRaw records the broadcast and either answers with its txid or the configured
+// rejection.
+func (m *mempoolNode) SendRaw(_ context.Context, hexTx string) (string, error) {
+	m.sent = append(m.sent, hexTx)
+
+	if m.sendErr != nil {
+		return "", m.sendErr
+	}
+
+	tx, ok := m.txs[hexTx]
+
+	if !ok {
+		return "", fmt.Errorf("broadcast of a transaction the node does not know")
+	}
+
+	return tx.TxID, nil
 }
 
 func (m *mempoolNode) BlockHash(_ context.Context, height int64) (string, error) {
@@ -549,5 +578,77 @@ func TestReceiveAcceptRefusesAfterFunding(t *testing.T) {
 	if _, err := engine.ReceiveAccept(ctx, offered.SwapID); err == nil ||
 		!strings.Contains(err.Error(), "already carries Bob's contract keys") {
 		t.Fatalf("an acceptance over pinned keys was not refused: %v", err)
+	}
+}
+
+// TestSettlementKeepsTheCandidateWhenTheBroadcastIsRejected: the signed candidate
+// is the only record of a broadcast that may be in flight. A rejected broadcast
+// has to leave it in place, so the retry re-broadcasts exactly those bytes instead
+// of building a second transaction over the same input, and the error says so.
+func TestSettlementKeepsTheCandidateWhenTheBroadcastIsRejected(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemory()
+
+	node := newMempoolNode()
+	engine := NewEngine(st, fund.NewMemStore(), node, node)
+	engine.Identity = aliceIdentity
+
+	record := fundedBothLegs(t, st, node, "aaaa00000630", state.BTCFunded)
+
+	claimID := strings.Repeat("a4", 32)
+	claim := claimTx(claimID, *record.BTCFundingTxID, 0, *record.SecretHex, 0)
+	claim.Vout = []chain.Vout{{
+		N: 0, Value: amount.Coin(amount.Sats(24_000).Coin().String()),
+	}}
+
+	node.txs["00"] = claim
+	node.sendErr = fmt.Errorf("min relay fee not met")
+
+	build := func(string) (*settle.Plan, error) {
+		return &settle.Plan{Hex: "00", Vsize: 100}, nil
+	}
+
+	_, err := engine.settleAndRecord(ctx, record, chain.BTC, htlc.Claim, build,
+		func(*model.Swap) error { return nil })
+
+	if err == nil || !strings.Contains(err.Error(), "recorded candidate") {
+		t.Fatalf("err = %v", err)
+	}
+
+	persisted, err := st.Load(ctx, record.SwapID)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if persisted.BTCCLaimTxID == nil || *persisted.BTCCLaimTxID != claimID {
+		t.Fatalf("the candidate was not recorded: %v", persisted.BTCCLaimTxID)
+	}
+
+	// The retry sends the same bytes, and a node that accepts them is all that
+	// changes.
+	node.sendErr = nil
+
+	result, err := engine.settleAndRecord(ctx, record, chain.BTC, htlc.Claim, build,
+		func(*model.Swap) error { return nil })
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if result.TxID != claimID || !result.Pending {
+		t.Fatalf("result = %+v", result)
+	}
+
+	// Every byte ever offered to the node is the same transaction: the retry did
+	// not build a second one over the same input.
+	if len(node.sent) < 2 {
+		t.Fatalf("the retry did not broadcast: %v", node.sent)
+	}
+
+	for _, hexTx := range node.sent {
+		if hexTx != "00" {
+			t.Fatalf("a different transaction was built: %v", node.sent)
+		}
 	}
 }

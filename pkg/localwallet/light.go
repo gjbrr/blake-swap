@@ -531,7 +531,12 @@ func (l *LightChain) SendRaw(_ context.Context, hexTx string) (string, error) {
 	decoded, err := tx.Decode(raw)
 
 	if err != nil {
-		return "", nil
+		// The broadcast already happened. Returning success with an empty txid
+		// would have the caller record "" as the settlement's identity.
+		return "", fmt.Errorf(
+			"%s: broadcast accepted but the transaction cannot be decoded: %w",
+			l.ChainName, err,
+		)
 	}
 
 	return decoded.TxIDHex()

@@ -148,11 +148,17 @@ func CreateWith(ctx context.Context, kv KV, passphrase string, random io.Reader)
 		return nil, err
 	}
 
-	if err := kv.Put(ctx, headerKey, encodedHeader); err != nil {
+	//
+	// The header is the "vault exists" marker, so it is written last: a failure
+	// between the two leaves no header and a Create that can be retried, rather
+	// than a store that exists, refuses Create, and cannot be opened because the
+	// verifier never landed.
+	//
+	if err := kv.Put(ctx, verifierKey, []byte(verifier)); err != nil {
 		return nil, err
 	}
 
-	if err := kv.Put(ctx, verifierKey, []byte(verifier)); err != nil {
+	if err := kv.Put(ctx, headerKey, encodedHeader); err != nil {
 		return nil, err
 	}
 

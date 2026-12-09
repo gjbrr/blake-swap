@@ -286,13 +286,16 @@ func writeAtomic(path string, payload []byte, durable bool) error {
 		return err
 	}
 
-	temp := path + ".tmp"
-
-	file, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	// A unique temp name per write: a fixed one is shared by two writers of the same
+	// record, and they interleave into the mixture this function promises not to
+	// publish.
+	file, err := os.CreateTemp(directory, filepath.Base(path)+".*.tmp")
 
 	if err != nil {
 		return err
 	}
+
+	temp := file.Name()
 
 	if _, err := file.Write(payload); err != nil {
 		_ = file.Close()

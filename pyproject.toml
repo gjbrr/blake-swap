@@ -51,6 +51,7 @@ py-modules = [
     "swap_timeout_policy",
     "swap_v2",
     "swap_wire",
+    "publication_journal",
 ]
 
 [tool.setuptools.package-dir]

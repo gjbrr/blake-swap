@@ -28,11 +28,41 @@ def ok(message):
     print("PASS ", message)
 
 
+FAILED = []
+
+
 def fail(name, exc):
     global FAIL
     FAIL += 1
+    FAILED.append((name, str(exc)))
     print("FAIL ", name)
     print("     ", exc)
+
+
+def wait_for_mempool(cli, txid, seconds=15):
+    """
+    invalidateblock puts the disconnected transaction back in the
+    mempool asynchronously. A claim that runs first treats the tx as
+    absent and then fails to replace it.
+    """
+    deadline = time.time() + seconds
+    last = "not seen"
+
+    while time.time() < deadline:
+        try:
+            entry = cli("getmempoolentry", txid)
+        except Exception as exc:
+            last = str(exc)
+            entry = None
+
+        if entry:
+            return entry
+
+        time.sleep(0.25)
+
+    raise h.TestFailure(
+        f"{txid} did not return to the mempool within {seconds}s: {last}"
+    )
 
 
 def output_of(proc):
@@ -44,12 +74,149 @@ def output_of(proc):
 
 
 
+def blake_datadir():
+    return Path(h.BLAKE_DATADIR).resolve()
+
+
+def blake_debug_tail():
+    log = blake_datadir() / "regtest" / "debug.log"
+
+    if not log.exists():
+        return "(no BLAKE debug.log)"
+
+    lines = log.read_text(errors="replace").splitlines()
+    return "\n".join(lines[-40:])
+
+
+def blake_rpc_up():
+    try:
+        h.blake_cli("getblockcount")
+    except Exception:
+        return False
+
+    return True
+
+
+def blake_daemon_running():
+    datadir_text = str(blake_datadir())
+    configured = str(h.BLAKE_DATADIR)
+
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+
+        try:
+            cmdline = (
+                proc / "cmdline"
+            ).read_bytes().replace(
+                b"\x00",
+                b" ",
+            ).decode(
+                "utf-8",
+                errors="replace",
+            )
+        except (OSError, PermissionError):
+            continue
+
+        if "bitcoind" in cmdline and (
+            datadir_text in cmdline
+            or configured in cmdline
+        ):
+            return True
+
+    return False
+
+
+def start_blake_daemon():
+    """
+    Start a local BLAKE daemon that is already down.
+
+    This is only the recovery path. A mempool-loss restart copies the
+    running daemon's own argv (see restart_local_blake_without_mempool),
+    which is how a hardcoded flag list was dropped: Knots rejects
+    `-blake2b_headline` on the command line, and the option already
+    lives in bitcoin.conf when the chain is real BLAKE. The command
+    here matches scripts/test-nodes: datadir plus daemon. Chain flags
+    stay in that datadir's bitcoin.conf, including txindex.
+    """
+    bitcoind = Path(h.BLAKE_CLI).parent / "bitcoind"
+
+    if not bitcoind.exists():
+        h.skip(
+            "BLAKE bitcoind executable not found next to bitcoin-cli",
+            details=[f"expected: {bitcoind}"],
+        )
+
+    cmd = [
+        str(bitcoind),
+        "-regtest",
+        f"-datadir={blake_datadir()}",
+        "-daemon",
+    ]
+
+    proc = h.run(cmd, expect_ok=False)
+
+    if proc.returncode != 0:
+        raise h.TestFailure(
+            "BLAKE daemon did not start\n"
+            + (proc.stdout or "")
+            + (proc.stderr or "")
+            + "\n"
+            + blake_debug_tail()
+        )
+
+
+def wait_for_blake_rpc(seconds):
+    deadline = time.time() + seconds
+
+    while time.time() < deadline:
+        if blake_rpc_up():
+            return True
+
+        time.sleep(0.25)
+
+    return False
+
+
+def restore_blake_node_if_down():
+    """
+    Bring a crashed local BLAKE daemon back for the rest of the run.
+
+    One reorg leaves the node unreachable and every later suite skips,
+    which also drops coverage below the gate.
+    """
+    if h.BLAKE_DATADIR is None or h.BLAKE_RPC_ARGS:
+        return
+
+    if blake_rpc_up():
+        return
+
+    if blake_daemon_running():
+        if wait_for_blake_rpc(30):
+            return
+
+        raise h.TestFailure(
+            "BLAKE daemon is running but RPC is down\n"
+            + blake_debug_tail()
+        )
+
+    start_blake_daemon()
+
+    if not wait_for_blake_rpc(90):
+        raise h.TestFailure(
+            "BLAKE daemon did not recover\n"
+            + blake_debug_tail()
+        )
+
+
 def restart_local_blake_without_mempool():
     """
     Restart the local BLAKE daemon with an empty mempool.
 
     Delegates to the shared harness helper, which rebuilds the command
     from the running daemon's own argv instead of a hardcoded copy.
+    A node that is already down is brought back by restore_blake_node_if_down
+    before the next test.
     """
     h.restart_local_node_without_mempool("blake")
 
@@ -1016,16 +1183,7 @@ def test_final_blake_claim_pending_reorg():
         # Disconnected claim should normally be
         # returned to the mempool.
         #
-        entry = h.blake_cli(
-            "getmempoolentry",
-            txid,
-        )
-
-        h.require(
-            bool(entry),
-            "reorged final BLAKE claim "
-            "did not return to mempool",
-        )
+        wait_for_mempool(h.blake_cli, txid)
 
         for role in (
             "alice",
@@ -1099,6 +1257,8 @@ def test_final_blake_claim_reappears_after_rollback():
         "invalidateblock",
         blockhash,
     )
+
+    wait_for_mempool(h.blake_cli, txid)
 
     try:
         #
@@ -1524,16 +1684,7 @@ def test_final_blake_refund_pending_reorg():
     )
 
     try:
-        entry = h.blake_cli(
-            "getmempoolentry",
-            txid,
-        )
-
-        h.require(
-            bool(entry),
-            "reorged final BLAKE refund "
-            "did not return to mempool",
-        )
+        wait_for_mempool(h.blake_cli, txid)
 
         proc = h.swap_cmd(
             "sync-settlement",
@@ -1659,19 +1810,12 @@ def test_final_blake_refund_reappears_after_rollback():
         blockhash,
     )
 
+    wait_for_mempool(h.blake_cli, txid)
+
     try:
         #
         # invalidateblock returns the exact old refund to mempool.
         #
-        entry = h.blake_cli(
-            "getmempoolentry",
-            txid,
-        )
-
-        h.require(
-            bool(entry),
-            "reorged BLAKE refund did not return to mempool",
-        )
 
         #
         # Model the authoritative durable rollback:
@@ -2052,13 +2196,38 @@ def main():
         ),
     ]
 
-    for name, fn in tests:
+    try:
+        for name, fn in tests:
+            restore_blake_node_if_down()
+            h.ensure_test_wallets()
+
+            try:
+                fn()
+            except Exception as e:
+                text = str(e)
+
+                if (
+                    "Could not connect" in text
+                    or "BLAKE daemon did not" in text
+                ):
+                    try:
+                        restore_blake_node_if_down()
+                        fn()
+                        continue
+                    except Exception as retry_error:
+                        e = retry_error
+
+                fail(
+                    name,
+                    str(e),
+                )
+    finally:
         try:
-            fn()
+            restore_blake_node_if_down()
         except Exception as e:
-            fail(
-                name,
-                str(e),
+            print(
+                "BLAKE node was not restored after reorg tests:",
+                e,
             )
 
     elapsed = time.time() - started
@@ -2067,6 +2236,11 @@ def main():
     print("passes:  ", PASS)
     print("failures:", FAIL)
     print(f"elapsed:  {elapsed:.1f}s")
+
+    for name, detail in FAILED:
+        print("FAILED TEST:", name)
+        lines = detail.splitlines()
+        print("\n".join(lines[-12:]))
     print()
     print(
         "Local regtest only. "

@@ -25,19 +25,19 @@ The `internal` packages are part of the gate as well (`make test` runs
 `./pkg/... ./internal/... ./cmd/server`), because the packaging, documentation,
 conformance and clean-install checks live there.
 
-## 2. The 60 reference suites have a Go disposition
+## 2. The 65 reference suites have a Go disposition
 
 `./scripts/test.sh --list` classifies the reference suites as UNIT, REGTEST and NOSTR. The
-manifest's suite table carries the disposition of all 60, and the counts are the ones that
+manifest's suite table carries the disposition of all 65, and the counts are the ones that
 table prints:
 
 | Class | Suites | Needs |
 |---|---|---|
-| unit | 29 | no nodes: the `UNIT_SUITES` array in `scripts/test.sh` |
+| unit | 34 | no nodes: the `UNIT_SUITES` array in `scripts/test.sh` |
 | regtest | 29 | the two-chain rig: the `REGTEST_SUITES` array in `scripts/test.sh` |
 | nostr | 2 | the rig plus a relay: `swap_isolated_nostr_handshake`, `swap_isolated_full_chain_swap` |
 
-So **31** suites need chain nodes and **29** need no nodes at all. The counts are recomputed
+So **31** suites need chain nodes and **34** need no nodes at all. The counts are recomputed
 from the script by `TestSuiteInventoryCountsMatch`, because an earlier version of this table
 carried 7 and 11 against a registry that had 29 and 29, and stayed wrong through a green
 documentation gate.
@@ -47,8 +47,9 @@ The unit suites are not one kind, and their Go replacements differ accordingly:
 - `chain_cli_transport_tests.py` and `cli_wiring_tests.py` test Python *mechanics* that have
   no Go counterpart — a subprocess argv/stdin boundary and argparse attribute wiring. Their
   portable halves are ported (`pkg/rpc` proves the large body, the exact value types, the
-  retry allowlist and the refusal vocabulary; the CLI proves dispatch completeness over all
-  58 command names). The argv boundary and the argparse bug class are waived inside those Go
+  retry allowlist and the refusal vocabulary; the CLI proves dispatch completeness over the
+  58 Go command names). The Python engine also has `mainnet-preflight`, which that list does
+  not include. The argv boundary and the argparse bug class are waived inside those Go
   tests with a reason apiece.
 - `docs_alignment_tests.py`, `installed_wheel_tests.py` and `packaging_tests.py` test the
   Python *distribution*. Each has the Go-artefact analogue of every invariant

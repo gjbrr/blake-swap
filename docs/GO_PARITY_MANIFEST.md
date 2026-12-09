@@ -35,10 +35,10 @@ Statuses: **ported** (behaviour and tests), **partial** (in progress), **pending
 | `src/swap_v2.py (coordination)` | `pkg/coord` | ported | one Transport interface: the local spool, or Nostr; validation and sender pinning on both |
 | `src/swap_v2.py (relays)` | `pkg/nostr` | ported | relay sessions over a platform connection, publish report, REQ/EOSE with topic filters and several filters per subscription, event cache, the encryption policy |
 | `src/swap_v2.py (durable state)` | `pkg/store` | ported | workflow store: atomic swap records, the message spool, the archive |
-| `src/swap_v2.py (commands)` | `pkg/swap` | ported | the 58 commands as a Go API: the full settlement lifecycle, refunds, the offer/accept handshake, the market commands, and the reporting/recovery/resume paths; a Go participant completes real swaps and refunds against the Python reference in both directions, and both implementations agree about the protocol report. Output-text parity is tracked on the CLI row, not here |
+| `src/swap_v2.py (commands)` | `pkg/swap` | ported | the Go command API for the settlement lifecycle, refunds, the offer/accept handshake, the market commands, and the reporting/recovery/resume paths. Python's mainnet-preflight is not in this API. A Go participant completes real swaps and refunds against the Python reference in both directions, and both implementations agree about the protocol report. Output-text parity is tracked on the CLI row, not here |
 | `src/swap_agent.py` | `pkg/agent` | ported | the autonomous participant's step table, the conditional steps it re-reads the record for, and the failure budget that stops it; the CLI's `agent` command is the equivalent of the reference's separate script |
 | `src/swap_v2.py (market flow)` | `pkg/marketflow` | ported | market events: offer, take, cancel and match are built, parsed and validated the same way; state is derived from evidence, for one offer and for a whole book of them; the market commands that drive it are in the CLI |
-| `src/swap_v2.py (CLI)` | `cmd/blake-swap-cli` | partial | the drop-in CLI: every command with the reference's arguments and environment, plus `next` with no argument as discovery and `next SWAP_ID` as an extension. Byte-identical to the reference, proved command by command by a scripted walk that runs both implementations: `show`, `list`, `status`, `reconcile`, `dashboard`, `resume`, `run`, `market`, `market-state`, `new`, `publish-offer`, `accept-offer`, `receive-accept`, every funding, claim and refund publish and receive, `verify-blake`, `verify-btc`, `fund-blake`, `fund-btc`, `claim-btc`, `claim-blake`, `refund-btc`, `refund-blake`, `complete`, `extract-secret`, `resume-all`, `publish-market-offer`, `publish-market-match`. The four market commands that fetch by id still print their relay chatter differently; they are correct and tested, and that wording is the remaining gap |
+| `src/swap_v2.py (CLI)` | `cmd/blake-swap-cli` | partial | the drop-in CLI for every command the Go dispatcher implements, with the reference's arguments and environment. mainnet-preflight stays on the Python engine. `next` with no argument is discovery and `next SWAP_ID` is an extension. Byte-identical to the reference, proved command by command by a scripted walk that runs both implementations: `show`, `list`, `status`, `reconcile`, `dashboard`, `resume`, `run`, `market`, `market-state`, `new`, `publish-offer`, `accept-offer`, `receive-accept`, every funding, claim and refund publish and receive, `verify-blake`, `verify-btc`, `fund-blake`, `fund-btc`, `claim-btc`, `claim-blake`, `refund-btc`, `refund-blake`, `complete`, `extract-secret`, `resume-all`, `publish-market-offer`, `publish-market-match`. The four market commands that fetch by id still print their relay chatter differently; they are correct and tested, and that wording is the remaining gap |
 | `(new)` | `pkg/vault` | ported | passphrase KDF and record encryption with the NIP-44 primitives |
 | `(new)` | `pkg/walletdep` | ported | the refusal the browser gives for every node wallet path: a sentinel error plus the operation name, so a missing wallet service is reported as a missing wallet service rather than as a proxy or node failure. The package itself is not build-tagged; what is gated on `js && wasm` is the code that answers the node-wallet methods with it, so the CLI and the rig suites keep their node wallet |
 | `(new)` | `pkg/proxy` | ported | the node RPC proxy: credentials stay server-side, the method allowlist and a per-address rate limit are the boundary |
@@ -88,12 +88,13 @@ Statuses: **ported** (behaviour and tests), **partial** (in progress), **pending
 | `PARTICIPANT_ADAPTER_SURFACE`, `PythonParticipantAdapter`, `SwapImplementationPair` | `Capabilities`, `Handle`, `PortableState`, `Decode`, `Encode`, `Protocol`, `Operations`, `Roles`, `PortableFields` | `pkg/adapter` |
 | `chain_dispatch`, `nostr_publish_event_to_relay` | `KV`, `Clock`, `Console`, `HTTP`, `IndexedDB`, `WebSocket`, `Fetch`, `MemoryKV`, `DialWebSocket`, `NewTransport` | `pkg/platform` |
 
-## CLI commands (58)
+## CLI commands (59)
 
-The Go CLI dispatches 58 of these 58. Implemented means the command exists with the reference's arguments and environment; it does not by itself mean the output text is identical, which is tracked per command in the module table above.
+The Go CLI dispatches 58 of these 59. Implemented means the command exists with the reference's arguments and environment; it does not by itself mean the output text is identical, which is tracked per command in the module table above.
 
 | Command | Go | Status |
 |---|---|---|
+| `mainnet-preflight` | — | pending |
 | `new` | `run` | implemented |
 | `show` | `run` | implemented |
 | `advance` | `run` | implemented |
@@ -153,9 +154,9 @@ The Go CLI dispatches 58 of these 58. Implemented means the command exists with 
 | `run` | `run` | implemented |
 | `resume-all` | `run` | implemented |
 
-## Test suites (60)
+## Test suites (65)
 
-Every Python suite and its disposition: 60 ported, 0 partial, 0 pending, 0 waived.
+Every Python suite and its disposition: 60 ported, 0 partial, 5 pending, 0 waived.
 
 A suite is **ported** only when a Go test names it with a `// Parity:` marker and that test exists in the tree; a similar file name is not evidence. **Waived** needs a specific reason, and the check refuses a placeholder.
 
@@ -164,6 +165,7 @@ A suite is **ported** only when a Go test names it with a `// Parity:` marker an
 | `agent_policy_tests.py` | `pkg/agent` | ported | `pkg/agent:TestPlanAlice` |
 | `blake_amount_tests.py` | `pkg/amount` | ported | `pkg/amount:TestParseBlakeExact` |
 | `btc_dynamic_settlement_tests.py` | `pkg/settle` | ported | `pkg/settle:TestBTCDynamicSettlementConvergesToTheMeasuredFee` |
+| `btc_immature_refund_guard_tests.py` | — | pending | — |
 | `chain_cli_transport_tests.py` | `pkg/rpc` | ported | `pkg/rpc:TestTransportParityDisposition` |
 | `cli_wiring_tests.py` | `cmd/blake-swap-cli` | ported | `cmd/blake-swap-cli:TestCommandRegistryDispatchesEveryReferenceCommand` |
 | `command_surface_tests.py` | `cmd/blake-swap-cli` | ported | `cmd/blake-swap-cli:TestCLIParityUnknownSwap`<br>`cmd/blake-swap-cli:TestCLIParityProtocolWalk`<br>`cmd/blake-swap-cli:TestRenderIgnoredMatchesTheReference` |
@@ -175,6 +177,7 @@ A suite is **ported** only when a Go test names it with a `// Parity:` marker an
 | `htlc_key_recovery_tests.py` | `internal/rigsuites` | ported | `internal/rigsuites:TestHTLCKeyRecoverySuite` |
 | `implementation_adapter_tests.py` | `pkg/adapter` | ported | `pkg/adapter:TestContractMatchesTheReferenceFixture` |
 | `installed_wheel_tests.py` | `internal/installcheck` | ported | `internal/installcheck:TestInstalledBinaryComesFromThisCheckout` |
+| `mainnet_blake_for_btc_gate_tests.py` | — | pending | — |
 | `market_state_tests.py` | `pkg/marketflow` | ported | `pkg/marketflow:TestNostrMarketOfferLifecycle` |
 | `moxie_adapter_smoke_tests.py` | `pkg/adapter` | ported | `pkg/adapter:TestContractMatchesTheReferenceFixture` |
 | `nip44_tests.py` | `pkg/nip44` | ported | `pkg/nip44:TestConversationKeyVectors` |
@@ -184,6 +187,7 @@ A suite is **ported** only when a Go test names it with a `// Parity:` marker an
 | `pre_btc_refund_tests.py` | `internal/rigsuites` | ported | `internal/rigsuites:TestParticipantIsolationSuite` |
 | `production_funding_pending_tests.py` | `pkg/swap` | ported | `pkg/swap:TestFundBlakeHappyPath` |
 | `production_settlement_pending_tests.py` | `pkg/swap` | ported | `pkg/swap:TestExtractSecretReadsThePreimageFromTheChain` |
+| `recovery_discovery_tests.py` | — | pending | — |
 | `schema_equality_tests.py` | `pkg/proto` | ported | `pkg/proto:TestEnvelopeRoundTrip` |
 | `security_conformance_tests.py` | `internal/conformance` | ported | `internal/conformance:TestSecurityConformanceManifest` |
 | `swap_autonomous_agents_tests.py` | `pkg/agent` | ported | `pkg/agent:TestPlanAlice` |
@@ -206,6 +210,7 @@ A suite is **ported** only when a Go test names it with a `// Parity:` marker an
 | `swap_market_takes_json_tests.py` | `cmd/blake-swap-cli` | ported | `cmd/blake-swap-cli:TestCLIParityMarketWalk`<br>`cmd/blake-swap-cli:TestCacheDirectoryMatchesTheReferenceStateTree` |
 | `swap_model_settlement_identity_tests.py` | `pkg/model` | ported | `pkg/model:TestSwapModelSettlementIdentityAcceptsALegacyRecord` |
 | `swap_model_timeout_invariant_tests.py` | `pkg/model` | ported | `pkg/model:TestNewRecord` |
+| `swap_network_selection_tests.py` | — | pending | — |
 | `swap_participant_isolation_tests.py` | `internal/rigsuites` | ported | `internal/rigsuites:TestChainAutonomySuite` |
 | `swap_peer_recovery_tests.py` | `internal/rigsuites` | ported | `internal/rigsuites:TestPeerRecoverySuite` |
 | `swap_protocol_tests.py` | `cmd/blake-swap-cli, internal/rigsuites` | ported | `cmd/blake-swap-cli:TestCLIParityProtocolWalk`<br>`internal/rigsuites:TestProtocolSuite` |
@@ -219,5 +224,6 @@ A suite is **ported** only when a Go test names it with a `// Parity:` marker an
 | `swap_settlement_recovery_tests.py` | `internal/rigsuites` | ported | `internal/rigsuites:TestSettlementRecovery` |
 | `swap_timeout_negotiation_tests.py` | `pkg/swap` | ported | `pkg/swap:TestSwapTimeoutNegotiationAcceptsASafeOffer` |
 | `swap_timeout_policy_tests.py` | `pkg/timeout` | ported | `pkg/timeout:TestReferencePlan` |
+| `swap_timeout_proposal_buffer_tests.py` | — | pending | — |
 | `swap_wire_compat_tests.py` | `pkg/swap` | ported | `pkg/swap:TestSwapWireCompatEverySentMessageSatisfiesTheSchema` |
 | `swap_wire_tests.py` | `pkg/wire` | ported | `pkg/wire:TestOfferAndAcceptValidate` |

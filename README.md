@@ -164,7 +164,9 @@ source scripts/participant-env
 
 `scripts/blake` is the operator interface. There is a smaller
 market-only wrapper at `scripts/blake-swap`, and the underlying engine
-is `src/swap_v2.py` with 58 subcommands.
+is `src/swap_v2.py` with 59 subcommands. The Go CLI
+dispatches 58 of them; `mainnet-preflight` stays on this engine. See
+`docs/MAINNET.md`.
 
 ### Safety model
 

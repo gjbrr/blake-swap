@@ -301,6 +301,30 @@ current chain tips with `refresh-timeouts`. This is refused if:
 Refresh preserves `swap_id`, `S`, `H`, and both economic amounts, and
 verifies each of those invariants explicitly after rebuilding.
 
+### 5.8 Proposal buffers
+
+The numbers in §5.3 and §5.4 are the **minimum** plan:
+`build_timeout_plan()` with both buffers at zero, and the plan Bob
+recomputes before he accepts. They stay 21 Bitcoin blocks and 46 BLAKE
+blocks.
+
+A policy-derived offer on the Python engine uses
+`build_proposal_timeout_plan()` instead. That adds 3600 seconds to
+Alice's Bitcoin window before the window is encoded into blocks, and
+3600 seconds to Bob's recovery before the BLAKE window. With the
+default policy the offered plan is 27 Bitcoin blocks and 58 BLAKE
+blocks. The paths are `new` with no explicit heights,
+`refresh-timeouts`, accepting a blake-for-btc take, and importing a
+reverse match. Explicit `--btc-timeout` and `--blake-timeout` heights
+are a regtest override and are not padded again.
+
+`pkg/timeout` on the Go engine has no proposal buffers. `BuildPlan` is
+the minimum plan, 21 and 46. Neither engine's acceptance check requires
+the extra hours: each Bob refuses an offer shorter than his own
+minimum and accepts a longer one. A Go offer of 21/46 therefore
+satisfies a Python Bob, and a Python offer of 27/58 satisfies a Go
+Bob. The Go plan is unchanged.
+
 ---
 
 ## 6. Swap state machine

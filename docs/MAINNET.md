@@ -108,3 +108,32 @@ record `getblockhash` on each chain, and replace the height and both
 hashes in `scripts/mainnet-preflight` and in `command_mainnet_preflight`
 in `src/swap_v2.py`. The two copies must stay the same. The checkpoint
 is not an environment variable.
+
+## Differences from the Go engine
+
+These are the places the two engines do not do the same thing. The Go
+behavior is left as it is.
+
+- **Proposal buffers.** Python offers use the buffered plan in
+  `docs/PROTOCOL.md` §5.8 (27 Bitcoin blocks and 58 BLAKE blocks with
+  the default policy). `BuildPlan` in `pkg/timeout` has no buffers and
+  still offers 21 and 46. Each Bob accepts any offer that meets his
+  minimum, so the two offers interoperate. Explicit timeout heights
+  are not padded on either engine.
+- **Claim margin.** Both engines read
+  `BLAKE_SWAP_RUN_MIN_BTC_CLAIM_BLOCKS` (default 2, and a value below 1
+  is refused) and apply it to a new claim on either chain. The boundary
+  is the same: `height >= timeout - margin` is refused. A claim the
+  live record already names is recovery and is not refused. After a
+  BLAKE reorg, Python also treats `blake_reorg_claim_txid` as a named
+  claim and skips the margin. Go applies the margin whenever the live
+  claim id is empty, which is the state that reorg leaves behind.
+- **Network flag.** Python's `blake_cli` appends `-regtest` only when
+  `BLAKE_SWAP_BLAKE_NETWORK` is `regtest` (the default) and refuses
+  `-regtest`, `-testnet`, `-testnet4`, `-signet`, or `-main` inside
+  `BLAKE_SWAP_BLAKE_RPC_ARGS`. The Go client does not append `-regtest`
+  and does not reject those flags. It uses the configured CLI and
+  datadir.
+- **`mainnet-preflight`.** The engine command and
+  `scripts/mainnet-preflight` are Python. The Go CLI does not dispatch
+  `mainnet-preflight`.

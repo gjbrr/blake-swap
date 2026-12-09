@@ -108,6 +108,70 @@ func (e *Engine) SyncFunding(ctx context.Context, swapID string) (*SyncResult, e
 	return result, nil
 }
 
+// blakeSettlementReorged reports whether the recorded BLAKE settlement is gone.
+//
+// The test is the chain's own answer about the funding outpoint: the record says the
+// HTLC was spent, so a live UTXO at that outpoint is a settlement that no longer
+// exists. A record with no outpoint or no transaction id in a terminal state is a
+// contradiction the caller has to see, not a reorg to repair.
+func blakeSettlementReorged(ctx context.Context, node Node, swap *model.Swap) (bool, error) {
+	if swap.State != state.BlakeClaimed && swap.State != state.BlakeRefunded {
+		return false, nil
+	}
+
+	if swap.BlakeFundingTxID == nil || swap.BlakeFundingVout == nil {
+		return false, fmt.Errorf(
+			"SECURITY FAILURE: %s state with no BLAKE funding outpoint", swap.State,
+		)
+	}
+
+	if swap.State == state.BlakeClaimed && swap.BlakeClaimTxID == nil {
+		return false, fmt.Errorf(
+			"SECURITY FAILURE: BLAKE_CLAIMED with no recorded claim transaction",
+		)
+	}
+
+	if swap.State == state.BlakeRefunded && swap.BlakeRefundTxID == nil {
+		return false, fmt.Errorf(
+			"SECURITY FAILURE: BLAKE_REFUNDED with no recorded refund transaction",
+		)
+	}
+
+	out, err := node.TxOut(
+		ctx, *swap.BlakeFundingTxID, int64(*swap.BlakeFundingVout),
+	)
+
+	if err != nil {
+		return false, err
+	}
+
+	return out != nil, nil
+}
+
+// revertBlakeSettlement moves a reorged settlement back to the Bitcoin checkpoint.
+//
+// The transaction id is kept in the record's reorg field: it was real, it was signed,
+// and the next attempt must be able to say which transaction the reorg removed. The
+// live field is cleared so a claim or refund builds a fresh spend.
+func revertBlakeSettlement(swap *model.Swap) error {
+	switch swap.State {
+	case state.BlakeClaimed:
+		swap.BlakeReorgClaimTxID = swap.BlakeClaimTxID
+		swap.BlakeClaimTxID = nil
+		swap.BlakeClaimBlockHash = nil
+
+		return swap.ApplyReorg(state.BTCClaimed)
+	case state.BlakeRefunded:
+		swap.BlakeReorgRefundTxID = swap.BlakeRefundTxID
+		swap.BlakeRefundTxID = nil
+		swap.BlakeRefundBlockHash = nil
+
+		return swap.ApplyReorg(state.BTCRefunded)
+	}
+
+	return nil
+}
+
 // SyncSettlement reconciles durable state with confirmed settlement truth.
 //
 // Coordination messages are not required: the participant already knows the exact
@@ -130,10 +194,40 @@ func (e *Engine) SyncSettlement(ctx context.Context, swapID string) (*SyncResult
 		)
 
 		switch swap.State {
-		case state.Complete, state.BlakeClaimed, state.BlakeRefunded, state.Offered:
+		case state.Complete, state.Offered:
 			result.End = swap.State
 
 			return result, nil
+		case state.BlakeClaimed, state.BlakeRefunded:
+			//
+			// Both chains settled, so the only thing left to detect is a reorg of the
+			// BLAKE settlement itself: the record says the HTLC was spent and the chain
+			// says the outpoint is unspent. The state goes back to the Bitcoin
+			// checkpoint so the claim or refund can be taken again.
+			//
+			reorged, err := blakeSettlementReorged(ctx, e.Blake, swap)
+
+			if err != nil {
+				return result, err
+			}
+
+			if !reorged {
+				result.End = swap.State
+
+				return result, nil
+			}
+
+			if err := revertBlakeSettlement(swap); err != nil {
+				return result, err
+			}
+
+			if err := e.save(ctx, swap); err != nil {
+				return result, err
+			}
+
+			result.Recovered = append(result.Recovered, "blake settlement reorg")
+
+			continue
 		case state.BlakeFunded:
 			ch = chain.Blake
 			permitted = []htlc.Branch{htlc.Refund}

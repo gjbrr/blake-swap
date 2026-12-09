@@ -112,6 +112,47 @@ var DefaultAllowlist = map[string]bool{
 	"generatetoaddress": true,
 }
 
+// moneyMethods are the allowlisted calls that move funds or create the wallet
+// that holds them. A node wallet behind a loopback proxy is one thing; the same
+// wallet reachable from the network is a spending oracle.
+var moneyMethods = []string{
+	"sendtoaddress",
+	"sendrawtransaction",
+	"createwallet",
+	"importdescriptors",
+	"generatetoaddress",
+}
+
+// LoopbackOnly reports whether a listen host confines the proxy to this machine.
+//
+// An empty host means every interface, which is the opposite of loopback.
+func LoopbackOnly(host string) bool {
+	switch host {
+	case "127.0.0.1", "localhost", "::1":
+		return true
+	}
+
+	return false
+}
+
+// RemoteAllowlist is the default surface without the methods that move money.
+//
+// It is for a proxy that has been deliberately widened to the network: it can
+// still read blocks, balances and transactions, and it cannot spend.
+func RemoteAllowlist() map[string]bool {
+	allow := make(map[string]bool, len(DefaultAllowlist))
+
+	for method, ok := range DefaultAllowlist {
+		allow[method] = ok
+	}
+
+	for _, method := range moneyMethods {
+		delete(allow, method)
+	}
+
+	return allow
+}
+
 // New builds a proxy, or returns an error when it would not be safe.
 func New(cfg Config) (*Proxy, error) {
 	if len(cfg.Chains) == 0 {

@@ -313,3 +313,37 @@ func TestGetWalletInfoIsAllowlisted(t *testing.T) {
 		t.Fatalf("the node saw path %q", n.path)
 	}
 }
+
+// TestLoopbackOnlyAndRemoteAllowlist: a proxy on a network address is a spending
+// oracle, because the allowlist is the engine's own surface and includes
+// sendtoaddress. The widened mode has to drop the methods that move money.
+func TestLoopbackOnlyAndRemoteAllowlist(t *testing.T) {
+	for _, host := range []string{"127.0.0.1", "localhost", "::1"} {
+		if !LoopbackOnly(host) {
+			t.Fatalf("%q is not loopback", host)
+		}
+	}
+
+	for _, host := range []string{"", "0.0.0.0", "::", "192.168.1.2"} {
+		if LoopbackOnly(host) {
+			t.Fatalf("%q is loopback", host)
+		}
+	}
+
+	remote := RemoteAllowlist()
+
+	for _, method := range []string{"sendtoaddress", "sendrawtransaction", "createwallet"} {
+		if remote[method] {
+			t.Fatalf("%s survives the remote allowlist", method)
+		}
+	}
+
+	if !remote["getblockcount"] || !remote["walletprocesspsbt"] {
+		t.Fatal("a read or a signing call was dropped from the remote allowlist")
+	}
+
+	// The default is unchanged: a local caller still has the full surface.
+	if !DefaultAllowlist["sendtoaddress"] {
+		t.Fatal("the local allowlist lost a method it needs")
+	}
+}

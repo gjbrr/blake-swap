@@ -37,7 +37,32 @@ func main() {
 	blakeCookie := flag.String("blake-cookie", "", "file holding the BLAKE node's RPC cookie")
 	rpcRate := flag.Float64("rpc-rate", 40, "proxy requests per second per address")
 	rpcBurst := flag.Int("rpc-burst", 100, "proxy burst per address")
+	allowRemote := flag.Bool("allow-remote", false,
+		"listen on a non-loopback address; refused by default because the node proxy can move money")
+	allowRemoteSpend := flag.Bool("allow-remote-spend", false,
+		"with -allow-remote, keep the wallet methods that move money (sendtoaddress, sendrawtransaction, createwallet, importdescriptors, generatetoaddress)")
 	flag.Parse()
+
+	host, _, err := net.SplitHostPort(*addr)
+
+	if err != nil {
+		fail("%q is not a host:port: %v", *addr, err)
+	}
+
+	remote := !proxy.LoopbackOnly(host)
+
+	if remote && !*allowRemote {
+		fail("refusing to listen on %s: the node proxy can move money, so a non-loopback address needs -allow-remote", *addr)
+	}
+
+	// The default surface is the engine's own, which includes the calls that move
+	// funds. A proxy widened to the network gets the read-only surface unless the
+	// operator also asked for the spending one.
+	proxyAllow := proxy.DefaultAllowlist
+
+	if remote && !*allowRemoteSpend {
+		proxyAllow = proxy.RemoteAllowlist()
+	}
 
 	root, err := filepath.Abs(*dir)
 
@@ -77,7 +102,7 @@ func main() {
 		btcRPC: *btcRPC, blakeRPC: *blakeRPC,
 		btcAuth: *btcAuth, blakeAuth: *blakeAuth,
 		btcCookie: *btcCookie, blakeCookie: *blakeCookie,
-		rate: *rpcRate, burst: *rpcBurst,
+		rate: *rpcRate, burst: *rpcBurst, allow: proxyAllow,
 	})
 
 	if err != nil {
@@ -116,6 +141,9 @@ type proxyConfig struct {
 	// it was meant to protect.
 	rate  float64
 	burst int
+	// allow is the method surface. Nil would default to the full allowlist, which
+	// is why a widened listen computes this explicitly.
+	allow map[string]bool
 }
 
 // buildProxy configures the node proxy, or returns nil when no node is configured.
@@ -175,7 +203,9 @@ func buildProxy(cfg proxyConfig) (*proxy.Proxy, error) {
 		return nil, nil
 	}
 
-	return proxy.New(proxy.Config{Chains: chains, RatePerSecond: cfg.rate, Burst: cfg.burst})
+	return proxy.New(proxy.Config{
+		Chains: chains, Allow: cfg.allow, RatePerSecond: cfg.rate, Burst: cfg.burst,
+	})
 }
 
 // contentSecurityPolicy is the app's policy.

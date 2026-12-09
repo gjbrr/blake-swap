@@ -66,6 +66,26 @@ func renderMarket(entries []marketflow.Entry, now int64) string {
 	return out.String()
 }
 
+// referenceState renders a state the way the reference's transcripts do.
+//
+// The state's own name is the protocol's ("pending", "in-progress"); the uppercase
+// words are the reference's presentation, and the parity walk compares transcripts
+// line by line, so the port has to print what the reference prints.
+func referenceState(value marketflow.OfferState) string {
+	switch value {
+	case marketflow.StatePending:
+		return "OPEN"
+	case marketflow.StateInProgress:
+		return "MATCHED"
+	case marketflow.StateCanceled:
+		return "CANCELLED"
+	case marketflow.StateExpired:
+		return "EXPIRED"
+	}
+
+	return strings.ToUpper(string(value))
+}
+
 // renderMarketState renders the canonical state listing: every offer the evidence
 // describes, whatever state it is in.
 func renderMarketState(entries []marketflow.Entry) string {
@@ -87,7 +107,7 @@ func renderMarketState(entries []marketflow.Entry) string {
 
 		fmt.Fprintf(&out, "%s %s %s %s BLAKE %s sats\n",
 			truncate(offer.EventID, 12),
-			string(entry.State),
+			referenceState(entry.State),
 			string(offer.Direction),
 			pythonFloat(blakeFloat(offer.BlakeAmount)),
 			thousands(offer.BTCSats),
@@ -120,7 +140,7 @@ func marketStateJSON(entries []marketflow.Entry) (string, error) {
 			"direction":    string(offer.Direction),
 			"maker_role":   offer.MakerRole,
 			"taker_role":   offer.TakerRole,
-			"state":        string(entry.State),
+			"state":        referenceState(entry.State),
 		}
 
 		row["cancel_event_id"] = nilIfEmpty(entry.CancelID)

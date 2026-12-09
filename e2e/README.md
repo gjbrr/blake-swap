@@ -10,7 +10,7 @@ Go code: a flow that passes through the UI is the only evidence the UI can do it
 |---|---|---|
 | `xbt` | the fork's regtest node, `blockfilterindex=1` | RPC 18843 on the host |
 | `btc` | Bitcoin Core's regtest node, `blockfilterindex=1` | RPC 18844 on the host |
-| `relay` | torly, carrying deal events, filter batches and the gateway's announcement, and serving the app | 13337 on the host |
+| `relay` | orly, carrying deal events, filter batches and the gateway's announcement, and serving the app | 13337 on the host |
 | `gateway` | nostrino-bridge, one tunnel per chain, announced on the relay | 3340 internal |
 | `playwright` | headless Chromium driving the app | none |
 
@@ -28,7 +28,6 @@ resolves the same genesis on each side.
 ```sh
 # 1. the app the relay serves (built, not committed)
 e2e/build-app.sh
-export APP_DIR=$PWD/e2e/app   # the relay serves this; the default is <repo>/web
 
 # 2. the chain
 docker compose -f e2e/docker-compose.yml up -d --build xbt btc relay gateway
@@ -38,7 +37,7 @@ e2e/mine.sh                       # 110 blocks each, so there are filters to ser
 docker compose -f e2e/docker-compose.yml --profile browser run --rm playwright
 ```
 
-Paths are overridable by environment: `FORK_BITCOIND`, `CORE_BITCOIND`, `TORLY_BINARY`,
+Paths are overridable by environment: `FORK_BITCOIND`, `CORE_BITCOIND`, `ORLY_BINARY`,
 `NOSTRINO_BRIDGE`, `APP_DIR`. The defaults are the workstation these were developed on;
 a different machine sets them.
 
@@ -102,11 +101,6 @@ branch is what every run does, since a first refresh usually reads the old tip.
   announces on its own five minute cycle, so either restart it or wait, or discovery finds
   nothing and the head step times out.
 
-## Cleanup
-
-```sh
-docker compose -f e2e/docker-compose.yml down -v
-```
 ## Cleanup
 
 ```sh

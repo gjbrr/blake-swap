@@ -97,7 +97,7 @@ func Timeline(current state.State) []proto.TimelineStep {
 			ancestor[target] = true
 		}
 
-		for _, candidate := range state.All {
+		for _, candidate := range state.AllStates() {
 			for _, next := range candidate.NextStates() {
 				if next != target {
 					continue

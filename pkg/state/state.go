@@ -28,7 +28,7 @@ const (
 )
 
 // All is every state, in declaration order.
-var All = []State{
+var all = []State{
 	Offered,
 	BlakeFunded,
 	BTCFunded,
@@ -40,9 +40,21 @@ var All = []State{
 	BlakeRefunded,
 }
 
+// AllStates returns every state, in declaration order.
+//
+// It is a copy: the canonical list is not something a caller may reorder at run time,
+// because two packages that disagreed about the order would disagree about the
+// transition tables built from it.
+func AllStates() []State {
+	out := make([]State, len(all))
+	copy(out, all)
+
+	return out
+}
+
 // Parse validates a state string from durable storage or the wire.
 func Parse(s string) (State, error) {
-	for _, candidate := range All {
+	for _, candidate := range all {
 		if string(candidate) == s {
 			return candidate, nil
 		}
@@ -55,8 +67,21 @@ func Parse(s string) (State, error) {
 func (s State) String() string { return string(s) }
 
 // Terminal reports whether the state has no forward edge.
+//
+// An unknown state is not terminal: it is not a state at all, and a caller that
+// treated it as finished would stop supervising a swap it cannot name.
 func (s State) Terminal() bool {
-	return len(forward[s]) == 0
+	known := false
+
+	for _, candidate := range all {
+		if candidate == s {
+			known = true
+
+			break
+		}
+	}
+
+	return known && len(forward[s]) == 0
 }
 
 // forward is ALLOWED_TRANSITIONS.

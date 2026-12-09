@@ -358,7 +358,11 @@ func resolveDatadir(
 	return "", ""
 }
 
-// splitArgs splits a remote-node argument list the way a shell would.
+// splitArgs splits a remote-node argument list on whitespace.
+//
+// It is not a shell: a quoted value containing a space cannot be expressed here, and
+// this function does not pretend otherwise. A path or RPC user with a space needs an
+// environment variable or a config file rather than this form.
 func splitArgs(raw string) []string {
 	if strings.TrimSpace(raw) == "" {
 		return nil

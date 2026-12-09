@@ -310,7 +310,7 @@ func TestStatesAndTransitionsDocumented(t *testing.T) {
 		t.Fatal("docs/PROTOCOL.md is missing")
 	}
 
-	states := state.All
+	states := state.AllStates()
 
 	if len(states) != 9 {
 		t.Fatalf("pkg/state declares %d states, want 9", len(states))

@@ -36,7 +36,13 @@ WASM_TEST_PKGS := ./pkg/decimal ./pkg/amount ./pkg/fees ./pkg/timeout ./pkg/stat
 
 all: wasm
 
-wasm: $(WEB)/page.wasm $(WEB)/worker.wasm
+check-tinygo:
+	@if [ -z "$(TINYGOROOT)" ]; then \
+		echo "tinygo is not installed or not on PATH: TINYGOROOT is empty" >&2; \
+		exit 1; \
+	fi
+
+wasm: check-tinygo $(WEB)/page.wasm $(WEB)/worker.wasm
 
 # TinyGo ships the loader; copy it so the app is self-contained on disk.
 $(LOADER): $(TINYGOROOT)/targets/wasm_exec.js

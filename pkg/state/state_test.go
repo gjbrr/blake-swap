@@ -23,8 +23,8 @@ func TestForwardMatrix(t *testing.T) {
 		BlakeRefunded:  {},
 	}
 
-	for _, from := range All {
-		for _, to := range All {
+	for _, from := range all {
+		for _, to := range all {
 			want := false
 
 			for _, allowed := range legal[from] {
@@ -55,8 +55,8 @@ func TestReorgMatrix(t *testing.T) {
 		BlakeRefunded: BTCRefunded,
 	}
 
-	for _, from := range All {
-		for _, to := range All {
+	for _, from := range all {
+		for _, to := range all {
 			want, present := legal[from]
 			isLegal := present && want == to
 
@@ -118,7 +118,7 @@ func TestTerminalStates(t *testing.T) {
 		}
 	}
 
-	for _, s := range All {
+	for _, s := range all {
 		if s == Complete || s == BlakeRefunded {
 			continue
 		}
@@ -134,7 +134,7 @@ func TestTerminalStates(t *testing.T) {
 }
 
 func TestParse(t *testing.T) {
-	for _, s := range All {
+	for _, s := range all {
 		got, err := Parse(string(s))
 
 		if err != nil || got != s {
@@ -158,11 +158,11 @@ func TestNamesAreStable(t *testing.T) {
 		"BLAKE_REFUNDED",
 	}
 
-	if len(All) != len(want) {
-		t.Fatalf("got %d states, want %d", len(All), len(want))
+	if len(all) != len(want) {
+		t.Fatalf("got %d states, want %d", len(all), len(want))
 	}
 
-	for i, s := range All {
+	for i, s := range all {
 		if string(s) != want[i] {
 			t.Errorf("state %d = %q, want %q", i, s, want[i])
 		}

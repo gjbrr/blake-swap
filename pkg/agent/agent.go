@@ -114,11 +114,11 @@ type Outcome struct {
 	TicksExhausted bool
 }
 
-// ExitCode is the process exit code this outcome implies.
+// ExitCode is the process exit code this outcome implies: 0 when the swap is finished,
+// 3 when the failure budget ran out, and 0 otherwise.
 //
-// The reference agent returns 0 when the swap is finished, 2 when it stops on a security
-// failure and 3 when it gives up after too many failures; a supervisor reads those numbers,
-// so they are part of the contract.
+// A security failure is not an outcome: Run returns it as an error, and the CLI maps
+// that to 2. Keeping the mapping there is what keeps one number in one place.
 func (o Outcome) ExitCode() int {
 	switch {
 	case o.Finished:

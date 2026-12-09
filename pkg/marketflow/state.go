@@ -2,6 +2,7 @@ package marketflow
 
 import (
 	"encoding/json"
+	"math"
 	"sort"
 	"time"
 
@@ -301,7 +302,10 @@ func toInt(value any) int64 {
 	case int64:
 		return typed
 	case float64:
-		if typed != float64(int64(typed)) {
+		// An integral float can still be outside int64, and that conversion is
+		// implementation-defined: refuse it rather than compare garbage.
+		if typed > math.MaxInt64 || typed < math.MinInt64 ||
+			typed != float64(int64(typed)) {
 			return -1
 		}
 

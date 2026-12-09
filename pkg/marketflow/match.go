@@ -60,6 +60,17 @@ func BuildMatch(key *nostr.Key, opts BuildMatchOptions) (event.Event, market.Mat
 		)
 	}
 
+	//
+	// A listing the identity signed directly has no deal id and no listing key,
+	// so there is no key a match could be sealed with. Refusing it here keeps the
+	// failure at the one point that has not created a swap yet.
+	//
+	if !opts.Offer.SealableBy(key) {
+		return event.Event{}, market.Match{}, fmt.Errorf(
+			"a match cannot be sealed for this listing: it is signed by the identity, not by a listing key",
+		)
+	}
+
 	if opts.Taker == nil {
 		return event.Event{}, market.Match{}, fmt.Errorf("a market match needs the take it seals")
 	}

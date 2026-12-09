@@ -85,6 +85,24 @@ func FindSpend(
 		return nil, err
 	}
 
+	// The scan is bounded like the funding scan. A spend is looked for from the
+	// funding height, and a swap that ages without a settlement would otherwise
+	// read every block since, one verbosity-2 getblock at a time.
+	limit := cfg.MaxScanBlocks
+
+	if limit <= 0 {
+		limit = DefaultMaxScanBlocks
+	}
+
+	if blocks := int64(tip) - int64(start) + 2; blocks > limit {
+		return nil, rejectf(
+			"%s spend scan would cover %d blocks, above the %d-block limit "+
+				"(BLAKE_SWAP_MAX_FUNDING_SCAN_BLOCKS). Refusing an unbounded "+
+				"historical scan.",
+			chainName(ch), blocks, limit,
+		)
+	}
+
 	// One block of slack: a tip read just as a block lands must not miss that
 	// block's transactions.
 	for height := start; height <= tip+1; height++ {

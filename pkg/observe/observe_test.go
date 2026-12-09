@@ -884,3 +884,17 @@ func TestFindSpendRejectsAnInactiveTransaction(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// TestFindSpendRefusesAnUnboundedScan: the spend scan reads a verbosity-2 block
+// per height from the funding height, so a swap that ages without a settlement
+// would walk the whole chain one block at a time. It is bounded like the funding
+// scan, and refuses rather than walking.
+func TestFindSpendRefusesAnUnboundedScan(t *testing.T) {
+	node, swap, _ := fundedSwap(t, chain.BTC)
+
+	_, err := FindSpend(context.Background(), node, swap, chain.BTC, Config{MaxScanBlocks: 1})
+
+	if err == nil || !strings.Contains(err.Error(), "above the 1-block limit") {
+		t.Fatalf("err = %v", err)
+	}
+}

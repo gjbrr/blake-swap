@@ -112,7 +112,13 @@ var messageTopics = map[string]string{
 }
 
 // DualRead keeps the pre-v2 kind-1 events readable. DualWrite publishes a kind-1
-// twin beside every v2 message.
+// twin beside every v2 message it can sign itself.
+//
+// The market messages are the exception: an offer, take, match or cancel is signed
+// by a key derived for the listing, and a twin signed by the identity would be a
+// second author claiming the same advertisement. PublishPair skips those, so the
+// migration of the market is one-way: this tree reads the pre-v2 market events and
+// the reference must read the v2 ones.
 //
 // They are the two halves of the migration in docs/PROTOCOL_V2.md: while any
 // participant may still be on a kind-1 build, both shapes are read and both are

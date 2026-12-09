@@ -166,7 +166,7 @@ The controls, in the order to reach for them:
 | `BLAKE_SWAP_MAX_SETTLEMENT_FEE_SATS` | a flat ceiling, applied in addition to the percentage. It can only make the cap stricter, and it is the right control for a *large* HTLC in a spike, where a percentage can permit far more than an operator wants to pay |
 | `BLAKE_SWAP_FEE_TARGET_BLOCKS`, `BLAKE_SWAP_FEE_RATE_MULTIPLIER` | what the estimator is asked for, and how much above it to pay; neither helps if the cap is the binding constraint |
 | `BLAKE_SWAP_BTC_SPEND_FEE_RATE` / `BLAKE_SWAP_BLAKE_SPEND_FEE_RATE` | an explicit **rate** in sat/vB, for a client that reads the fee market itself; takes precedence over the estimator, and over `FEE_TARGET_BLOCKS`/`FEE_RATE_MULTIPLIER`, which it makes irrelevant |
-| `BLAKE_SWAP_BTC_SPEND_FEE_SATS` / `BLAKE_SWAP_BLAKE_SPEND_FEE_SATS` | an explicit **fee** in sats, for an emergency; the most specific *environment* knob, so it wins over the rate variable; it is still subject to both caps |
+| `BLAKE_SWAP_BTC_SPEND_FEE_SATS` / `BLAKE_SWAP_BLAKE_SPEND_FEE_SATS` | an explicit **fee** in sats, for an emergency; it is passed over when a rate is set (the run says so on stdout), and it is still subject to both caps |
 
 The rate is available two ways, and they are not equal. `--fee-rate` is the
 parameter a client passes on the command that spends the HTLC; the
@@ -178,9 +178,11 @@ funding transactions let the node wallet choose the fee at
 `BLAKE_SWAP_BTC_FUNDING_FEE_TARGET_BLOCKS`, so `--fee-rate` applies to
 settlement spends, not to funding.
 
-Precedence, most explicit first: `--fee-rate`, an exact **fee** in sats from the
-environment, an exact **rate** in sat/vB from the environment, then the node's
-estimator at the configured target with the configured multiplier. Both caps
+Precedence, most explicit first: `--fee-rate` (or the `BLAKE_SWAP_*_SPEND_FEE_RATE`
+default it outranks), then an exact **fee** in sats from the environment when no rate is set,
+then the node's estimator at the configured target with the configured multiplier. A rate and
+an exact fee together mean the rate is used and the override is named on stdout, which is what
+the code does and what the note above says. Both caps
 apply to every path — an override says what to pay, not what may be paid.
 
 The rate knob is the one that matters for the intended clients. This engine

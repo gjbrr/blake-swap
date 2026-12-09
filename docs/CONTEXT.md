@@ -30,7 +30,7 @@ confirmed by reading the files they name.
 
 | Tree | Commit | Date on that commit |
 |---|---|---|
-| this repository, `gjbrr/blake-swap`, branch `dev` | `55c083b4a104297a34726e856d3ebfa656347689` | 2026-12-02 |
+| this repository, `gjbrr/blake-swap`, branch `dev` | `9b1b79d` (CI run 48318119061 green) | 2026-12-09 |
 | tag-like branch `v1.8-two-host` | `d14c503f7fd4594971135c743812f483946d5b31` | 2026-10-09 |
 | branch `wip-chatgpt` | `4b673d39179ecc46bf0df40f83d3d65ccea33158` | 2026-12-08 |
 | companion, `gjbrr/blake-swap-startos`, default branch `master` | `7acc8e1cfd1161b096eae2b5a13b529afc59432c` | 2026-12-01 |
@@ -247,27 +247,82 @@ new files. `recovery_discovery_tests.py` is registered and is not in
 that inventory table. The owner says the suite has at least 64
 tests, so 64 is the count and 63 is stale.
 
-## Conflict with this pull request
+## Audit on current dev
 
-This pull request is based on `dev`. Its non-doc commits, and how
-they meet `wip-chatgpt`, are:
+mleku's audit is `docs/AUDIT_2026-12-09.md`, written against `77a3b43`.
+The series on `dev` runs from `8acf86e` through `38a3657`, then the CI
+fixes `ebdde42`, `fc1330b`, `35a76fa`, `a551c25`, and `9b1b79d`. CI
+run 48318119061 is green on that tip.
 
-| Change on this PR | On `wip-chatgpt`? | Merge risk |
-|---|---|---|
-| `tests/docs_alignment_tests.py` also searches non-test Go under `pkg/`, `cmd/`, and `internal/` | that file is unchanged by `4b673d3`; the Go tree is absent there | no hunk overlap. After a merge onto `dev`, a document that names a `wip-chatgpt`-only setting still fails until that setting is in the merged engine |
-| Python market parsers accept kinds 30340–30343, and an `expiration` tag up to one day after `expires_at` (`src/swap_v2.py`, `tests/nostr_market_tests.py`) | `wip-chatgpt` has no kind 30340. Its `src/swap_v2.py` diff does not touch the offer parser or the expiration loop `dev` added | the two edits are different regions of a file that is otherwise almost the same (23 lines) between `v1.8-two-host` and `dev`. A merge can still conflict where both insert near the top of `src/swap_v2.py` (`BLAKE_NETWORK` and the RPC guards versus the kind constants). It was not attempted |
-| `pkg/marketflow/cross_impl_test.go` passes the listing's deal id into the cancel | Go files do not exist on `wip-chatgpt` | none |
-| `pkg/nostr/relaylist_test.go` is `//go:build !js` | that file does not exist on `wip-chatgpt` | none |
+The audit's own verdict is three failure surfaces: gates that lived
+in one caller and not in the engine, idempotency that was assumed,
+and documents that still described the pre-v2 tree. The "Fixed since"
+table in that file is the list of what landed. In plain terms:
 
-`wip-chatgpt` also edits `README.md` (the "60 suites" line),
-`scripts/test.sh`, `tests/README.md`, `pyproject.toml`, and
-`src/swap_timeout_policy.py`. Those files exist on `dev` and, except
-the timeout module, have moved. `src/swap_timeout_policy.py` is
-byte-identical on `v1.8-two-host` and `dev`, so that diff is the
-cleanest one to replay. `src/swap_v2.py` is the large one: 1,409
-lines against the October engine, landing next to this PR's parser
-edits. Do not rebase or merge the branches to find out; the counts
-above are the evidence.
+- **Fund safety.** `ClaimBTC` and `ClaimBlake` now refuse a new claim
+  inside the margin (`requireClaimMargin` in `pkg/swap/commands.go`).
+  The height is read in the engine, so the browser worker and
+  `resume` are covered, not only the CLI driver. The same pass
+  records the local wallet's own sends so a funding retry can see
+  the first payment, refuses to overwrite a funding intent that
+  already names a txid, fails closed when a deal-id load errors,
+  wires reorg recovery back from a BLAKE settlement, sets refund
+  `nSequence` to `0xfffffffe` on the node path, and refuses
+  `receive-accept` once the swap has left `OFFERED`. `Resume` will
+  not fund BLAKE by itself.
+- **Other severities.** Data-loss paths in restore, vault creation,
+  and broadcast decoding; bounds on decimals, relay frames, and
+  scans; documentation swept so `PROTOCOL.md` and
+  `WIRE_PROTOCOL.md` match the v2 kinds. The low list is in the
+  audit. D5, below, was recorded and left open.
+- **CI.** The Python docs suite searches non-test Go under `pkg/`,
+  `cmd/`, and `internal/`. `pkg/nostr/relaylist_test.go` is
+  `//go:build !js` because the relay stub is a host socket. The Go
+  test step skips `TestCLIParity` (verbose transcripts against the
+  Python reference); `make test` still runs them when the venv is
+  present. Market state `pending` is printed as `OPEN`, which is
+  the label the reference prints.
+- **D5.** Go-to-Python market tests assert that the Python reference
+  refuses addressable market kinds. The open choice is to twin the
+  market graph or to teach the reference the kinds. Current `dev`
+  does neither.
+
+### Live deployment
+
+Described in `docs/FILTER_CACHE.md` and `docs/BLOCKS_DEPLOYMENT.md`,
+without repeating host addresses. The relay is orly
+(`wss://swaprelay.smesh.lol`, policy under `/etc/orly`). It serves
+`page.wasm` and `worker.wasm` from `/var/www/swaprelay`. Two
+nostrino sidecars follow chain peers: `nostrino-sidecar-blake`
+follows a BLAKE node, and `nostrino-sidecar-btc` follows a Bitcoin
+node. Filter batches on the relay come from the sidecar that has
+RPC, not from those peers' BIP157.
+
+## Conflict with wip-chatgpt and PR #2
+
+This pull request's net diff against `dev` is `docs/CONTEXT.md` and
+the README link. The three code fixes that used to live here are
+on `dev` in mleku's form: the docs search path, the host-only relay
+test, and the market-kind refusal (the opposite of teaching the
+Python parsers).
+
+`wip-chatgpt` is still one commit on `v1.8-two-host`. Replaying it
+onto current `dev` still means a 1,409-line edit of `src/swap_v2.py`
+next to the 23-line expiration check `dev` added, plus
+`src/swap_timeout_policy.py` (unchanged on `dev` since
+`v1.8-two-host`), `README.md`, `scripts/test.sh`, `tests/README.md`,
+and `pyproject.toml`. The Go tree, including the claim margin inside
+`ClaimBTC`/`ClaimBlake`, does not exist on `wip-chatgpt`.
+
+[PR #2](https://github.com/gjbrr/blake-swap/pull/2)
+(`cursor/mainnet-blake-for-btc-6d57`, base `wip-chatgpt`) opens
+funding, claims, and refunds for `blake-for-btc` only, on the Python
+engine. Its description says a direct `claim-btc` does not apply
+`BLAKE_SWAP_RUN_MIN_BTC_CLAIM_BLOCKS`, while `run` and `resume` do.
+On `dev` that margin is inside `ClaimBTC` and `ClaimBlake`, so every
+Go caller has it. The two sides disagree about a direct claim, and
+both edit the claim path: Go on `dev`, Python on PR #2. PR #2 does
+not touch the Go tree. Merging it does not merge `dev`.
 
 ---
 
@@ -753,25 +808,28 @@ the legacy kind 1:
 | `blake-claimed` | 30349 | `blake-swap` |
 | `btc-refunded` | 30350 | `blake-swap` |
 
-`DualRead` and `DualWrite` are both `true`. While that is so, a v2
-event is published together with a kind-1 twin of the same content,
-and kind 1 is still accepted on read. The v2 event is authoritative
-when both exist. The v2 tags include `d`, `type`, `y` = `blake-swap`,
-`z` = the message type, and a NIP-40 `expiration` (the moment the
-message stops mattering, plus a 24-hour grace). Kind-1 twins drop the
-expiration tag and add `t`.
+`DualRead` and `DualWrite` are both `true`. A v2 settlement event is
+published together with a kind-1 twin, and kind 1 is still accepted
+on read. The v2 event is authoritative when both exist. The v2 tags
+include `d`, `type`, `y` = `blake-swap`, `z` = the message type, and
+a NIP-40 `expiration` (the moment the message stops mattering, plus
+a 24-hour grace). Kind-1 twins drop the expiration tag and add `t`.
 
-**Confirmed interop consequence:** the Python engine still publishes
-kind 1, and its relay subscriptions still ask for kind 1. The market
-parsers also accept kinds 30340–30343. That is the event a Go listing
-is actually published as: `PublishPair` skips the kind-1 twin when the
-event is signed by the listing key rather than the participant key
-(`pkg/nostr/nostr.go`). A Python process that only polls the relay
-therefore still does not receive a Go listing, because the fetch
-filter has not been widened. Settlement messages from Go are visible
-to a kind-1 reader while `DualWrite` publishes the twin. The offer
-parser accepts an `expiration` tag from `expires_at` through one day
-later, which is the grace the Go client writes.
+Market events are the exception. `PublishPair` skips the twin when
+the event is not signed by the participant identity, and a listing
+is signed by its listing key, so a Go market offer, take, match, or
+cancel has no kind-1 twin. The Python parsers require kind 1 and an
+`expiration` tag that equals `expires_at` exactly. They refuse
+30340–30343. The Go tests
+`TestGoOfferIsRefusedByThePreV2Reference`,
+`TestGoMatchIsRefusedByThePreV2Reference`, and
+`TestGoTakeAndCancelAreRefusedByThePreV2Reference` assert that
+refusal (`kind is not 1`). Open design question D5 in
+`docs/AUDIT_2026-12-09.md` is the choice: twin the market graph
+(a second author on the advertisement, which the listing key exists
+to prevent) or teach the Python reference the addressable kinds.
+This pull request previously taught the parsers; that change was
+removed so `dev`'s refusal stands.
 
 NIP-65 kind `10002` is implemented as a relay list, separate from
 swap coordination.
@@ -1048,13 +1106,12 @@ behavioral, and several of them are documents that lagged the code.
    engine, `docs/ROADMAP.md`, and `docs/WIRE_PROTOCOL.md` describe
    those features as present. The protocol header still cites commit
    `f61eeb28`, not the current `dev` tip.
-2. **Kind-1 versus kinds 30340–30350.** Python publishes kind 1 and
-   subscribes to kind 1. Its market parsers also accept 30340–30343.
+2. **Kind-1 versus kinds 30340–30350.** Python publishes and
+   subscribes to kind 1, and its market parsers refuse anything else.
    Go publishes the addressable kinds and, while `DualWrite` stays
-   true, a kind-1 twin, except a market listing signed by its listing
-   key, which is not twinned. `docs/PROTOCOL_V2.md` is the migration
-   plan. The cut-over has not been made in `pkg/event/event.go`, and
-   the Python fetch filter still asks only for kind 1.
+   true, a kind-1 twin for settlement. A market event signed by its
+   listing key is not twinned. That one-way gap is D5 in
+   `docs/AUDIT_2026-12-09.md`.
 3. **StartOS snapshot is older than this repo** and has no NIP-44
    module. See section 3.
 4. **StartOS instructions, TODO, and the fee-rate variable** disagree

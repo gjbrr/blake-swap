@@ -784,6 +784,83 @@ func handleCommand(
 	return result
 }
 
+// vaultPrefixes are the command families the vault domain answers. The routing rule
+// is data so it can be read without scanning the switch.
+var vaultPrefixes = []string{
+	"vault.",
+	"activity.",
+	"state.",
+	"identity.",
+	"proxy.",
+	"wallets.",
+	"ui.",
+}
+
+// engineConfigCommands configure the head and are answered by the engine even
+// though they read as vault commands.
+var engineConfigCommands = map[string]bool{
+	"wallets.status": true,
+	"wallets.create": true,
+}
+
+// isVaultCommand reports whether the vault domain answers this command.
+func isVaultCommand(command string) bool {
+	for _, prefix := range vaultPrefixes {
+		if strings.HasPrefix(command, prefix) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// handleVaultCommand answers one vault-domain command and applies the engine
+// side effects that follow three of them.
+func handleVaultCommand(
+	ctx context.Context, request proto.Request, vault *vaultDomain, engine *engineDomain,
+) proto.Result {
+	result := vault.handle(ctx, request)
+
+	// An imported vault replaces the store the head was built from; the next
+	// configure must build against the imported one, not the old engine.
+	if request.Command == "vault.import" && result.OK && engine != nil {
+		engine.resetHead()
+	}
+
+	// A deleted vault destroys the seeds the head was built from, so the wallet
+	// derived from them and the plan holding them both go with it.
+	if request.Command == "vault.reset" && result.OK && engine != nil {
+		engine.vaultDeleted()
+	}
+
+	//
+	// A sealed head is rebuilt on unlock. Without this a reload starts in node
+	// mode and the first commands ask a static host for /rpc/, so the operator
+	// has to reconnect a head that was already saved. A failure to connect is
+	// reported on the result rather than replacing it: the vault did unlock, and
+	// the head retries on the next command.
+	//
+	if request.Command == "vault.unlock" && result.OK && engine != nil {
+		restored, err := engine.restoreHead(ctx)
+
+		switch {
+		case restored && err != nil:
+			result.Text += "\nhead: " + err.Error()
+			logf("head: " + err.Error())
+		case restored:
+			// The plan is back; the page's own queue sends the read that builds it, so
+			// the connect is automatic without a second builder racing the command loop.
+			result.Text += "\nhead: restored; connecting it"
+			logf("head: restored; connecting it")
+		case err != nil:
+			result.Text += "\nhead: " + err.Error()
+			logf("head: " + err.Error())
+		}
+	}
+
+	return result
+}
+
 // dispatchToDomain routes one request to the domain that answers it.
 //
 // The rule is a prefix table, read top to bottom, with exact matches first:
@@ -807,55 +884,11 @@ func dispatchToDomain(
 	request proto.Request,
 ) proto.Result {
 	switch {
-	case request.Command == "wallets.status", request.Command == "wallets.create":
+	case engineConfigCommands[request.Command]:
 		return engine.Handle(ctx, request)
-	case strings.HasPrefix(request.Command, "vault."),
-		strings.HasPrefix(request.Command, "activity."),
-		strings.HasPrefix(request.Command, "state."),
-		strings.HasPrefix(request.Command, "identity."),
-		strings.HasPrefix(request.Command, "proxy."),
-		strings.HasPrefix(request.Command, "wallets."),
-		strings.HasPrefix(request.Command, "ui."):
-		result := vault.handle(ctx, request)
+	case isVaultCommand(request.Command):
+		return handleVaultCommand(ctx, request, vault, engine)
 
-		// An imported vault replaces the store the head was built from; the next
-		// configure must build against the imported one, not the old engine.
-		if request.Command == "vault.import" && result.OK && engine != nil {
-			engine.resetHead()
-		}
-
-		// A deleted vault destroys the seeds the head was built from, so the wallet
-		// derived from them and the plan holding them both go with it.
-		if request.Command == "vault.reset" && result.OK && engine != nil {
-			engine.vaultDeleted()
-		}
-
-		//
-		// A sealed head is rebuilt on unlock. Without this a reload starts in node
-		// mode and the first commands ask a static host for /rpc/, so the operator
-		// has to reconnect a head that was already saved. A failure to connect is
-		// reported on the result rather than replacing it: the vault did unlock, and
-		// the head retries on the next command.
-		//
-		if request.Command == "vault.unlock" && result.OK && engine != nil {
-			restored, err := engine.restoreHead(ctx)
-
-			switch {
-			case restored && err != nil:
-				result.Text += "\nhead: " + err.Error()
-				logf("head: " + err.Error())
-			case restored:
-				// The plan is back; the page's own queue sends the read that builds it, so
-				// the connect is automatic without a second builder racing the command loop.
-				result.Text += "\nhead: restored; connecting it"
-				logf("head: restored; connecting it")
-			case err != nil:
-				result.Text += "\nhead: " + err.Error()
-				logf("head: " + err.Error())
-			}
-		}
-
-		return result
 	case strings.HasPrefix(request.Command, "engine."),
 		strings.HasPrefix(request.Command, "head."),
 		strings.HasPrefix(request.Command, "chain."):

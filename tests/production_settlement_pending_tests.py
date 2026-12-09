@@ -928,18 +928,17 @@ def restart_local_blake_without_mempool():
         "-fallbackfee=0.0001",
         "-txindex=0",
         "-persistmempool=0",
-        "-blake2b_headline=",
         "-daemon",
     ])
 
-    deadline = time.time() + 20
+    deadline = time.time() + 90
 
     while time.time() < deadline:
         try:
             h.blake_cli("getblockcount")
             return
         except Exception:
-            time.sleep(0.2)
+            time.sleep(0.25)
 
     raise h.TestFailure(
         "BLAKE daemon did not restart"

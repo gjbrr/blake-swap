@@ -113,11 +113,13 @@ def start_blake_daemon(*, drop_mempool):
         "-daemon",
     ]
 
+    # Do not pass -blake2b_headline here. The CI BLAKE node is Bitcoin
+    # Knots, which rejects that parameter. A real BLAKE node already
+    # has it in the datadir's bitcoin.conf, written by test-nodes.
     if drop_mempool:
         cmd.extend([
             "-persistmempool=0",
             "-txindex=0",
-            "-blake2b_headline=",
         ])
 
     proc = h.run(cmd, expect_ok=False)
@@ -2217,6 +2219,7 @@ def main():
     try:
         for name, fn in tests:
             restore_blake_node_if_down()
+            h.ensure_test_wallets()
 
             try:
                 fn()

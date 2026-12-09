@@ -43,7 +43,7 @@ prove the protocol again.
 | tinywallet workers | 2 | one per page; two chain profiles each |
 | logical tinywallets | 4 | 2 seeds × {BTC, XBT}; one head worker holds both chain wallets per seed |
 | nostrino chain workers | 4 | BTC and XBT per page; the gateway serves both |
-| relays | 1 | market and coordination, plus the gateway's chain-data relay |
+| relays | 2 | one per chain (`ws://127.0.0.1:7777`, `:7778`), each carrying market, coordination and its gateway's chain data |
 | gateways | 1 | `nostrino-bridge`, both nodes, both chains |
 | regtest full nodes | 2 | the existing `scripts/test-nodes` rig |
 

@@ -14,7 +14,7 @@ shared set of test vectors rather than a reading of the prose. Section 6 is that
 | Nostr envelope: kinds, `d`, `expiration`, tags | `docs/PROTOCOL_V2.md` | the event is not found, or is found and refused as a different type |
 | Message schema: fields, JSON canonical form, unknown-field refusal | this document, section 2, and `nostrino`/`blake-swap` `pkg/wire` | a message is refused as malformed rather than acted on |
 | Timeout arithmetic (`timeout_policy_version` 1.5) | `docs/PROTOCOL.md`, `pkg/timeout` | the offer is refused, before any secret exists |
-| HTLC construction: script bytes, sighash, claim and refund transactions | `docs/PROTOCOL.md`, `pkg/contract` | funding is refused as not the contract, or worse, a claim is unspendable |
+| HTLC construction: script bytes, sighash, claim and refund transactions | `docs/FORK_NATIVE.md`, `pkg/contract`, `pkg/swap/unified.go` | funding is refused as not the contract, or worse, a claim is unspendable |
 | Acceptance rules: who may send what, when | `docs/PROTOCOL.md`, `pkg/state` | a message is refused at the stage it arrives in |
 
 The first three are cheap to match and cheap to test: they are bytes on a relay. The fourth

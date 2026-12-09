@@ -13,10 +13,11 @@ documents drifts from the implementation.
 
 ## 1. Coordination confidentiality (optional NIP-44)
 
-**Status: implemented for the reference engine; not yet in the independent
-implementations.**
+**Status: implemented in the reference engine and in this tree (`pkg/nip44`,
+`BLAKE_SWAP_NOSTR_ENCRYPTION`), with the relay-side tag handling as the open part.**
 
-The default transport is plaintext Nostr kind-1 events, and that is
+The default transport is plaintext addressable events (kind 1 only as a migration twin while
+the dual-write window is open), and that is
 documented rather than assumed: the protocol does not depend on transport
 confidentiality, because the secret `S` is never transported and every
 claim taken from a message is re-verified against a chain.

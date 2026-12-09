@@ -85,12 +85,11 @@ and a local two-chain nostrino gateway pull. See
 gateway instead of the local one; the results and the two-chain sync evidence
 are in [`docs/NOSTRINO_PULL.md`](docs/NOSTRINO_PULL.md).
 
-> **Status note, 2026-11-20.** The CLI path above is the path that works today.
-> The browser build currently has no usable money path: node-wallet RPC is
-> refused in wasm (`pkg/chain/nodewallet_js.go`) and `pkg/localwallet` is not
-> wired into the worker. The browser's fund/claim buttons therefore cannot move
-> money in this tree. The dev proxy also needs authentication before it is safe
-> to run on a shared machine. Both are findings in
+> **Status note, 2026-12-09.** The CLI path above is the reference. The browser runs the same
+> engine behind `pkg/worker`: the local wallet is wired into the worker, node-wallet RPC is
+> still refused in wasm (`pkg/chain/nodewallet_js.go`), and the fund/claim path through the
+> browser has not been re-verified end to end. The dev proxy binds loopback and refuses a wider
+> address unless `-allow-remote` is passed. What is open is in
 > [`docs/AUDIT_2026-11-20.md`](docs/AUDIT_2026-11-20.md), and again at `77a3b43` in
 > [`docs/AUDIT_2026-12-09.md`](docs/AUDIT_2026-12-09.md). The strict
 > fork-native UTXO rule — and why the current CLI does not yet enforce it — is
@@ -248,14 +247,14 @@ cd checkpoints/v1.5 && sha256sum -c SHA256SUMS
 
 ## Browser application
 
-The repository also contains the start of the browser client: two TinyGo wasm
-instances and the shim that makes them behave like two domains of one runtime.
+The repository also contains the browser application: two TinyGo wasm instances
+and the shim that makes them behave like two domains of one runtime.
 
-- **`web/page.wasm`** runs in the document and owns presentation and
-  interaction. It sends the opening hello and renders what comes back.
-- **`web/worker.wasm`** runs in a service Web Worker and is where the relay
-  proxy, signature checking and Nostr work will live. Today it answers one
-  greeting and ignores everything else.
+- **`web/page.wasm`** runs in the document and owns presentation: the vault, the swap view, the
+  market book and the confirm dialogs.
+- **`web/worker.wasm`** runs in a service Web Worker and owns the relay connection, the chain
+  head (neutrino over the nostrino tunnel), the local wallet, the market operations and the
+  swap engine, which is the same `pkg/swap` the CLI uses.
 - **`pkg/link`** is the shim. The app is handed a `tinyspawn.Duplex`, exactly
   the type an in-instance peer would give it; behind that, `postMessage` and a
   JSON envelope carry the messages, and the two JavaScript bootstraps own only

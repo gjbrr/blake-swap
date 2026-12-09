@@ -107,9 +107,9 @@ and revealing it lets Bob take the BLAKE HTLC.
 
 ### 4.1 Construction
 
-Scripts are Miniscript descriptor strings assembled by the
-implementation and compiled by each chain's own node. There is no local
-script builder.
+Scripts are Miniscript descriptor strings. A node wallet compiles the descriptor with its own
+node; the local wallet builds the same script from the terms (`pkg/localwallet/spend.go`). The
+descriptor vector in `docs/INTEROP_VECTORS.json` pins the bytes both paths must produce.
 
 **BLAKE HTLC** (`swap.blake_bob_pub`, `swap.blake_alice_pub`):
 
@@ -456,26 +456,29 @@ one step is available.
 
 ### 9.2 Known limitations
 
-- **Public coordination data.** Nostr events are plaintext kind-1
-  events. Amounts, timeouts, transaction IDs, and identities are
-  publicly readable. No NIP-04/NIP-44 encryption is used.
+- **Public coordination data.** Coordination events are addressable kinds
+  30340-30350. Amounts, timeouts, transaction IDs and identities live in the content, which is
+  plaintext by default. NIP-44 (`nip44_v2`) is available behind
+  `BLAKE_SWAP_NOSTR_ENCRYPTION`; when encryption is required, a plaintext message is refused
+  rather than read.
 - **Unauthenticated first contact.** `offer` is not author-pinned at the
   transport layer. The marketplace path pins the author indirectly via
   the maker-signed `market-match`; a bare manual `accept-offer` does
   not, and will accept the latest valid offer from any author.
-- **No timestamp bounds on event verification.** Signature verification
-  does not check `created_at` against local time. Future-dating is
-  rejected only for market matches during automatic import.
+- **Only a future timestamp bound.** `event.Verify` refuses an event more than 300 seconds in
+  the future (`FutureSkewSeconds`). There is no past bound: an old event with a valid signature
+  and id is accepted, and expiry is enforced by the offer and match rules rather than by the
+  clock.
 - **No relay authentication.** NIP-42 `AUTH` challenges are reported and
   publication fails; there is no authenticated relay support.
 - **Confirmation depth.** The implementation requires **at least one**
   confirmation before treating a spend as confirmed. The timeout policy
   *budgets* for two confirmations per claim but does not enforce that
   depth as a gate.
-- **No descriptor recovery.** HTLC descriptors are not imported into the
-  wallet as watch-only. Signing depends on the wallet still holding the
-  keys that generated the addresses; a wallet restore or rename can
-  make claim and refund impossible.
+- **Recovery depends on the watch import.** Funding imports the HTLC descriptor as watch-only
+  before money moves (`fund.Fund`), and `watch-htlc`/`recovery-plan` exist for the cases where
+  it did not. A wallet that has lost the keys still cannot spend the HTLC; the watch import
+  makes the output visible, not spendable.
 - **Unannounced BLAKE refund.** There is no `blake-refunded` message, so
   the counterparty cannot learn of Alice's BLAKE refund through the
   coordination layer.
@@ -521,8 +524,8 @@ mapped onto decision classes `settled`, `waiting`, `recovery-needed`,
   ID and vout are persisted as soon as they are known.
 - Swap state files are replaced atomically (temp file, `fsync`,
   `os.replace`).
-- Funding operations are serialized per `(swap_id, chain)` with an
-  OS-released `flock`, so a crash cannot leave a stale lock.
+- State files are the only serialization: there is no cross-process lock, so two processes
+  writing one swap interleave at the record level even though each write is atomic.
 - On restart, the implementation rescans its own wallet for the intended
   payment rather than blindly re-sending.
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gjbrr/blake-swap/internal/rigtest"
 	"github.com/gjbrr/blake-swap/pkg/chain"
@@ -254,7 +255,29 @@ func (s *settlementScene) confirmedBlock(t *testing.T, o settlementOperation, tx
 		chainName = "blake"
 	}
 
-	raw := s.r.Node(t, chainName, "-rpcwallet="+s.actor.Role, "gettransaction", txid)
+	// Two processes broadcast the same settlement. The durable record can
+	// name the transaction before the signing wallet will answer
+	// gettransaction for it; asking once is how this failed in CI with
+	// "Invalid or non-wallet transaction id" on a commit whose other run
+	// passed.
+	deadline := time.Now().Add(5 * time.Second)
+
+	var raw string
+	var err error
+
+	for {
+		raw, err = s.r.NodeTry(t, chainName, "-rpcwallet="+s.actor.Role, "gettransaction", txid)
+
+		if err == nil {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: the signing wallet does not list %s: %v", o.name, txid, err)
+		}
+
+		time.Sleep(200 * time.Millisecond)
+	}
 
 	var walletTx struct {
 		BlockHash     string `json:"blockhash"`

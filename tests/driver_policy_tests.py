@@ -362,9 +362,18 @@ def test_claim_btc_requires_a_locally_generated_matching_secret():
 
 
 def test_claim_btc_requires_a_timeout_margin():
-    expect_refusal(
-        report(timeouts={"btc_blocks_remaining": 1}),
-        "Bitcoin timeout margin is too small",
+    for remaining in (1, 2):
+        expect_refusal(
+            report(timeouts={"btc_blocks_remaining": remaining}),
+            "Bitcoin timeout margin is too small",
+        )
+
+    expect_action(
+        report(timeouts={
+            "btc_blocks_remaining": 3,
+            "blake_blocks_remaining": 10,
+        }),
+        "command_claim_btc",
     )
 
 

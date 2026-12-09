@@ -136,13 +136,16 @@ func docs(t *testing.T) map[string]string {
 	return found
 }
 
-// goSource concatenates every non-test Go file, plus every script and the
-// Makefile.
+// goSource concatenates every non-test Go file, the Python engine under src/,
+// every script, and the Makefile.
 //
 // Scripts count because several documented variables are read by the wrappers
-// rather than by the engine, and the Makefile counts because the build targets are
-// part of the documented surface. Test files deliberately do not count: a variable
-// a test reads is a variable the tool does not have.
+// rather than by an engine. The Python engine counts because this tree still
+// ships it: a setting only that engine reads is still a setting the
+// documentation may name. The Makefile counts because the build targets are
+// part of the documented surface. Test files deliberately do not count: a
+// variable a test reads is a variable the tool does not have. pkg/, cmd/ and
+// internal/ stay in the scan.
 func goSource(t *testing.T) string {
 	t.Helper()
 
@@ -157,6 +160,27 @@ func goSource(t *testing.T) string {
 	}
 
 	source.Write(makefile)
+
+	srcEntries, err := os.ReadDir(filepath.Join(root, "src"))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, entry := range srcEntries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".py") {
+			continue
+		}
+
+		data, err := os.ReadFile(filepath.Join(root, "src", entry.Name()))
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		source.Write(data)
+		source.WriteString("\n")
+	}
 
 	for _, directory := range []string{"pkg", "cmd", "internal", "scripts"} {
 		err := filepath.WalkDir(filepath.Join(root, directory),
@@ -266,8 +290,10 @@ func TestReferencedPathsExist(t *testing.T) {
 }
 
 // TestDocumentedEnvVarsAreRead: a variable the documentation tells an operator to
-// set must be a variable some Go code reads. A documented no-op is worse than an
-// undocumented feature.
+// set must be a variable this tree reads. A documented no-op is worse than an
+// undocumented feature. pkg/, cmd/ and internal/ are scanned, and so are
+// scripts/ and the Python engine under src/, because a setting only one of
+// those reads is still a setting the documentation may name.
 func TestDocumentedEnvVarsAreRead(t *testing.T) {
 	source := goSource(t)
 
@@ -293,7 +319,7 @@ func TestDocumentedEnvVarsAreRead(t *testing.T) {
 			seen[variable] = true
 
 			if !strings.Contains(source, variable) {
-				t.Errorf("%s: %s is read nowhere in pkg/, cmd/ or scripts/",
+				t.Errorf("%s: %s is read nowhere in pkg/, cmd/, internal/, scripts/ or src/",
 					path, variable)
 			}
 		}

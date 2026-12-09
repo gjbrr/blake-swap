@@ -164,7 +164,9 @@ source scripts/participant-env
 
 `scripts/blake` is the operator interface. There is a smaller
 market-only wrapper at `scripts/blake-swap`, and the underlying engine
-is `src/swap_v2.py` with 58 subcommands.
+is `src/swap_v2.py` with 59 subcommands. The Go CLI
+dispatches 58 of them; `mainnet-preflight` stays on this engine. See
+`docs/MAINNET.md`.
 
 ### Safety model
 
@@ -175,6 +177,11 @@ is `src/swap_v2.py` with 58 subcommands.
   recovery.
 - Ambiguous IDs or multiple live choices fail closed.
 - `dismiss` is local archival and refuses any swap that may hold funds.
+
+Mainnet funding, claims, and refunds are a separate opt-in, and only for
+`blake-for-btc`. `btc-for-blake` stays disabled. The switches, the
+checkpoint, and the checks that still apply are in `docs/MAINNET.md`.
+This remains unaudited: do not use it with valuable funds.
 
 ---
 
@@ -210,7 +217,7 @@ scripts/
   stability-check          static safety-invariant checks
   wire_inventory.py        regenerate the wire message inventory
 
-tests/                     60 suites: unit tests and regtest integration
+tests/                     65 suites: unit tests and regtest integration
 tools/minimal_*.py         independent wire-message producers
 tools/minimal_nip44.py     standalone NIP-44 v2 implementation (cross-checks src/nip44.py)
 checkpoints/v1.5/          frozen earlier snapshot with SHA256SUMS
@@ -304,7 +311,7 @@ Node-free unit suites run anywhere:
 ./scripts/test.sh --unit-only
 ```
 
-The full suite covers all 60 test files, including the regtest
+The full suite covers all 65 test files, including the regtest
 integration suites and the independent-implementation wire suites. The
 regtest suites need two chain nodes; `scripts/test-nodes` starts a
 disposable Bitcoin Core + Bitcoin Knots rig for them:
@@ -350,6 +357,7 @@ silently omitting them.
 
 | Document | Contents |
 |---|---|
+| `docs/MAINNET.md` | blake-for-btc mainnet opt-in, the checks that still apply, and how to move the preflight checkpoint |
 | `docs/PROTOCOL.md` | roles, HTLC construction, timeout policy, state machine, security properties, recovery |
 | `docs/WIRE_PROTOCOL.md` | transport bindings, every settlement and market message, validation rules, verification obligations |
 | `docs/REGTEST_TWO_HOST.md` | step-by-step two-host reproduction, health checks, troubleshooting |

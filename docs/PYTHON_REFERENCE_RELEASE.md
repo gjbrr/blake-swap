@@ -13,7 +13,8 @@ implementation that can serve as:
 - a regression target for the portable security-conformance contract.
 
 The software remains experimental and unaudited. Do not use it with
-valuable funds.
+valuable funds. A later mainnet opt-in allows the blake-for-btc path
+only; see `docs/MAINNET.md`. `btc-for-blake` stays disabled.
 
 ---
 

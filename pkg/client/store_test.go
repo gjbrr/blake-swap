@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -461,5 +462,72 @@ func TestRoleOfARecordWrittenBeforeTheTag(t *testing.T) {
 
 	if role, _ := st.Role(ctx, record.SwapID); role != store.Alice {
 		t.Fatalf("the migration did not record the role: %q", role)
+	}
+}
+
+// TestMemoryGetReturnsACopy: Put copies on the way in, so Get must copy on the
+// way out; otherwise a caller that mutated the returned ciphertext would rewrite
+// what the store holds.
+func TestMemoryGetReturnsACopy(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemory()
+
+	plain := []byte("ciphertext")
+	if err := store.Put(ctx, "k", plain); err != nil {
+		t.Fatal(err)
+	}
+
+	first, found, err := store.Get(ctx, "k")
+
+	if err != nil || !found {
+		t.Fatalf("get = %v, %v", found, err)
+	}
+
+	first[0] = 'X'
+
+	second, _, _ := store.Get(ctx, "k")
+
+	if string(second) != "ciphertext" {
+		t.Fatalf("the store was mutated through a returned slice: %q", second)
+	}
+}
+
+// verifierFailingKV rejects the verifier write. Under the old order the header had
+// already been written by then, which left a vault that reported itself present,
+// refused Create and could not be opened.
+type verifierFailingKV struct {
+	*Memory
+
+	fail bool
+}
+
+func (v *verifierFailingKV) Put(ctx context.Context, key string, value []byte) error {
+	if v.fail && key == verifierKey {
+		return errors.New("quota exceeded")
+	}
+
+	return v.Memory.Put(ctx, key, value)
+}
+
+// TestCreateLeavesNoHalfVault: the header is the "vault exists" marker and is
+// written last. A failure between the two writes must leave something a retry can
+// create, not a vault that reports itself present and cannot be opened.
+func TestCreateLeavesNoHalfVault(t *testing.T) {
+	ctx := context.Background()
+
+	kv := &verifierFailingKV{Memory: NewMemory(), fail: true}
+
+	if _, err := Create(ctx, kv, "passphrase"); err == nil {
+		t.Fatal("a creation without a verifier was reported as success")
+	}
+
+	if _, err := Open(ctx, kv, "passphrase"); err == nil {
+		t.Fatal("a half-created vault opened")
+	}
+
+	kv.fail = false
+
+	if _, err := Create(ctx, kv, "passphrase"); err != nil {
+		t.Fatalf("the retry could not create the vault: %v", err)
 	}
 }

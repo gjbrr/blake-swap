@@ -141,3 +141,23 @@ func TestLightChainReadsTheDomain(t *testing.T) {
 		}
 	}
 }
+
+// TestSpentScanCoversTheWholeCoinLife: a coin in the table is not proof the
+// outpoint is unspent, and the check used to start at tip-20, so a spend older
+// than twenty blocks read as unspent. A restored record then presented a claimed
+// HTLC as fundable.
+func TestSpentScanCoversTheWholeCoinLife(t *testing.T) {
+	from := spentScanFrom(100, 200)
+
+	if from > 105 {
+		t.Fatalf("a spend five blocks after the coin starts at %d and would be missed", from)
+	}
+
+	if from != 100 {
+		t.Fatalf("scan starts at %d, want the coin's own height", from)
+	}
+
+	if got := spentScanFrom(500, 100); got != 100 {
+		t.Fatalf("a coin above the tip starts at %d", got)
+	}
+}

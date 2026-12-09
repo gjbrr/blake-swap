@@ -306,6 +306,16 @@ func Decide(swap *model.Swap, role Role, blake, btc Observation, h Heights) Deci
 					"BLAKE timeout has already been reached")
 			}
 
+			//
+			// The Bitcoin window closes first in a well-formed swap. Funding BLAKE
+			// once it has closed locks the money until the BLAKE refund, because
+			// there is no Bitcoin HTLC left to claim against.
+			//
+			if h.BTC >= swap.BTCTimeout {
+				return decide(ActionManualAttention,
+					"Bitcoin refund timelock is mature; funding BLAKE would only lock it until refund")
+			}
+
 			return decide(ActionFundBlake,
 				"counterparty is pinned and no BLAKE funding exists")
 		}
@@ -493,6 +503,28 @@ func EvaluateReadiness(
 			ready := false
 			out.Ready = &ready
 			out.Reasons = append(out.Reasons, "BLAKE fee reserve must be >= 0")
+
+			return out
+		}
+
+		//
+		// The Bitcoin window has to be open as well. Funding BLAKE while the
+		// Bitcoin side can no longer be funded hands the solver a BLAKE HTLC that
+		// nothing can claim against, and the only way out is the refund.
+		//
+		btcMinimum := cfg.MinBTCFundBlocks
+
+		if btcMinimum < 1 {
+			btcMinimum = 1
+		}
+
+		if swap.BTCTimeout-h.BTC < btcMinimum {
+			ready := false
+			out.Ready = &ready
+			out.Reasons = append(out.Reasons, fmt.Sprintf(
+				"Bitcoin funding window has %d blocks left; at least %d are needed",
+				swap.BTCTimeout-h.BTC, btcMinimum,
+			))
 
 			return out
 		}

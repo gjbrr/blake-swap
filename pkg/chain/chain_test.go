@@ -556,3 +556,30 @@ func TestRigWalletSurface(t *testing.T) {
 		t.Fatalf("the imported HTLC is not solvable: %+v", solvable)
 	}
 }
+
+// TestOutpointSequenceEncoding: createrawtransaction takes the sequence per
+// input. A zero sequence means "the node's final default" and must not be sent,
+// while a refund must carry the non-final value or its locktime is not enforced.
+func TestOutpointSequenceEncoding(t *testing.T) {
+	final, err := json.Marshal(Outpoint{TxID: strings.Repeat("ab", 32), Vout: 0})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(string(final), "sequence") {
+		t.Fatalf("a zero sequence was sent: %s", final)
+	}
+
+	refund, err := json.Marshal(Outpoint{
+		TxID: strings.Repeat("ab", 32), Vout: 1, Sequence: NonFinalSequence,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(string(refund), `"sequence":4294967294`) {
+		t.Fatalf("a refund did not carry its sequence: %s", refund)
+	}
+}

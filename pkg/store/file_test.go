@@ -3,11 +3,13 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -193,5 +195,62 @@ func TestFileStoreReportsACorruptRecord(t *testing.T) {
 
 	if err == nil || errors.Is(err, ErrNotFound) {
 		t.Fatalf("a corrupt record was reported as %v", err)
+	}
+}
+
+// TestWriteAtomicGivesEachWriterItsOwnTemp: the temp path used to be the record
+// path plus ".tmp", so two writers of one record shared it. This holds the first
+// writer between opening and writing, lets the second complete, then releases the
+// first: with a shared path the second renames the file the first still holds, and
+// the first's own rename then fails because its temp has been moved away. With a
+// temp per write both succeed and the record is one complete payload.
+func TestWriteAtomicGivesEachWriterItsOwnTemp(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "record.json")
+
+	first := bytes.Repeat([]byte("a"), 128<<10)
+	second := bytes.Repeat([]byte("b"), 64<<10)
+
+	held := make(chan struct{})
+	release := make(chan struct{})
+
+	var calls atomic.Int32
+
+	// Only the first call blocks. sync.Once would not work here: a second caller
+	// waits for the first Do to return, which is the writer the test is holding.
+	writeHook = func(string) {
+		if calls.Add(1) == 1 {
+			close(held)
+			<-release
+		}
+	}
+
+	defer func() { writeHook = nil }()
+
+	firstErr := make(chan error, 1)
+
+	go func() { firstErr <- writeAtomic(path, first, false) }()
+
+	<-held
+
+	if err := writeAtomic(path, second, false); err != nil {
+		close(release)
+		t.Fatalf("the second writer failed: %v", err)
+	}
+
+	close(release)
+
+	if err := <-firstErr; err != nil {
+		t.Fatalf("the first writer failed: %v", err)
+	}
+
+	got, err := os.ReadFile(path)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(got, first) && !bytes.Equal(got, second) {
+		t.Fatalf("a torn record of %d bytes", len(got))
 	}
 }

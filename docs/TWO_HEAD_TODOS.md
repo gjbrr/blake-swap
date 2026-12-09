@@ -262,7 +262,8 @@ to change for them.
   the next `Connect head` builds against the imported store. Without that, an
   import would keep answering from the old vault's records through the old
   engine.
-- Still not in the vault backup: the wallet's coin table and the chain stores.
+- In the vault backup: the sealed store holds the wallet snapshot, including the coin table and
+  the scan position; the per-chain snapshot files and the OPFS mirror are outside it.
   They are large, they are derived from the seed and the chain, and the rescan
   above is what rebuilds them. A backup is the seeds, the identity, the market
   documents and the swap records.

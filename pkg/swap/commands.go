@@ -34,6 +34,16 @@ func (e *Engine) ClaimBTC(ctx context.Context, swapID string) (*SettlementResult
 		return nil, fmt.Errorf("claim-btc requires state BTC_FUNDED")
 	}
 
+	// A claim the record already names is recovery, not a new reveal: the
+	// preimage is public and the only useful move is to get the claim mined. Only
+	// a claim that would publish the secret for the first time is raced against
+	// the refund.
+	if swap.BTCCLaimTxID == nil {
+		if err := e.requireClaimMargin(ctx, chain.BTC, e.BTC, swap.BTCTimeout); err != nil {
+			return nil, err
+		}
+	}
+
 	recovered, err := e.requireRecoveredBranch(ctx, swap, chain.BTC, htlc.Claim)
 
 	if err != nil {
@@ -107,6 +117,12 @@ func (e *Engine) ClaimBlake(ctx context.Context, swapID string) (*SettlementResu
 
 	if swap.State != state.BTCClaimed {
 		return nil, fmt.Errorf("claim-blake requires state BTC_CLAIMED")
+	}
+
+	if swap.BlakeClaimTxID == nil {
+		if err := e.requireClaimMargin(ctx, chain.Blake, e.Blake, swap.BlakeTimeout); err != nil {
+			return nil, err
+		}
 	}
 
 	recovered, err := e.requireRecoveredBranch(ctx, swap, chain.Blake, htlc.Claim)
@@ -317,6 +333,49 @@ func (e *Engine) Complete(ctx context.Context, swapID string) error {
 // is where the reference prints its verification: a settlement the record already
 // names has nothing to verify, because verifying it would report the HTLC as spent
 // — by the very transaction the record names.
+// claimMargin is the number of blocks a claim must leave before the refund
+// timelock matures.
+func (e *Engine) claimMargin() int64 {
+	if e.MinClaimBlocks > 0 {
+		return e.MinClaimBlocks
+	}
+
+	return DefaultMinClaimBlocks
+}
+
+// requireClaimMargin refuses a claim that would reveal the preimage with the
+// refund timelock at hand.
+//
+// The height is read here rather than trusted from a caller: the browser worker
+// and resume-all call the engine directly, and a guard that lives in one command
+// line is not a guard. A confirmed settlement is exempt, because it is a fact on
+// chain; a pending one is not, because re-broadcasting it is still a race.
+func (e *Engine) requireClaimMargin(
+	ctx context.Context, ch chain.Chain, node Node, timeout int64,
+) error {
+	if timeout <= 0 {
+		return nil
+	}
+
+	height, err := node.Height(ctx)
+
+	if err != nil {
+		return fmt.Errorf("reading the %s height for a claim: %w", ch, err)
+	}
+
+	margin := e.claimMargin()
+
+	if height >= timeout-margin {
+		return fmt.Errorf(
+			"%s claim refused: height %d is within %d blocks of the refund "+
+				"timelock %d, so the claim would race a refund",
+			ch, height, margin, timeout,
+		)
+	}
+
+	return nil
+}
+
 func (e *Engine) beforeSettlement(
 	ctx context.Context, swap *model.Swap, ch chain.Chain, branch htlc.Branch,
 ) error {

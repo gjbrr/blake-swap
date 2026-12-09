@@ -212,6 +212,47 @@ func (s *Snapshot) Apply(store neutrino.Store) error {
 	return nil
 }
 
+// Verify checks that the snapshot is a chain before a live store is cleared for
+// it.
+//
+// Apply proves the same thing as it writes, but the caller has to empty the
+// store first, so a snapshot that does not link used to leave the user with no
+// chain at all. Every header must parse, sit one above the one before it, and
+// name its predecessor; the first must link from the anchor.
+func (s *Snapshot) Verify() error {
+	if len(s.Headers) == 0 {
+		return errors.New("chain archive: no headers")
+	}
+
+	prev := s.Anchor.BlockHash
+	prevHeight := s.Anchor.Height
+
+	for _, item := range s.Headers {
+		if item.Height != prevHeight+1 {
+			return fmt.Errorf(
+				"chain archive: header %d does not follow %d", item.Height, prevHeight,
+			)
+		}
+
+		var header btcwire.BlockHeader
+
+		if err := header.DeserializeAny(item.Raw); err != nil {
+			return fmt.Errorf("chain archive: header %d: %w", item.Height, err)
+		}
+
+		if header.PrevBlock != prev {
+			return fmt.Errorf(
+				"chain archive: header %d does not link to %s", item.Height, prev,
+			)
+		}
+
+		prev = header.BlockHash()
+		prevHeight = item.Height
+	}
+
+	return nil
+}
+
 // applyHeaders writes contiguous runs, because PutHeaders proves a run links to
 // the tip once rather than per header.
 func applyHeaders(store neutrino.Store, headers []Header) error {

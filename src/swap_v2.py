@@ -149,51 +149,6 @@ BTC_WALLET = os.environ.get(
 MARKET_DIRECTION_BLAKE_FOR_BTC = "blake-for-btc"
 MARKET_DIRECTION_BTC_FOR_BLAKE = "btc-for-blake"
 
-#
-# Addressable market kinds from pkg/event. A kind-1 note with the legacy
-# topic tag stays valid. The Go client publishes the addressable kind,
-# signed by the listing key, and does not twin it onto kind 1.
-#
-MARKET_KIND_OFFER = 30340
-MARKET_KIND_TAKE = 30341
-MARKET_KIND_CANCEL = 30342
-MARKET_KIND_MATCH = 30343
-
-#
-# A NIP-40 expiration tag may outlive the terms by one day. That grace is
-# what the Go client publishes, so a relay can forget the event after the
-# deadline without deleting it while the offer is still live. An exact
-# match, which this engine still publishes, sits inside the same window.
-#
-MARKET_EXPIRATION_GRACE_SECONDS = 24 * 60 * 60
-
-
-def nostr_event_has_topic(event, topic):
-    return any(
-        len(tag) >= 2
-        and tag[0] == "t"
-        and tag[1] == topic
-        for tag in event.get("tags", [])
-    )
-
-
-def nostr_market_kind_accepted(event, addressable_kind, legacy_topic):
-    """
-    Whether this event is the market message it claims to be.
-
-    The addressable kind is enough on its own. A kind-1 note still has to
-    carry the legacy topic tag, which is how the pre-v2 events were selected.
-    """
-    kind = event.get("kind")
-
-    if kind == addressable_kind:
-        return True
-
-    return (
-        kind == 1
-        and nostr_event_has_topic(event, legacy_topic)
-    )
-
 
 #
 # BLAKE amounts are integers, like Bitcoin amounts, and BLAKE is a
@@ -11144,10 +11099,14 @@ def nostr_market_cancellation_applies(
     # Cryptographic authenticity alone does not make
     # an event a protocol-valid cancellation.
     #
-    if not nostr_market_kind_accepted(
-        event,
-        MARKET_KIND_CANCEL,
-        "blake-swap-market-cancel",
+    if event.get("kind") != 1:
+        return False
+
+    if not any(
+        len(tag) >= 2
+        and tag[0] == "t"
+        and tag[1] == "blake-swap-market-cancel"
+        for tag in event.get("tags", [])
     ):
         return False
 
@@ -11725,13 +11684,20 @@ def nostr_parse_market_offer_event(event):
     # A valid signature proves who signed the event,
     # not that the event belongs to this protocol.
     #
-    if not nostr_market_kind_accepted(
-        event,
-        MARKET_KIND_OFFER,
-        "blake-swap-market",
+    if event.get("kind") != 1:
+        raise RuntimeError(
+            "Market offer Nostr kind is not 1"
+        )
+
+    if not any(
+        len(tag) >= 2
+        and tag[0] == "t"
+        and tag[1] == "blake-swap-market"
+        for tag in event.get("tags", [])
     ):
         raise RuntimeError(
-            "Market offer Nostr kind is not 1 or 30340"
+            "Market offer is missing expected "
+            "Nostr market tag"
         )
 
     try:
@@ -11854,24 +11820,7 @@ def nostr_parse_market_offer_event(event):
     #
     for tag in event.get("tags", []):
         if len(tag) >= 2 and tag[0] == "expiration":
-            try:
-                retention = int(tag[1])
-            except (TypeError, ValueError) as error:
-                raise RuntimeError(
-                    "Market offer expiration tag does not "
-                    "match expires_at"
-                ) from error
-
-            longest = event["created_at"]
-
-            if expires_at > longest:
-                longest = expires_at
-
-            if (
-                retention < expires_at
-                or retention
-                > longest + MARKET_EXPIRATION_GRACE_SECONDS
-            ):
+            if tag[1] != str(expires_at):
                 raise RuntimeError(
                     "Market offer expiration tag does not "
                     "match expires_at"
@@ -13373,13 +13322,20 @@ def nostr_validate_market_take_event(
     #
     verify_nostr_event(event)
 
-    if not nostr_market_kind_accepted(
-        event,
-        MARKET_KIND_TAKE,
-        "blake-swap-market-take",
+    if event.get("kind") != 1:
+        raise RuntimeError(
+            "Market take Nostr kind is not 1"
+        )
+
+    if not any(
+        len(tag) >= 2
+        and tag[0] == "t"
+        and tag[1] == "blake-swap-market-take"
+        for tag in event.get("tags", [])
     ):
         raise RuntimeError(
-            "Market take Nostr kind is not 1 or 30341"
+            "Market take is missing expected "
+            "Nostr market-take tag"
         )
 
     #
@@ -14537,16 +14493,23 @@ def validate_market_match_evidence(
 
     verify_nostr_event(event)
 
-    if not nostr_market_kind_accepted(
-        event,
-        MARKET_KIND_MATCH,
-        "blake-swap-market-match",
-    ):
+    if event.get("kind") != 1:
         raise RuntimeError(
-            "Market match Nostr kind is not 1 or 30343"
+            "Market match Nostr kind is not 1"
         )
 
     tags = event.get("tags", [])
+
+    if not any(
+        len(tag) >= 2
+        and tag[0] == "t"
+        and tag[1] == "blake-swap-market-match"
+        for tag in tags
+    ):
+        raise RuntimeError(
+            "Market match is missing expected "
+            "Nostr market-match tag"
+        )
 
     try:
         message = json.loads(

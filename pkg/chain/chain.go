@@ -1204,7 +1204,15 @@ func (n *Node) SendToAddress(ctx context.Context, address string, sats amount.Sa
 type Outpoint struct {
 	TxID string `json:"txid"`
 	Vout int64  `json:"vout"`
+	// Sequence is the input's sequence field. Zero means the node's default,
+	// which is final; a refund sets NonFinalSequence so the locktime is
+	// enforced and the refund cannot be mined before its height.
+	Sequence int64 `json:"sequence,omitempty"`
 }
+
+// NonFinalSequence enables nLockTime without opting out of replaceability. The
+// reference sets it on both refund branches (src/swap_v2.py:9290,10231).
+const NonFinalSequence int64 = 0xfffffffe
 
 // CreateRawTransaction builds an unsigned transaction with no locktime.
 func (n *Node) CreateRawTransaction(

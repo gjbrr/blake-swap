@@ -13,7 +13,9 @@ import (
 	"github.com/gjbrr/blake-swap/pkg/chain"
 	"github.com/gjbrr/blake-swap/pkg/contract"
 	"github.com/gjbrr/blake-swap/pkg/fund"
+	"github.com/gjbrr/blake-swap/pkg/htlc"
 	"github.com/gjbrr/blake-swap/pkg/model"
+	"github.com/gjbrr/blake-swap/pkg/settle"
 	"github.com/gjbrr/blake-swap/pkg/state"
 	"github.com/gjbrr/blake-swap/pkg/store"
 )
@@ -33,6 +35,11 @@ type mempoolNode struct {
 	// walletEntries and walletTxs are what any bound wallet reports.
 	walletEntries []chain.WalletEntry
 	walletTxs     map[string]*chain.WalletTx
+
+	// sendErr makes the broadcast fail, which is the case the durable candidate
+	// has to survive; sent records what was offered to the node.
+	sendErr error
+	sent    []string
 }
 
 func newMempoolNode() *mempoolNode {
@@ -79,6 +86,10 @@ type stubWallet struct {
 
 func (w *stubWallet) Name() string { return w.name }
 
+func (w *stubWallet) NewAddress(context.Context) (string, error) {
+	return "bcrt1qdestination", nil
+}
+
 func (w *stubWallet) AddressInfo(_ context.Context, address string) (*chain.AddressInfo, error) {
 	return &chain.AddressInfo{Address: address, Solvable: true}, nil
 }
@@ -99,6 +110,24 @@ func (w *stubWallet) Tx(_ context.Context, txid string) (*chain.WalletTx, error)
 	}
 
 	return tx, nil
+}
+
+// SendRaw records the broadcast and either answers with its txid or the configured
+// rejection.
+func (m *mempoolNode) SendRaw(_ context.Context, hexTx string) (string, error) {
+	m.sent = append(m.sent, hexTx)
+
+	if m.sendErr != nil {
+		return "", m.sendErr
+	}
+
+	tx, ok := m.txs[hexTx]
+
+	if !ok {
+		return "", fmt.Errorf("broadcast of a transaction the node does not know")
+	}
+
+	return tx.TxID, nil
 }
 
 func (m *mempoolNode) BlockHash(_ context.Context, height int64) (string, error) {
@@ -465,5 +494,161 @@ func TestClaimBlakeNeedsTheRevealedSecret(t *testing.T) {
 	if _, err := engine.ClaimBlake(ctx, record.SwapID); err == nil ||
 		!strings.Contains(err.Error(), "revealed secret") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestClaimBTCRefusesWithinTheRefundMargin: claiming once the refund timelock is
+// at hand publishes the preimage while the counterparty can still take the
+// funding back, so the claimer can lose the whole trade. The guard lives in the
+// engine because the browser worker and resume-all call it directly, and a guard
+// in one command line is not a guard.
+func TestClaimBTCRefusesWithinTheRefundMargin(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemory()
+
+	btc := &fakeNode{height: 399}
+	engine := NewEngine(st, fund.NewMemStore(), nil, btc)
+	engine.Identity = aliceIdentity
+
+	record := settlementSwap(t, st, "aaaa00000290", state.BTCFunded)
+	record.BTCTimeout = 400
+
+	if err := st.Save(ctx, store.Alice, record); err != nil {
+		t.Fatal(err)
+	}
+
+	// The default margin is two blocks, so 398 and later are refused.
+	if _, err := engine.ClaimBTC(ctx, record.SwapID); err == nil ||
+		!strings.Contains(err.Error(), "would race a refund") {
+		t.Fatalf("claim at 399 with a 400 timelock answered %v", err)
+	}
+
+	if err := engine.requireClaimMargin(ctx, chain.BTC, btc, 400); err == nil {
+		t.Fatal("399 was accepted against a 400 timelock")
+	}
+
+	btc.height = 397
+
+	if err := engine.requireClaimMargin(ctx, chain.BTC, btc, 400); err != nil {
+		t.Fatalf("397 was refused against a 400 timelock: %v", err)
+	}
+
+	// The same rule binds the BLAKE leg.
+	if err := engine.requireClaimMargin(ctx, chain.Blake, btc, 400); err != nil {
+		t.Fatalf("397 was refused against a BLAKE timelock: %v", err)
+	}
+
+	// A caller that needs a wider margin gets one.
+	engine.MinClaimBlocks = 10
+
+	if err := engine.requireClaimMargin(ctx, chain.BTC, btc, 400); err == nil {
+		t.Fatal("397 was accepted with a ten-block margin")
+	}
+}
+
+// TestReceiveAcceptRefusesAfterFunding: a second acceptance that arrives after
+// funding would replace the keys the funded HTLC was paid to, and neither the
+// claim nor the refund would find it. The state gate refuses before the
+// transport is read, so the test needs no peer.
+func TestReceiveAcceptRefusesAfterFunding(t *testing.T) {
+	ctx := context.Background()
+	engine, st := newEngine(t)
+
+	record := newRecord(t, "aaaa00000301")
+	record.State = state.BTCFunded
+
+	if err := st.Save(ctx, store.Alice, record); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := engine.ReceiveAccept(ctx, record.SwapID); err == nil ||
+		!strings.Contains(err.Error(), "requires state OFFERED") {
+		t.Fatalf("a post-funding acceptance was not refused: %v", err)
+	}
+
+	// An offered swap that already pinned Bob's keys is a contradiction too.
+	offered := newRecord(t, "aaaa00000302")
+	key := strings.Repeat("ab", 32)
+	offered.BlakeBobPub = &key
+
+	if err := st.Save(ctx, store.Alice, offered); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := engine.ReceiveAccept(ctx, offered.SwapID); err == nil ||
+		!strings.Contains(err.Error(), "already carries Bob's contract keys") {
+		t.Fatalf("an acceptance over pinned keys was not refused: %v", err)
+	}
+}
+
+// TestSettlementKeepsTheCandidateWhenTheBroadcastIsRejected: the signed candidate
+// is the only record of a broadcast that may be in flight. A rejected broadcast
+// has to leave it in place, so the retry re-broadcasts exactly those bytes instead
+// of building a second transaction over the same input, and the error says so.
+func TestSettlementKeepsTheCandidateWhenTheBroadcastIsRejected(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemory()
+
+	node := newMempoolNode()
+	engine := NewEngine(st, fund.NewMemStore(), node, node)
+	engine.Identity = aliceIdentity
+
+	record := fundedBothLegs(t, st, node, "aaaa00000630", state.BTCFunded)
+
+	claimID := strings.Repeat("a4", 32)
+	claim := claimTx(claimID, *record.BTCFundingTxID, 0, *record.SecretHex, 0)
+	claim.Vout = []chain.Vout{{
+		N: 0, Value: amount.Coin(amount.Sats(24_000).Coin().String()),
+	}}
+
+	node.txs["00"] = claim
+	node.sendErr = fmt.Errorf("min relay fee not met")
+
+	build := func(string) (*settle.Plan, error) {
+		return &settle.Plan{Hex: "00", Vsize: 100}, nil
+	}
+
+	_, err := engine.settleAndRecord(ctx, record, chain.BTC, htlc.Claim, build,
+		func(*model.Swap) error { return nil })
+
+	if err == nil || !strings.Contains(err.Error(), "recorded candidate") {
+		t.Fatalf("err = %v", err)
+	}
+
+	persisted, err := st.Load(ctx, record.SwapID)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if persisted.BTCCLaimTxID == nil || *persisted.BTCCLaimTxID != claimID {
+		t.Fatalf("the candidate was not recorded: %v", persisted.BTCCLaimTxID)
+	}
+
+	// The retry sends the same bytes, and a node that accepts them is all that
+	// changes.
+	node.sendErr = nil
+
+	result, err := engine.settleAndRecord(ctx, record, chain.BTC, htlc.Claim, build,
+		func(*model.Swap) error { return nil })
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if result.TxID != claimID || !result.Pending {
+		t.Fatalf("result = %+v", result)
+	}
+
+	// Every byte ever offered to the node is the same transaction: the retry did
+	// not build a second one over the same input.
+	if len(node.sent) < 2 {
+		t.Fatalf("the retry did not broadcast: %v", node.sent)
+	}
+
+	for _, hexTx := range node.sent {
+		if hexTx != "00" {
+			t.Fatalf("a different transaction was built: %v", node.sent)
+		}
 	}
 }

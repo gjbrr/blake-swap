@@ -190,24 +190,6 @@ const (
 	DefaultMaxBackoff  = 30 * time.Second
 )
 
-func (c *Client) normalize() {
-	if c.MaxAttempts < 1 {
-		c.MaxAttempts = DefaultMaxAttempts
-	}
-
-	if c.Backoff <= 0 {
-		c.Backoff = DefaultBackoff
-	}
-
-	if c.MaxBackoff <= 0 {
-		c.MaxBackoff = DefaultMaxBackoff
-	}
-
-	if c.Sleep == nil {
-		c.Sleep = sleepContext
-	}
-}
-
 func sleepContext(ctx context.Context, d time.Duration) error {
 	if d <= 0 {
 		return nil
@@ -231,10 +213,35 @@ func (c *Client) Call(ctx context.Context, method string, params ...any) (json.R
 		return nil, fmt.Errorf("%s: no transport configured", method)
 	}
 
-	c.normalize()
-
 	if params == nil {
 		params = []any{}
+	}
+
+	// Defaults are resolved into locals rather than written back to the client:
+	// Call mutating the struct made concurrent first calls a data race and turned
+	// the defaults into sticky state.
+	maxAttempts := c.MaxAttempts
+
+	if maxAttempts < 1 {
+		maxAttempts = DefaultMaxAttempts
+	}
+
+	backoff := c.Backoff
+
+	if backoff <= 0 {
+		backoff = DefaultBackoff
+	}
+
+	maxBackoff := c.MaxBackoff
+
+	if maxBackoff <= 0 {
+		maxBackoff = DefaultMaxBackoff
+	}
+
+	sleep := c.Sleep
+
+	if sleep == nil {
+		sleep = sleepContext
 	}
 
 	//
@@ -247,12 +254,12 @@ func (c *Client) Call(ctx context.Context, method string, params ...any) (json.R
 	attempts := 1
 
 	if Retryable(method) {
-		attempts = c.MaxAttempts
+		attempts = maxAttempts
 	}
 
 	var lastErr error
 
-	delay := c.Backoff
+	delay := backoff
 
 	for attempt := 1; attempt <= attempts; attempt++ {
 		body, err := requestBody(method, params)
@@ -279,14 +286,14 @@ func (c *Client) Call(ctx context.Context, method string, params ...any) (json.R
 			break
 		}
 
-		if err := c.Sleep(ctx, delay); err != nil {
+		if err := sleep(ctx, delay); err != nil {
 			return nil, fmt.Errorf("%s: %w", method, err)
 		}
 
 		delay *= 2
 
-		if delay > c.MaxBackoff {
-			delay = c.MaxBackoff
+		if delay > maxBackoff {
+			delay = maxBackoff
 		}
 	}
 
@@ -391,6 +398,13 @@ func (t *HTTPTransport) Do(ctx context.Context, body []byte) ([]byte, error) {
 		if t.Timeout > 0 {
 			client.Timeout = t.Timeout
 		}
+	} else if t.Timeout > 0 {
+		// A shared client has no per-attempt deadline, so the timeout has to be
+		// on the request context or a caller that set one gets none.
+		var cancel context.CancelFunc
+
+		ctx, cancel = context.WithTimeout(ctx, t.Timeout)
+		defer cancel()
 	}
 
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, t.URL, bytes.NewReader(body))

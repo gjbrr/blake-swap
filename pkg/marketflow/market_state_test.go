@@ -1,9 +1,12 @@
 package marketflow
 
 import (
+	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/gjbrr/blake-swap/pkg/event"
+	"github.com/gjbrr/blake-swap/pkg/keys"
 )
 
 // This file mirrors the reference's `tests/market_state_tests.py`: the ordering rules that
@@ -135,5 +138,54 @@ func TestMarketStateWithoutEvidenceUsesTheClock(t *testing.T) {
 
 	if result.State != StateExpired {
 		t.Fatalf("state = %s, want EXPIRED at expiry", result.State)
+	}
+}
+
+// TestCancellationAppliesAVersionTwoCancel: the state derivation validated a
+// cancellation itself and accepted only version 1, while ParseCancel accepted 1
+// and 2. A version-2 cancellation therefore verified, parsed, and was then
+// ignored when the state was derived. One validator now, so both readers agree.
+func TestCancellationAppliesAVersionTwoCancel(t *testing.T) {
+	f := buildStateFixture(t)
+	mk := maker(t)
+
+	cancel, _, err := BuildCancel(mk, BuildCancelOptions{
+		OfferID: f.offer.EventID, DealID: f.offer.DealID, CreatedAt: f.now,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var content map[string]any
+
+	if err := json.Unmarshal([]byte(cancel.Content), &content); err != nil {
+		t.Fatal(err)
+	}
+
+	content["version"] = 2
+
+	canonical, err := event.CanonicalJSON(content)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	listing, err := keys.ListingKey(mk.Secret, f.offer.DealID)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := signWith(
+		cancel.Pubkey, listing, canonical, cancel.Tags, cancel.CreatedAt, cancel.Kind, 0,
+	)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !CancellationApplies(second, f.offer.EventID, f.offer.Maker, f.offer.DealID, time.Unix(f.now, 0)) {
+		t.Fatal("a version-2 cancellation was ignored by the state derivation")
 	}
 }

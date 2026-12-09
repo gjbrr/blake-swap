@@ -235,6 +235,10 @@ func SHA256Records(psbtBase64 string) (records []Record, err error) {
 			return out, nil
 		}
 
+		if next+int(keyLen) > len(raw) {
+			return nil, fmt.Errorf("psbt: a key of %d bytes runs past the map", keyLen)
+		}
+
 		key := raw[next : next+int(keyLen)]
 		pos = next + int(keyLen)
 
@@ -242,6 +246,10 @@ func SHA256Records(psbtBase64 string) (records []Record, err error) {
 
 		if err != nil {
 			return nil, err
+		}
+
+		if next+int(valueLen) > len(raw) {
+			return nil, fmt.Errorf("psbt: a value of %d bytes runs past the map", valueLen)
 		}
 
 		value := raw[next : next+int(valueLen)]

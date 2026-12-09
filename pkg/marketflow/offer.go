@@ -319,9 +319,6 @@ type ListedOffer struct {
 	Status market.Status
 }
 
-// Expired reports whether the offer's lifetime has passed.
-func (o ListedOffer) ExpiredAt(now int64) bool { return o.Offer.Expired(now) }
-
 // OwnedBy reports whether this identity holds the listing.
 //
 // Two things count as holding it: the listing key derived from the identity and the deal
@@ -343,6 +340,27 @@ func (o ListedOffer) OwnedBy(identity *nostr.Key) bool {
 	}
 
 	return o.Maker == identity.Public
+}
+
+// SealableBy reports whether this identity can sign a match for the listing.
+//
+// OwnedBy also accepts a listing the identity signed directly, which is how a
+// listing from before listing keys was published. Such a listing has no deal id
+// and no listing key, and BuildMatch cannot seal it: the swap would be created
+// and the match would fail afterwards. Accepting a take is irreversible, so that
+// refusal has to happen here rather than at publication.
+func (o ListedOffer) SealableBy(identity *nostr.Key) bool {
+	if identity == nil || o.Maker == "" || o.DealID == "" {
+		return false
+	}
+
+	listing, err := keys.ListingKey(identity.Secret, o.DealID)
+
+	if err != nil {
+		return false
+	}
+
+	return listing.PublicHex() == o.Maker
 }
 
 // ParseOffer verifies one market offer event and returns the offer it carries.

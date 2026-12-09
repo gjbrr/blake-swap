@@ -258,9 +258,11 @@ func (w *boundWallet) Tx(ctx context.Context, txid string) (*chain.WalletTx, err
 	return w.node.WalletTx(ctx, txid)
 }
 
-// ListTransactions reports the coins the wallet holds. A send this wallet made is not a coin,
-// so recovery of a send needs the transaction id from the swap record or the intent, which is
-// where the engine already keeps it; there is no node wallet history to search.
+// ListTransactions reports the coins the wallet holds and the payments it made.
+//
+// A send is not a coin, and this build has no node wallet history to search, so
+// the journal is the only place funding recovery can find one. Without it a
+// crash between broadcast and record made the retry fund a second HTLC.
 func (w *boundWallet) ListTransactions(ctx context.Context, count, skip int64) ([]chain.WalletEntry, error) {
 	coins, err := w.node.Wallet.Coins(ctx, w.node.Chain.Name())
 
@@ -282,6 +284,24 @@ func (w *boundWallet) ListTransactions(ctx context.Context, count, skip int64) (
 			Amount:   amount.Coin(amountText),
 			TxID:     coin.TxID,
 			Vout:     int64(coin.Vout),
+		})
+	}
+
+	sends, err := w.node.Wallet.Sents(ctx, w.node.Chain.Name())
+
+	if err != nil {
+		return nil, err
+	}
+
+	for _, sent := range sends {
+		// A wallet reports a send as a negative amount; the recovery scan
+		// compares magnitudes and decodes the transaction before believing it.
+		entries = append(entries, chain.WalletEntry{
+			Category: "send",
+			Address:  sent.Address,
+			Amount:   amount.Coin("-" + amount.Sats(int64(sent.Amount)).Coin().String()),
+			TxID:     sent.TxID,
+			Vout:     int64(sent.Vout),
 		})
 	}
 

@@ -136,17 +136,15 @@ func (e *Engine) Resume(ctx context.Context, swapID string) (*ResumeResult, erro
 	case reconcile.ActionNone, reconcile.ActionWait, reconcile.ActionManualAttention:
 		return result, nil
 	case reconcile.ActionFundBlake:
-		funded, err := e.FundBlake(ctx, swapID)
-
-		if err != nil {
-			return result, err
-		}
-
-		result.Performed = true
-		result.TxID = funded.TxID
-		result.State = funded.State
-
-		return result, nil
+		//
+		// Initial BLAKE funding is never automatic: it is the first irreversible
+		// act of the trade. resume-all and the browser worker both call this, and
+		// a scheduler that quietly funded a swap would move money on its own. The
+		// driver's explicit fund-blake command is the only path.
+		//
+		return result, fmt.Errorf(
+			"resume does not perform initial BLAKE funding; run fund-blake",
+		)
 	case reconcile.ActionFundBTC:
 		funded, err := e.FundBTC(ctx, swapID)
 

@@ -333,3 +333,30 @@ func TestParseMatchRefusesAnExpiredMatch(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// TestBuildMatchRefusesAListingItCannotSeal: a listing from before listing keys
+// is identity-signed and has no deal id, so there is no key to seal a match
+// with. OwnedBy still accepts it for display, and that is why the refusal has to
+// be its own check: the alternative is a created swap whose match can never be
+// published.
+func TestBuildMatchRefusesAListingItCannotSeal(t *testing.T) {
+	mk := maker(t)
+
+	legacy := ListedOffer{Maker: mk.Public}
+
+	if !legacy.OwnedBy(mk) {
+		t.Fatal("display ownership no longer accepts an identity-signed listing")
+	}
+
+	if legacy.SealableBy(mk) {
+		t.Fatal("an identity-signed listing was reported as sealable")
+	}
+
+	_, _, err := BuildMatch(mk, BuildMatchOptions{
+		Offer: legacy, Expiration: 4000000000, SwapID: "aaaa00000001",
+	})
+
+	if err == nil || !strings.Contains(err.Error(), "not by a listing key") {
+		t.Fatalf("err = %v", err)
+	}
+}

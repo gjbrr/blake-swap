@@ -303,6 +303,17 @@ func TestDecideTable(t *testing.T) {
 			want:  ActionManualAttention,
 		},
 		{
+			name: "Alice refuses to fund past the Bitcoin timeout",
+			setup: func(s *model.Swap) {
+				pinned(s)
+				s.BTCTimeout = btcHeight
+			},
+			role:  Alice,
+			blake: absent(),
+			btc:   absent(),
+			want:  ActionManualAttention,
+		},
+		{
 			name:  "Alice funds BLAKE when the counterparty is pinned",
 			setup: func(s *model.Swap) { pinned(s) },
 			role:  Alice,
@@ -544,6 +555,19 @@ func TestReadinessFundBlake(t *testing.T) {
 	if readiness.Ready == nil || *readiness.Ready {
 		t.Fatalf("balance without the reserve was accepted: %+v", readiness)
 	}
+
+	// The Bitcoin window counts too: a BLAKE funding against a closed Bitcoin
+	// window can only end in a refund.
+	swap.BTCTimeout = heights.BTC + 1
+
+	readiness = EvaluateReadiness(swap, Alice, ActionFundBlake, heights,
+		WalletFacts{Available: true, Loaded: true, Trusted: decimalPtr("1.5")}, cfg)
+
+	if readiness.Ready == nil || *readiness.Ready {
+		t.Fatalf("Alice was ready with a closed Bitcoin window: %+v", readiness)
+	}
+
+	swap.BTCTimeout = heights.BTC + 1000
 
 	// A timeout margin below the configured minimum refuses funding.
 	swap.BlakeTimeout = heights.Blake + 1

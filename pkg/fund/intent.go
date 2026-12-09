@@ -81,6 +81,19 @@ func WriteIntent(
 		baseUnits = swap.BlakeAmountBaseUnits
 	}
 
+	// An intent that already names a transaction is the only record of a
+	// broadcast that may be in flight. Overwriting it would lose the txid the
+	// crash window depends on, and a fresh funding would pay the contract a
+	// second time.
+	if existing, found, err := ReadIntent(ctx, store, swap.SwapID, ch); err != nil {
+		return nil, err
+	} else if found && existing.TxID != "" {
+		return nil, fmt.Errorf(
+			"funding %s already has an intent naming transaction %s: resolve or clear it before funding again",
+			ch, existing.TxID,
+		)
+	}
+
 	intent := &Intent{
 		SwapID:     swap.SwapID,
 		Chain:      ch,

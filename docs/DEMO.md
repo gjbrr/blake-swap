@@ -119,8 +119,8 @@ directories and wallets; do not merge them. The spool is the fake relay.
 
 - It does not run the refund path. The rig suites (the `internal/rigsuites` suite)
   cover both-leg refunds, crash windows, reorgs and recovery.
-- It does not use the browser, the node proxy, the local wallet or nostrino.
-  The browser money path is currently blocked by the finding in the audit:
-  the wasm build refuses node-wallet RPC and `pkg/localwallet` is not wired in.
+- It does not use the browser, the node proxy or nostrino. The browser has its own path
+  (`pkg/worker` over `pkg/localwallet`); this demo is the CLI engine against regtest, which is
+  the path its assertions cover.
 - It is not a market demo: no offer/take/match negotiation. `docs/WEB_CLIENT.md`
   and the browser check cover the market; a local market demo is future work.

@@ -319,9 +319,13 @@ func MarketEvidence(ctx context.Context, env *Env, limit int) ([]event.Event, er
 		return nil, err
 	}
 
-	for _, seen := range report.Events {
-		if err := env.Client.Cache.Put(ctx, seen); err != nil {
-			return nil, err
+	// The cache is optional on a client. A read that cannot cache is still a read;
+	// dereferencing it here panicked instead.
+	if env.Client.Cache != nil {
+		for _, seen := range report.Events {
+			if err := env.Client.Cache.Put(ctx, seen); err != nil {
+				return nil, err
+			}
 		}
 	}
 

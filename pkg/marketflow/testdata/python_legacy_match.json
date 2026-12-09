@@ -1,0 +1,92 @@
+{
+  "offer": {
+    "content": "{\"base\":\"BLAKE\",\"blake_amount\":\"0.01\",\"btc_sats\":9000,\"created_at\":1796598392,\"direction\":\"blake-for-btc\",\"expires_at\":1796601992,\"nonce\":\"d576d2605ce3537d\",\"quote\":\"BTC\",\"type\":\"market-offer\",\"version\":2}",
+    "created_at": 1796598392,
+    "id": "eb324cc096dc3003de9b3209105dfad9de607a9d73e07ec3ff16d1a3f9479ca4",
+    "kind": 1,
+    "pubkey": "2e5345d803747417f2d83bbcb8fbc3128d86e1ff74365d94ce16f46452da5520",
+    "sig": "756f67152dccdf8d4e59478fa5aa5be3abed5d7fd99a1343565e98f7dd257981cc47901a252173eea776fb291f632c02530136cf65d7d9c2008d4296dd7b0b86",
+    "tags": [
+      [
+        "t",
+        "blake-swap-market"
+      ],
+      [
+        "base",
+        "BLAKE"
+      ],
+      [
+        "quote",
+        "BTC"
+      ],
+      [
+        "direction",
+        "blake-for-btc"
+      ]
+    ]
+  },
+  "take": {
+    "content": "{\"base\":\"BLAKE\",\"blake_amount\":\"0.01\",\"btc_sats\":9000,\"created_at\":1796599910,\"direction\":\"blake-for-btc\",\"maker\":\"2e5345d803747417f2d83bbcb8fbc3128d86e1ff74365d94ce16f46452da5520\",\"maker_role\":\"alice\",\"nonce\":\"0dcfd55d1daabdda\",\"offer_id\":\"eb324cc096dc3003de9b3209105dfad9de607a9d73e07ec3ff16d1a3f9479ca4\",\"quote\":\"BTC\",\"taker\":\"29f462bcf6da20824ede52aa87efeebce790e36d426e19312862a5bac1ee71d4\",\"taker_role\":\"bob\",\"type\":\"market-take\",\"version\":2}",
+    "created_at": 1796599910,
+    "id": "24bdcc109122ef7b56cfbb1a9e5308d20ab4f9552f679f179ad50cbc75e560a8",
+    "kind": 1,
+    "pubkey": "29f462bcf6da20824ede52aa87efeebce790e36d426e19312862a5bac1ee71d4",
+    "sig": "b1e5be1f936c0951d900fcd13613d87a4f03a84a5b0f8bb92083d117424507ed1622638a98c37e4d2c3e53b2027e16ff83407884aac68309ba3a64d7501be6ba",
+    "tags": [
+      [
+        "t",
+        "blake-swap-market-take"
+      ],
+      [
+        "d",
+        "eb324cc096dc3003de9b3209105dfad9de607a9d73e07ec3ff16d1a3f9479ca4"
+      ],
+      [
+        "e",
+        "eb324cc096dc3003de9b3209105dfad9de607a9d73e07ec3ff16d1a3f9479ca4"
+      ],
+      [
+        "p",
+        "2e5345d803747417f2d83bbcb8fbc3128d86e1ff74365d94ce16f46452da5520"
+      ],
+      [
+        "direction",
+        "blake-for-btc"
+      ]
+    ]
+  },
+  "match": {
+    "content": "{\"base\":\"BLAKE\",\"blake_amount\":\"0.01\",\"btc_sats\":9000,\"created_at\":1796601598,\"direction\":\"blake-for-btc\",\"maker\":\"2e5345d803747417f2d83bbcb8fbc3128d86e1ff74365d94ce16f46452da5520\",\"maker_role\":\"alice\",\"offer_id\":\"eb324cc096dc3003de9b3209105dfad9de607a9d73e07ec3ff16d1a3f9479ca4\",\"quote\":\"BTC\",\"swap_id\":\"2b38cf288e8e\",\"take_id\":\"24bdcc109122ef7b56cfbb1a9e5308d20ab4f9552f679f179ad50cbc75e560a8\",\"taker\":\"29f462bcf6da20824ede52aa87efeebce790e36d426e19312862a5bac1ee71d4\",\"taker_role\":\"bob\",\"type\":\"market-match\",\"version\":2}",
+    "created_at": 1796601598,
+    "id": "0e0da4fae7b54fc176464609b4628d64f4fd10030ec45f73747fa94f5d54bd22",
+    "kind": 1,
+    "pubkey": "2e5345d803747417f2d83bbcb8fbc3128d86e1ff74365d94ce16f46452da5520",
+    "sig": "5e6b43adc34774abae2574100b089962a201f401852b1f154763f7e1fcc8fa56141ae1bab3b44dc12b73a89634a3b4e7c7663d58e231514c55bb74fd54833662",
+    "tags": [
+      [
+        "t",
+        "blake-swap-market-match"
+      ],
+      [
+        "e",
+        "eb324cc096dc3003de9b3209105dfad9de607a9d73e07ec3ff16d1a3f9479ca4"
+      ],
+      [
+        "e",
+        "24bdcc109122ef7b56cfbb1a9e5308d20ab4f9552f679f179ad50cbc75e560a8"
+      ],
+      [
+        "p",
+        "29f462bcf6da20824ede52aa87efeebce790e36d426e19312862a5bac1ee71d4"
+      ],
+      [
+        "d",
+        "2b38cf288e8e"
+      ],
+      [
+        "direction",
+        "blake-for-btc"
+      ]
+    ]
+  }
+}

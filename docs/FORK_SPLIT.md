@@ -5,7 +5,7 @@ and a fresh coin appears on the forked (BLAKE/XBT) chain, independent from the f
 
 ## Why this exists
 
-The BLAKE chain shares Bitcoin's history up to the fork height (`961640`). Every
+The BLAKE chain shares Bitcoin's history up to the fork height (`961631`). Every
 UTXO that was confirmed at or below that height exists on **both** chains, with the
 same outpoint, script and value. A normal `Send` refuses to spend such a coin —
 on the BTC side because it is shared history, and spending shared history as fresh

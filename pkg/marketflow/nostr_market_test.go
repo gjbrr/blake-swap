@@ -98,11 +98,7 @@ func TestNostrMarketOfferLifecycle(t *testing.T) {
 		t.Fatalf("publishing the offer: %v", err)
 	}
 
-	entries, err := Book(readMarketEvents(t, client), now)
-
-	if err != nil {
-		t.Fatal(err)
-	}
+	entries := Book(readMarketEvents(t, client), now)
 
 	open := OpenOffers(entries)
 
@@ -248,11 +244,7 @@ func TestNostrMarketIgnoresAtakeForAnotherOffer(t *testing.T) {
 func mustBook(t *testing.T, events []event.Event, now time.Time) []Entry {
 	t.Helper()
 
-	entries, err := Book(events, now)
-
-	if err != nil {
-		t.Fatal(err)
-	}
+	entries := Book(events, now)
 
 	return entries
 }

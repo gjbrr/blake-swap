@@ -48,11 +48,7 @@ func bookOfferAt(t *testing.T, keySecret string, createdAt int64) event.Event {
 func bookAt(t *testing.T, events []event.Event) []Entry {
 	t.Helper()
 
-	entries, err := Book(events, time.Unix(bookNow, 0))
-
-	if err != nil {
-		t.Fatal(err)
-	}
+	entries := Book(events, time.Unix(bookNow, 0))
 
 	return entries
 }
@@ -199,11 +195,7 @@ func TestBookCancellationFromAStrangerIsNotEvidence(t *testing.T) {
 func TestBookExpiredOfferIsExpiredButStillReported(t *testing.T) {
 	f := buildStateFixture(t)
 
-	entries, err := Book([]event.Event{f.offerEvent}, time.Unix(f.offer.ExpiresAt+1, 0))
-
-	if err != nil {
-		t.Fatal(err)
-	}
+	entries := Book([]event.Event{f.offerEvent}, time.Unix(f.offer.ExpiresAt+1, 0))
 
 	if len(entries) != 1 || entries[0].State != StateExpired {
 		t.Fatalf("entries = %+v, want one EXPIRED", entries)
@@ -525,5 +517,42 @@ func TestMatchesForIgnoresOtherParticipantsAndForgedSigners(t *testing.T) {
 
 	if matches := MatchesFor(f.takeEvent.Pubkey, []event.Event{f.offerEvent, f.takeEvent, forged}, now); len(matches) != 0 {
 		t.Fatalf("a match signed by the taker was accepted: %+v", matches)
+	}
+}
+
+// TestMarketIndexGroupsByOffer: the index is what keeps a book scan from parsing
+// every event once per listing. It must group each match and cancellation under
+// the offer it names, and keep every event addressable by id.
+func TestMarketIndexGroupsByOffer(t *testing.T) {
+	state := buildStateFixture(t)
+	match := buildMatchFixture(t)
+
+	cancel, _, err := BuildCancel(maker(t), BuildCancelOptions{
+		OfferID: state.offer.EventID, DealID: state.offer.DealID, CreatedAt: state.now,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	matched := buildMatch(t, match)
+	index := NewMarketIndex([]event.Event{cancel, matched})
+
+	if len(index.cancels[state.offer.EventID]) != 1 {
+		t.Fatalf("cancels for the offer = %d", len(index.cancels[state.offer.EventID]))
+	}
+
+	if len(index.matches[match.offer.EventID]) != 1 {
+		t.Fatalf("matches for the offer = %d", len(index.matches[match.offer.EventID]))
+	}
+
+	if len(index.matches[state.offer.EventID]) != 0 {
+		t.Fatal("a match was filed under the wrong offer")
+	}
+
+	for _, e := range []event.Event{cancel, matched} {
+		if _, ok := index.byID[e.ID]; !ok {
+			t.Fatalf("%s is not in the index", e.ID)
+		}
 	}
 }

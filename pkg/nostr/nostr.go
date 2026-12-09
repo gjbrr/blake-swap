@@ -24,6 +24,7 @@ import (
 	"github.com/gjbrr/blake-swap/pkg/event"
 	"github.com/gjbrr/blake-swap/pkg/keys"
 	"github.com/gjbrr/blake-swap/pkg/nip44"
+	"github.com/gjbrr/blake-swap/pkg/platform"
 )
 
 // Conn is one WebSocket connection to a relay.
@@ -215,7 +216,18 @@ func BuildCoordinationEvent(
 			return event.Event{}, err
 		}
 
-		encrypted, err := nip44.Encrypt(conversationKey, canonical, nil)
+		//
+		// The nonce comes from the platform's source rather than the library default:
+		// on wasm the default is the runtime's entropy, which pkg/keys refuses to rely
+		// on for secret material. WebCrypto is what platform.ReadRandom uses there.
+		//
+		nonce := make([]byte, nip44.NonceSize)
+
+		if _, err := platform.ReadRandom(nonce); err != nil {
+			return event.Event{}, fmt.Errorf("nip44 nonce: %w", err)
+		}
+
+		encrypted, err := nip44.Encrypt(conversationKey, canonical, nonce)
 
 		if err != nil {
 			return event.Event{}, err
@@ -404,6 +416,19 @@ func DecodeContent(
 		}
 
 		payload = []byte(raw)
+	}
+
+	//
+	// A signed content with a repeated key means one thing to this reader and
+	// another to a reader that keeps the first value, so it is refused rather
+	// than resolved last-wins.
+	//
+	if err := event.DuplicateKey(payload); err != nil {
+		if hasDeclaration {
+			return nil, fmt.Errorf("SECURITY FAILURE: coordination content: %w", err)
+		}
+
+		return nil, nil
 	}
 
 	var message map[string]any
@@ -1130,6 +1155,11 @@ func hasRelay(relays []string, relay string) bool {
 	return false
 }
 
+// maxSubscriptionEvents bounds one subscription's reply. The filter's Limit is
+// advisory, so a relay is free to send more; the caller parses and keeps what it
+// is given, which is the whole answer held in memory.
+const maxSubscriptionEvents = 4096
+
 // fetchFromRelay opens a subscription, reads until EOSE and closes it.
 func (c *Client) fetchFromRelay(ctx context.Context, relay string, filters ...Filter) ([]event.Event, error) {
 	conn, err := c.dial(ctx, relay)
@@ -1236,6 +1266,15 @@ func (c *Client) fetchFromRelay(ctx context.Context, relay string, filters ...Fi
 
 			if err := json.Unmarshal(encoded, &candidate); err != nil {
 				continue
+			}
+
+			// Filter.Limit is advisory. A relay that ignores it and streams
+			// events is bounded here rather than parsed and held in full.
+			if len(events) >= maxSubscriptionEvents {
+				return events, fmt.Errorf(
+					"relay sent more than %d events for one subscription",
+					maxSubscriptionEvents,
+				)
 			}
 
 			events = append(events, candidate)

@@ -43,7 +43,7 @@ func (e Entry) Takeable() bool { return e.State.Takeable() }
 //
 // Invalid offers are skipped rather than failing the scan: a marketplace is a stream
 // from strangers, and one malformed advertisement must not blind a client to the rest.
-func Book(events []event.Event, now time.Time) ([]Entry, error) {
+func Book(events []event.Event, now time.Time) []Entry {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -103,10 +103,15 @@ func Book(events []event.Event, now time.Time) ([]Entry, error) {
 
 	entries := make([]Entry, 0, len(order))
 
+	// One index for the whole scan: grouping each match and cancellation under the
+	// offer it names is what keeps a book read from parsing every event once per
+	// listing.
+	index := NewMarketIndex(verified)
+
 	for _, key := range order {
 		winner := slots[key]
 
-		derived, err := DeriveState(winner.event, verified, now.Unix())
+		derived, err := DeriveStateIndexed(winner.event, verified, index, now.Unix())
 
 		if err != nil {
 			continue
@@ -134,7 +139,7 @@ func Book(events []event.Event, now time.Time) ([]Entry, error) {
 		return left.EventID > right.EventID
 	})
 
-	return entries, nil
+	return entries
 }
 
 // offerSlot is the addressable slot one listing occupies.
@@ -256,6 +261,7 @@ func TakesFor(offer *ListedOffer, evidence []event.Event, now time.Time) []TakeE
 		if e.ID == "" || seen[e.ID] {
 			continue
 		}
+		seen[e.ID] = true
 
 		if !event.MessageKind(e, event.TypeMarketTake) {
 			continue

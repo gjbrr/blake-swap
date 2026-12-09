@@ -866,7 +866,11 @@ async function advanceOnce(participant) {
 // and mines a block between actions. It is the loop a person runs by hand: press the
 // primary button, wait for the chain, refresh, press the next one.
 async function driveSwap(participants) {
-  const done = (state) => state === 'COMPLETE' || state.endsWith('_REFUNDED')
+  // A run that ends on a refund is not the happy path. It used to count as a pass, so a
+  // timelock run looked like a completed swap; the refund branches have their own
+  // scenarios and this one accepts only COMPLETE.
+  const done = (state) => state === 'COMPLETE'
+  const final = (state) => state === 'COMPLETE' || state.endsWith('_REFUNDED')
 
   const snapshot = async () => {
     const out = []
@@ -888,7 +892,7 @@ async function driveSwap(participants) {
       for (const participant of participants) {
         const state = (await readSwap(participant.page)).state
 
-        if (done(state)) {
+        if (final(state)) {
           continue
         }
 
@@ -901,7 +905,11 @@ async function driveSwap(participants) {
 
       last = states.map((s) => s.participant.label + '=' + s.swap.state).join(' ')
 
-      if (states.every((s) => done(s.swap.state))) {
+      if (states.every((s) => final(s.swap.state))) {
+        if (!states.every((s) => done(s.swap.state))) {
+          throw new Error('the swap ended on a refund, not a completion: ' + last)
+        }
+
         // Both sides name the same swap, which is the record the two of them built from
         // the offer, the take and the match: two different ids would mean two swaps.
         const ids = states.map((s) => s.swap.id).filter((id) => id !== '' && id !== '—')

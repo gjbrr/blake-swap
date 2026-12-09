@@ -473,7 +473,18 @@ func (e *Engine) settleAndRecord(
 	broadcast, err := node.SendRaw(ctx, plan.Hex)
 
 	if err != nil {
-		return nil, fmt.Errorf("%s %s broadcast: %w", chainLabel(ch), branch, err)
+		//
+		// The signed candidate stays in the record on purpose: the next run
+		// re-broadcasts exactly these bytes rather than building a second
+		// transaction over the same input, which could double-spend it if the
+		// first one did reach a mempool. The error has to say that, or a caller
+		// reads the failure as "nothing was persisted".
+		//
+		return nil, fmt.Errorf(
+			"%s %s broadcast of the recorded candidate %s: %w "+
+				"(the signed transaction is recorded; a later run re-broadcasts it)",
+			chainLabel(ch), branch, decoded.TxID, err,
+		)
 	}
 
 	if broadcast != decoded.TxID {

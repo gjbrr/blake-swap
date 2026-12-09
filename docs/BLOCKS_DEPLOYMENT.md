@@ -63,12 +63,12 @@ reads them from the announcement it already follows.
 ## Relay policy
 
 Kind 3051 is accepted from the sidecar keys beside kind 3050 in
-`/etc/torly/policy/swaprelay.json`:
+`/etc/orly/swap-policy.json`. orly has no `require_auth` and no token bucket; the author list
+is the whole rule:
 
 ```json
-{"kinds": [3050, 3051], "require_auth": true,
- "authors": ["19f98b26…", "34b7bfa1…", "228947d7…"],
- "rate": {"per_second": 20, "burst": 200}}
+{"kinds": [3050, 3051],
+ "write_allow": ["19f98b26…", "34b7bfa1…", "228947d7…"]}
 ```
 
 ## Checking it

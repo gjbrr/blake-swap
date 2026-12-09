@@ -69,7 +69,8 @@ The change: add `published_at` to the offer, keep it across every republish, and
 market list sort and age by it, falling back to `created_at` when absent.
 
 Built: it is a content field beside `created_at`, written once by `BuildOffer` and carried by
-`RepublishOffer`; `market.Offer.Age()` is the accessor and the book sorts by it. The expiry invariant
+a republish that rebuilds the listing with `PublishedAt` pinned (there is no republish command:
+item 1 withdrew it); `market.Offer.Age()` is the accessor and the book sorts by it. The expiry invariant
 moved with it: the deadline must be after the *first publication*, not after the event that carries
 it, because the republish that reports an expiry is signed after the deadline on purpose.
 
@@ -207,11 +208,13 @@ The change: the relay policy and the app agree on a first-contact difficulty for
 can mine it before sending. Not a new event, not a new tag on the offer: `pow` is a relay policy
 input, and the client's job is to read the number.
 
-**Status: the relay half is built, the client half is not.** `torly`'s policy rule had exactly five
-fields (`kinds`, `require_auth`, `authors`, `tags`, `rate`) and no way to ask for work, so a client
-that mined a difficulty would have been mining a number nothing enforced. The relay now has the
-field: `torly` commit `b228a60` adds `pow` (leading zero bits on the event id), checks it on the
-claimed id before the signature step, and refuses with a `pow:` prefix that names both the event's
+**Status: the client half is built, and the relay does not enforce a difficulty.** The client
+mines first contact to `FirstContactDifficulty` (see `docs/PROTOCOL_V2.md`), and orly's policy has
+`min_pow` (leading zero bits on the event id) but the deployed policy leaves it unset, because the
+relay cannot tell a first contact from a later message. An earlier version of this section said the
+client half was missing; it was not, and a client built to that sentence would have mined nothing.
+A relay that sets `min_pow` checks the claimed id before the signature step and refuses with a
+`pow:` prefix that names both the event's
 bits and the rule's. The policy document in the torly tree (`POLICY.md`) documents the field and the refusal. The binary is
 deployed to both relays on the VPS (`torly` and `torly-swap`), with the policy unchanged, so nothing
 asks for work yet.

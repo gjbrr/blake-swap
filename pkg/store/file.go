@@ -270,6 +270,10 @@ func (f *File) ListMessages(_ context.Context, swapID string) ([]string, error) 
 	return kinds, nil
 }
 
+// writeHook, when set, is called with the temp path just before the payload is
+// written. Tests use it to hold one writer while another completes.
+var writeHook func(temp string)
+
 // writeAtomic replaces a path with payload so a crash never leaves it truncated.
 //
 // The bytes go to a sibling temporary file which is flushed and fsynced before an
@@ -286,12 +290,22 @@ func writeAtomic(path string, payload []byte, durable bool) error {
 		return err
 	}
 
-	temp := path + ".tmp"
-
-	file, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	// A unique temp name per write: a fixed one is shared by two writers of the same
+	// record, and they interleave into the mixture this function promises not to
+	// publish.
+	file, err := os.CreateTemp(directory, filepath.Base(path)+".*.tmp")
 
 	if err != nil {
 		return err
+	}
+
+	temp := file.Name()
+
+	// A test seam: two writers have to be interleaved deterministically to show
+	// what a shared temp path does, and scheduling alone will not do it. Nil in
+	// production, and the branch predicts away.
+	if writeHook != nil {
+		writeHook(temp)
 	}
 
 	if _, err := file.Write(payload); err != nil {

@@ -10,7 +10,6 @@ Each participant exposes:
 
 - `command(...)`
 - `state(swap_id)`
-- `assert_state(swap_id, expected)`
 
 The participant's protocol role is fixed when the adapter is created.
 A participant command therefore does not accept a second role argument.

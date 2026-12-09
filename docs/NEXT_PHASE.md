@@ -26,11 +26,13 @@ package runs the server that starts the rendezvous listener.
 
 the v2.1 browser client has the market, the reverse maker and taker paths, the shared
 ignore-match tombstone, the sealed vault with backup and restore, the four wallet slots
-and the activity log. it uses the node wallet RPC for UTXO discovery and signing. that is
-the caveat this phase removes: the node operator can see the swap wallet's addresses and
-UTXOs, and if the operator is not the user, the operator can sign.
+and the activity log.
 
-the CI is red at `d8014f7` and at `6f6c8a8`. three failures:
+this section is a snapshot of an earlier tree. the local wallet is wired into the worker
+now, so the node-wallet caveat below is about the node-backed path that remains for a
+headless run, not about the browser. the CI status quoted here is from `d8014f7` and
+`6f6c8a8`, which are not the current tree; check the workflow run for a current answer.
+the three failures it named were:
 
 - `internal/docsalign` requires generated wasm and screenshots in a clean checkout.
 - `alice-watch` cannot see the HTLC because `importdescriptors` uses `timestamp: "now"`

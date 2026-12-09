@@ -26,17 +26,23 @@ SOURCES := $(shell find pkg cmd -name '*.go' -not -name native_stub.go) go.mod g
 # Packages that build for the host. Everything except the browser seams and
 # the wasm entry points is host-buildable, which is what makes the value layer
 # testable without a browser.
-NATIVE_PKGS := ./pkg/... ./internal/... ./cmd/server
+NATIVE_PKGS := ./pkg/... ./internal/... ./cmd/...
 
 # Packages whose tests also run under TinyGo wasm. They are the ones the
 # browser client will link, so a host-only pass would not be enough.
-WASM_TEST_PKGS := ./pkg/decimal ./pkg/amount ./pkg/fees ./pkg/timeout ./pkg/state ./pkg/model ./pkg/wire ./pkg/reconcile ./pkg/htlc ./pkg/psbt ./pkg/market ./pkg/keys ./pkg/nip44 ./pkg/event ./pkg/vault ./pkg/rpc ./pkg/contract ./pkg/observe ./pkg/fund ./pkg/settle ./pkg/store ./pkg/nostr ./pkg/coord ./pkg/marketflow ./pkg/client ./pkg/vaultbackup ./pkg/platform ./pkg/worker ./pkg/swap
+WASM_TEST_PKGS := ./pkg/decimal ./pkg/amount ./pkg/fees ./pkg/timeout ./pkg/state ./pkg/model ./pkg/wire ./pkg/reconcile ./pkg/htlc ./pkg/psbt ./pkg/market ./pkg/keys ./pkg/nip44 ./pkg/event ./pkg/vault ./pkg/rpc ./pkg/contract ./pkg/observe ./pkg/fund ./pkg/settle ./pkg/store ./pkg/nostr ./pkg/coord ./pkg/marketflow ./pkg/client ./pkg/vaultbackup ./pkg/platform ./pkg/worker ./pkg/swap ./pkg/link ./pkg/opfs ./pkg/page
 
 .PHONY: all wasm server serve verify test wasmtest demo flow two-head nostrino-live fmt vet clean
 
 all: wasm
 
-wasm: $(WEB)/page.wasm $(WEB)/worker.wasm
+check-tinygo:
+	@if [ -z "$(TINYGOROOT)" ]; then \
+		echo "tinygo is not installed or not on PATH: TINYGOROOT is empty" >&2; \
+		exit 1; \
+	fi
+
+wasm: check-tinygo $(WEB)/page.wasm $(WEB)/worker.wasm
 
 # TinyGo ships the loader; copy it so the app is self-contained on disk.
 $(LOADER): $(TINYGOROOT)/targets/wasm_exec.js
@@ -75,6 +81,13 @@ test:
 # Run the value-layer tests compiled to wasm. This is how a package that
 # accidentally depends on something TinyGo lacks gets caught here rather than
 # at browser runtime.
+# The rig suites skip when no rig is present, and a skipped suite exits 0. This
+# target requires one, so a run that was meant to exercise the rig cannot pass
+# without doing so.
+rigtest:
+	BLAKE_SWAP_REQUIRE_RIG=1 NOSTRINO_RIG=1 $(GO) test -p 1 -timeout 45m \
+		./internal/rigsuites/ ./pkg/localwallet/ ./internal/relaycheck/ ./internal/vectors/
+
 wasmtest:
 	# One build job at a time: wasm-opt and the asyncify pass are the memory
 	# peak, and TinyGo's default of 8 parallel jobs would run several of them

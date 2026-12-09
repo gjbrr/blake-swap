@@ -237,9 +237,14 @@ func TestReferencedPathsExist(t *testing.T) {
 		"web/boot-screenshot.png":  true,
 	}
 
+	// A reference may name a line or a line range after the path, which is how a
+	// finding points at code. The suffix is not part of the path, and excluding it
+	// from the class is why an earlier version of this check could not see
+	// `cmd/nostrino-bridge/main.go:92` and passed over a directory that does not
+	// exist.
 	pattern := regexp.MustCompile(
 		"`((?:src|scripts|tests|tools|docs|checkpoints|pkg|cmd|internal|web)/" +
-			"[A-Za-z0-9_./*-]+)`")
+			"[A-Za-z0-9_./*-]+)(?::[0-9]+(?:-[0-9]+)?)?`")
 
 	for path, text := range docs(t) {
 		seen := map[string]bool{}
@@ -266,12 +271,21 @@ func TestReferencedPathsExist(t *testing.T) {
 func TestDocumentedEnvVarsAreRead(t *testing.T) {
 	source := goSource(t)
 
-	pattern := regexp.MustCompile(`BLAKE_SWAP_[A-Z0-9_]+`)
+	// Any backticked upper-case name, not only this project's prefix. The prefix
+	// `ORLY_` belongs to the relay binary, which is not in this repository, so it
+	// is exempt by prefix and for that reason alone.
+	pattern := regexp.MustCompile("`((?:BLAKE_SWAP|TORLY|NOSTRINO)_[A-Z0-9_]+)(?:=[^`]*)?`")
 
 	for path, text := range docs(t) {
 		seen := map[string]bool{}
 
-		for _, variable := range pattern.FindAllString(text, -1) {
+		for _, match := range pattern.FindAllStringSubmatch(text, -1) {
+			variable := match[1]
+
+			if strings.HasPrefix(variable, "ORLY_") {
+				continue
+			}
+
 			if seen[variable] {
 				continue
 			}
@@ -296,7 +310,7 @@ func TestStatesAndTransitionsDocumented(t *testing.T) {
 		t.Fatal("docs/PROTOCOL.md is missing")
 	}
 
-	states := state.All
+	states := state.AllStates()
 
 	if len(states) != 9 {
 		t.Fatalf("pkg/state declares %d states, want 9", len(states))
@@ -634,9 +648,30 @@ func TestEveryPackageIsDocumented(t *testing.T) {
 }
 
 // TestSuiteInventoryCountsMatch: the counts the test documentation states must be
-// the counts the registry actually has.
+// the counts scripts/test.sh registers.
+//
+// The earlier version hardcoded a total and grepped tests/README.md, so a table
+// that said 7 unit and 11 regtest against a registry of 29 and 29 stayed green.
 func TestSuiteInventoryCountsMatch(t *testing.T) {
 	root := repoRoot(t)
+
+	script, err := os.ReadFile(filepath.Join(root, "scripts", "test.sh"))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	counts := map[string]int{}
+
+	for _, name := range []string{"UNIT_SUITES", "REGTEST_SUITES", "NOSTR_SUITES"} {
+		counts[name] = countShellArray(t, string(script), name)
+	}
+
+	total := counts["UNIT_SUITES"] + counts["REGTEST_SUITES"] + counts["NOSTR_SUITES"]
+
+	if total == 0 {
+		t.Fatal("scripts/test.sh registers no suites")
+	}
 
 	entries, err := os.ReadDir(filepath.Join(root, "tests"))
 
@@ -652,8 +687,29 @@ func TestSuiteInventoryCountsMatch(t *testing.T) {
 		}
 	}
 
-	if registered != 60 {
-		t.Fatalf("tests/ has %d registered suites, want 60", registered)
+	if registered != total {
+		t.Errorf("tests/ has %d suites, scripts/test.sh registers %d", registered, total)
+	}
+
+	doc, err := os.ReadFile(filepath.Join(root, "docs", "GO_VERIFICATION.md"))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, row := range []struct {
+		class string
+		name  string
+	}{
+		{"unit", "UNIT_SUITES"},
+		{"regtest", "REGTEST_SUITES"},
+		{"nostr", "NOSTR_SUITES"},
+	} {
+		want := fmt.Sprintf("| %s | %d |", row.class, counts[row.name])
+
+		if !strings.Contains(string(doc), want) {
+			t.Errorf("GO_VERIFICATION.md does not state %q", want)
+		}
 	}
 
 	inventory, err := os.ReadFile(filepath.Join(root, "tests", "README.md"))
@@ -666,4 +722,31 @@ func TestSuiteInventoryCountsMatch(t *testing.T) {
 		t.Errorf("tests/README.md does not state the registered suite count (%d)",
 			registered)
 	}
+}
+
+// countShellArray counts the words in one NAME=( ... ) shell array.
+func countShellArray(t *testing.T, script, name string) int {
+	t.Helper()
+
+	pattern := regexp.MustCompile(`(?s)` + name + `=\((.*?)\)`)
+
+	match := pattern.FindStringSubmatch(script)
+
+	if match == nil {
+		t.Fatalf("%s is not defined in scripts/test.sh", name)
+	}
+
+	fields := strings.Fields(strings.NewReplacer(`"`, " ", `'`, " ").Replace(match[1]))
+
+	count := 0
+
+	for _, field := range fields {
+		if field == "#" || strings.HasPrefix(field, "#") {
+			break
+		}
+
+		count++
+	}
+
+	return count
 }

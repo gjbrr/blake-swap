@@ -1,7 +1,5 @@
 //go:build !js
 
-// This test dials pkg/relaystub, a host socket. The stub is excluded from
-// the wasm build, so the test is too. The other nostr tests stay in that run.
 package nostr_test
 
 import (

@@ -1,6 +1,7 @@
 package decimal
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -190,5 +191,33 @@ func TestFromFloat64UsesShortestRepr(t *testing.T) {
 
 	if d.String() != "0.1" {
 		t.Fatalf("FromFloat64(0.1) = %s", d.String())
+	}
+}
+
+// TestParseBoundsTheExponentAndDigits: the exponent is a shape, not a free
+// multiplier. An offer carrying `blake_amount: "1e-5000000"` used to cost
+// seconds of CPU in every formatter, and `1e-2147483648` wrapped the scale
+// negative, which then wrapped again in Shift.
+func TestParseBoundsTheExponentAndDigits(t *testing.T) {
+	for _, s := range []string{
+		"1e-65", "1e65", "1e-2147483648", "1e2147483647", "1e-5000000",
+		strings.Repeat("9", 200),
+	} {
+		if _, err := Parse(s); err == nil {
+			t.Fatalf("%q was accepted", s)
+		}
+	}
+
+	for _, s := range []string{"1e-64", "1e64", "0.00000001", "2100000000000000"} {
+		if _, err := Parse(s); err != nil {
+			t.Fatalf("%q was refused: %v", s, err)
+		}
+	}
+
+	// The bound must not change what a real amount renders as.
+	value, err := Parse("1e3")
+
+	if err != nil || value.String() != "1000" {
+		t.Fatalf("1e3 = %v, %v", value, err)
 	}
 }

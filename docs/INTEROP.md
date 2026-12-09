@@ -14,7 +14,7 @@ shared set of test vectors rather than a reading of the prose. Section 6 is that
 | Nostr envelope: kinds, `d`, `expiration`, tags | `docs/PROTOCOL_V2.md` | the event is not found, or is found and refused as a different type |
 | Message schema: fields, JSON canonical form, unknown-field refusal | this document, section 2, and `nostrino`/`blake-swap` `pkg/wire` | a message is refused as malformed rather than acted on |
 | Timeout arithmetic (`timeout_policy_version` 1.5) | `docs/PROTOCOL.md`, `pkg/timeout` | the offer is refused, before any secret exists |
-| HTLC construction: script bytes, sighash, claim and refund transactions | `docs/PROTOCOL.md`, `pkg/contract` | funding is refused as not the contract, or worse, a claim is unspendable |
+| HTLC construction: script bytes, sighash, claim and refund transactions | `docs/FORK_NATIVE.md`, `pkg/contract`, `pkg/swap/unified.go` | funding is refused as not the contract, or worse, a claim is unspendable |
 | Acceptance rules: who may send what, when | `docs/PROTOCOL.md`, `pkg/state` | a message is refused at the stage it arrives in |
 
 The first three are cheap to match and cheap to test: they are bytes on a relay. The fourth
@@ -56,9 +56,9 @@ Rules that are not visible in the table:
 
 | type | version | fields besides `type` and `version` |
 |---|---|---|
-| `market-offer` | 2 | base, quote, direction, blake_amount, btc_sats, created_at, expires_at, nonce |
+| `market-offer` | 2 | base, quote, direction, blake_amount, btc_sats, created_at, expires_at, published_at, nonce |
 | `market-take` | 2 | offer_id, maker, base, quote, blake_amount, btc_sats, created_at, nonce, direction, taker, maker_role, taker_role |
-| `market-match` | 2 | offer_id, take_id, swap_id, maker, taker, base, quote, blake_amount, btc_sats, created_at, direction, maker_role, taker_role |
+| `market-match` | 2 | offer_id, take_id, swap_id, maker, maker_identity, identity, taker, base, quote, blake_amount, btc_sats, created_at, direction, maker_role, taker_role |
 | `market-cancel` | 1 | offer_id, created_at |
 
 Version 1 of the market messages exists and is still read: v1 had one direction (`side: sell`)
@@ -67,8 +67,8 @@ client that only implements v2 will see v1 listings and refuse them as unsupport
 correct and loses only those listings.
 
 The tags are part of the signature and are checked against the content: `d` is the deal id,
-`direction` must match the message's direction, and the offer's `expiration` must equal its
-`expires_at`. A reader that trusts the content and ignores the tag would let a relay rewrite
+`direction` must match the message's direction, and the offer's `expiration` must be the content's `expires_at` plus the one-day grace (a reader
+accepts anything in `[expires_at, expires_at + 86400]`). A reader that trusts the content and ignores the tag would let a relay rewrite
 which side funds which chain.
 
 ## 4. The envelope

@@ -151,6 +151,15 @@ func (d *engineDomain) chainRestore(ctx context.Context, request proto.Request) 
 			snapshot.Network, network))
 	}
 
+	// The live store is cleared before Apply, so the snapshot has to be a chain
+	// before anything is deleted. Apply proves the same thing as it writes, and by
+	// then the old chain is gone.
+	if err := snapshot.Verify(); err != nil {
+		d.headMu.Unlock()
+
+		return failed(request.Command, err)
+	}
+
 	// Closing first is what makes the delete possible: an IndexedDB delete waits
 	// for an open connection, and a blocked delete would look like a hang.
 	d.closeHeadLocked()

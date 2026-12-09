@@ -362,3 +362,20 @@ func TestMethodNotAllowedIsNotRetried(t *testing.T) {
 		t.Fatalf("err = %v reported transient", err)
 	}
 }
+
+// TestCallLeavesTheClientAlone: defaults are resolved into locals. Writing them
+// back to the client made concurrent first calls a data race and turned the
+// defaults into sticky state that a later call could not change.
+func TestCallLeavesTheClientAlone(t *testing.T) {
+	transport := &scriptedTransport{outcomes: []outcome{{body: jsonResult(`1`)}}}
+	client := &Client{Transport: transport}
+
+	if _, err := client.Call(context.Background(), "getblockcount"); err != nil {
+		t.Fatal(err)
+	}
+
+	if client.MaxAttempts != 0 || client.Backoff != 0 || client.MaxBackoff != 0 ||
+		client.Sleep != nil {
+		t.Fatalf("Call wrote to the client: %+v", client)
+	}
+}

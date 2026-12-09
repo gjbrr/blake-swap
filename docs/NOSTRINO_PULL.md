@@ -8,14 +8,14 @@ There are two levels:
 
 | Level | Command | What it uses |
 |---|---|---|
-| deterministic, local | `scripts/cli-flow nostrino` (part of `make flow`) | torly, `nostrino-bridge`, both local regtest nodes |
+| deterministic, local | `scripts/cli-flow nostrino` (part of `make flow`) | orly (or a local torly checkout), `nostrino-gateway`, both local regtest nodes |
 | live gateway diagnostic | `make nostrino-live` | the public relay and gateway, the published BLAKE profile |
 
 ## Local two-chain proof
 
 The scenario starts everything on this machine:
 
-1. `torly` on a free loopback port.
+1. a relay on a free loopback port: orly, or a local torly checkout.
 2. `nostrino-bridge` on the same relay, one gateway key serving:
    - `btc=127.0.0.1:18444`,
    - `blake=127.0.0.1:19444`.
@@ -147,8 +147,8 @@ Not proven:
 
 - that the current public gateways serve both chains — they do not, for the
   reasons above;
-- that the swap engine consumes this chain data — `pkg/localwallet` is not wired
-  into the browser worker yet (see the audit);
+- that the browser turns this chain data into a settlement — `pkg/localwallet` is wired into
+  the worker, and the fund/claim path through it has not been re-verified end to end;
 - mainnet-scale sync time or storage; the local chains are 25k/44k blocks.
 
 ## Commands

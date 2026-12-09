@@ -163,3 +163,19 @@ func TestNodeFloorPicksTheHighest(t *testing.T) {
 		t.Fatal("an empty mempool report produced a floor")
 	}
 }
+
+// TestParseSatsRefusesTrailingGarbage: Sscanf accepted "1000x" as 1000, so a
+// typo in an emergency override was used silently. An exact fee is exact.
+func TestParseSatsRefusesTrailingGarbage(t *testing.T) {
+	if _, err := parseSats("1000x", "BLAKE_SWAP_BTC_SPEND_FEE_SATS"); err == nil {
+		t.Fatal("1000x was accepted as 1000")
+	}
+
+	if value, err := parseSats("1000", "BLAKE_SWAP_BTC_SPEND_FEE_SATS"); err != nil || value != 1000 {
+		t.Fatalf("1000 = %d, %v", value, err)
+	}
+
+	if _, err := parseSats("0", "cap"); err == nil {
+		t.Fatal("zero was accepted")
+	}
+}

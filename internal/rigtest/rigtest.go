@@ -101,6 +101,20 @@ func Load(t *testing.T) *Rig {
 
 	repo := repoRoot(t)
 
+	// A skipped suite exits 0, so a run that was meant to exercise the rig has to
+	// be able to demand one. `make rigtest` sets this.
+	strict := os.Getenv("BLAKE_SWAP_REQUIRE_RIG") != ""
+
+	needRig := func(format string, args ...any) {
+		t.Helper()
+
+		if strict {
+			t.Fatalf(format, args...)
+		}
+
+		t.Skipf(format, args...)
+	}
+
 	root := os.Getenv("BLAKE_SWAP_TEST_ROOT")
 
 	if root == "" {
@@ -114,7 +128,7 @@ func Load(t *testing.T) *Rig {
 
 	data, err := os.ReadFile(filepath.Join(root, "rig-env.json"))
 	if err != nil {
-		t.Skipf("no test rig at %s", root)
+		needRig("no test rig at %s", root)
 	}
 
 	var env struct {
@@ -126,13 +140,13 @@ func Load(t *testing.T) *Rig {
 	}
 
 	if err := json.Unmarshal(data, &env); err != nil {
-		t.Skipf("rig-env.json is unreadable: %v", err)
+		needRig("rig-env.json is unreadable: %v", err)
 	}
 
 	python := filepath.Join(repo, ".venv", "bin", "python")
 
 	if _, err := os.Stat(python); err != nil {
-		t.Skip("the Python virtual environment is not present")
+		needRig("the Python virtual environment is not present")
 	}
 
 	r := &Rig{
@@ -151,7 +165,7 @@ func Load(t *testing.T) *Rig {
 		datadir string
 	}{{r.BTCCLI, r.BTCDatadir}, {r.BlakeCLI, r.BlakeDatadir}} {
 		if _, err := r.node(chain.cli, chain.datadir, "getblockcount"); err != nil {
-			t.Skipf("the test rig at %s is not running: %v", root, err)
+			needRig("the test rig at %s is not running: %v", root, err)
 		}
 	}
 

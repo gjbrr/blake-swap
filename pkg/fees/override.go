@@ -3,6 +3,7 @@ package fees
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/gjbrr/blake-swap/pkg/decimal"
@@ -90,9 +91,11 @@ func envNames(chainName string) (satsName, rateName string, err error) {
 
 // parseSats validates an exact-fee override.
 func parseSats(raw, label string) (int64, error) {
-	var value int64
+	// ParseInt, not Sscanf: Sscanf accepts "1000x" as 1000, so a typo in an
+	// override would be used silently.
+	value, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
 
-	if _, err := fmt.Sscanf(raw, "%d", &value); err != nil {
+	if err != nil {
 		return 0, fmt.Errorf("%s must be a whole number of satoshis, got %q", label, raw)
 	}
 

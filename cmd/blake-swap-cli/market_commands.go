@@ -94,11 +94,7 @@ func runMarket(ctx context.Context, args []string) error {
 	fmt.Printf("Nostr market read: %d unique event(s) from %d/%d relay(s)\n",
 		len(report.events), report.answered, report.relays)
 
-	entries, err := marketflow.Book(report.events, time.Now())
-
-	if err != nil {
-		return err
-	}
+	entries := marketflow.Book(report.events, time.Now())
 
 	fmt.Print(renderMarket(marketflow.OpenOffers(entries), time.Now().Unix()))
 
@@ -132,11 +128,7 @@ func runMarketState(ctx context.Context, args []string) error {
 		return err
 	}
 
-	entries, err := marketflow.Book(report.events, time.Now())
-
-	if err != nil {
-		return err
-	}
+	entries := marketflow.Book(report.events, time.Now())
 
 	if *asJSON {
 		text, err := marketStateJSON(entries)

@@ -37,23 +37,27 @@ func (e *Engine) BTCTradeMinimumSats(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 
-	if override.Sats != nil {
-		// An exact fee is a statement about the settlement, and the minimum is one
-		// satoshi above it so a settlement can always pay.
-		return *override.Sats + 1, nil
-	}
-
 	vsize, err := settlementVsize()
 
 	if err != nil {
 		return 0, err
 	}
 
+	//
+	// The floor follows the settlement's own precedence: a rate outranks an exact
+	// fee there, so a minimum derived from the fee that would be passed over is a
+	// price computed from something that will not be paid.
+	//
 	rate := decimal.MustParse("1")
 
-	if override.Rate != nil {
+	switch {
+	case override.Rate != nil:
 		rate = *override.Rate
-	} else {
+	case override.Sats != nil:
+		// An exact fee is a statement about the settlement, and the minimum is one
+		// satoshi above it so a settlement can always pay.
+		return *override.Sats + 1, nil
+	default:
 		rate, err = e.settlementRate(ctx)
 
 		if err != nil {

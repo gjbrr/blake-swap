@@ -60,6 +60,17 @@ func BuildMatch(key *nostr.Key, opts BuildMatchOptions) (event.Event, market.Mat
 		)
 	}
 
+	//
+	// A listing the identity signed directly has no deal id and no listing key,
+	// so there is no key a match could be sealed with. Refusing it here keeps the
+	// failure at the one point that has not created a swap yet.
+	//
+	if !opts.Offer.SealableBy(key) {
+		return event.Event{}, market.Match{}, fmt.Errorf(
+			"a match cannot be sealed for this listing: it is signed by the identity, not by a listing key",
+		)
+	}
+
 	if opts.Taker == nil {
 		return event.Event{}, market.Match{}, fmt.Errorf("a market match needs the take it seals")
 	}
@@ -248,6 +259,9 @@ func ParseMatch(
 	// claim; this is the claim that says who is making it, and a reader that parsed the rest
 	// first would have already acted on fields the proof covers.
 	//
+	// verifyIdentityProof deletes the field, so the shape has to be read first.
+	_, proven := message["identity"]
+
 	identity, err := verifyIdentityProof(message, e.Pubkey)
 
 	if err != nil {
@@ -267,7 +281,7 @@ func ParseMatch(
 	// could name an identity that is nowhere in the tags, and a client that found matches by
 	// the `p` tag would miss the one it is reading.
 	//
-	if !e.HasTag("p", identity) {
+	if !e.HasTag("p", identity) && !legacyMatchAuthor(e, proven, identity) {
 		return nil, fmt.Errorf("market match does not tag the maker identity")
 	}
 
@@ -381,4 +395,27 @@ func ParseMatch(
 	return &ParsedMatch{
 		Match: match, EventID: e.ID, MakerPubkey: e.Pubkey,
 	}, nil
+}
+
+// legacyMatchAuthor reports whether this match is the shape that came before
+// listing keys: a kind 1 event signed by the maker's identity itself, with no
+// proof to name one.
+//
+// Such an event has no `p` tag for the maker because there was no derived key to
+// reveal. Its author is the identity, so the tag would restate what the signature
+// already proves. It is accepted only while the dual-read window is open and only
+// for the old kind, so a v2 match keeps the requirement.
+func legacyMatchAuthor(e event.Event, proven bool, identity string) bool {
+	if !event.DualRead || proven {
+		return false
+	}
+
+	if e.Kind != event.KindTextNote {
+		return false
+	}
+
+	// verifyIdentityProof resolves the author as the identity when there is no
+	// proof. Stating it here keeps the acceptance resting on the signature rather
+	// than on the absence of a field.
+	return identity == e.Pubkey
 }

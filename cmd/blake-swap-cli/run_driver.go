@@ -11,6 +11,7 @@ import (
 
 	"github.com/gjbrr/blake-swap/pkg/chain"
 	"github.com/gjbrr/blake-swap/pkg/decimal"
+	"github.com/gjbrr/blake-swap/pkg/fees"
 	"github.com/gjbrr/blake-swap/pkg/reconcile"
 	"github.com/gjbrr/blake-swap/pkg/state"
 	"github.com/gjbrr/blake-swap/pkg/swap"
@@ -433,4 +434,44 @@ func renderDriverBudgetExhausted() string {
 		"maximum reconciliation steps reached\n" +
 		"Step budget exhausted normally; reconcile again before deciding whether " +
 		"another action is appropriate.\n"
+}
+
+// settlementFeeCaps reads the settlement fee ceilings.
+//
+// Both variables were named in the refusal text and read by nothing, so the cap
+// was always the hardcoded default and an operator who raised it was talking to
+// a wall. An unreadable value is refused rather than ignored: a cap with a typo
+// is a cap that is not applied.
+func settlementFeeCaps() (decimal.Dec, *int64, error) {
+	var percent decimal.Dec
+
+	if raw := strings.TrimSpace(os.Getenv(fees.PercentCapEnv)); raw != "" {
+		parsed, err := decimal.Parse(raw)
+
+		if err != nil {
+			return decimal.Dec{}, nil, fmt.Errorf("%s: %w", fees.PercentCapEnv, err)
+		}
+
+		if parsed.Sign() <= 0 {
+			return decimal.Dec{}, nil, fmt.Errorf("%s must be positive", fees.PercentCapEnv)
+		}
+
+		percent = parsed
+	}
+
+	var sats *int64
+
+	if raw := strings.TrimSpace(os.Getenv(fees.AbsoluteCapEnv)); raw != "" {
+		value, err := strconv.ParseInt(raw, 10, 64)
+
+		if err != nil || value <= 0 {
+			return decimal.Dec{}, nil, fmt.Errorf(
+				"%s must be a positive integer", fees.AbsoluteCapEnv,
+			)
+		}
+
+		sats = &value
+	}
+
+	return percent, sats, nil
 }

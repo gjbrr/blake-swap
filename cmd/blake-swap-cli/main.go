@@ -2650,6 +2650,14 @@ func buildEngine() (*swap.Engine, func(), error) {
 
 	engine.Settlement.FeeTargetBlocks = settlementTarget
 
+	settlementCapPercent, settlementCapSats, err := settlementFeeCaps()
+	if err != nil {
+		return nil, cleanup, err
+	}
+
+	engine.Settlement.MaxPercent = settlementCapPercent
+	engine.Settlement.MaxSats = settlementCapSats
+
 	fundingTarget, err := fundingFeeTargetBlocksFromEnv(chain.Blake)
 	if err != nil {
 		return nil, cleanup, err

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"github.com/gjbrr/blake-swap/pkg/fees"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -223,4 +224,46 @@ func registeredFlagNames(t *testing.T) map[string]bool {
 	}
 
 	return names
+}
+
+// TestSettlementFeeCaps: both variables were named in the refusal text and read
+// by nothing, so the cap was always the hardcoded default. A typo has to be
+// refused, because a cap that silently does not apply is worse than none.
+func TestSettlementFeeCaps(t *testing.T) {
+	t.Setenv(fees.PercentCapEnv, "")
+	t.Setenv(fees.AbsoluteCapEnv, "")
+
+	percent, sats, err := settlementFeeCaps()
+
+	if err != nil || !percent.IsZero() || sats != nil {
+		t.Fatalf("empty caps = %v, %v, %v", percent, sats, err)
+	}
+
+	t.Setenv(fees.PercentCapEnv, "2.5")
+	t.Setenv(fees.AbsoluteCapEnv, "1500")
+
+	percent, sats, err = settlementFeeCaps()
+
+	if err != nil || percent.String() != "2.5" || sats == nil || *sats != 1500 {
+		t.Fatalf("caps = %v, %v, %v", percent, sats, err)
+	}
+
+	t.Setenv(fees.PercentCapEnv, "ten")
+
+	if _, _, err := settlementFeeCaps(); err == nil {
+		t.Fatal("a non-numeric percentage was accepted")
+	}
+
+	t.Setenv(fees.PercentCapEnv, "0")
+
+	if _, _, err := settlementFeeCaps(); err == nil {
+		t.Fatal("a zero percentage was accepted")
+	}
+
+	t.Setenv(fees.PercentCapEnv, "10")
+	t.Setenv(fees.AbsoluteCapEnv, "-1")
+
+	if _, _, err := settlementFeeCaps(); err == nil {
+		t.Fatal("a negative absolute cap was accepted")
+	}
 }

@@ -33,15 +33,16 @@ table prints:
 
 | Class | Suites | Needs |
 |---|---|---|
-| unit | 7 | no nodes: `chain_cli_transport`, `cli_wiring`, `docs_alignment`, `installed_wheel`, `node_config`, `packaging`, `security_conformance` |
-| regtest | 11 | the two-chain rig: `htlc_key_recovery`, `pre_btc_refund`, `swap_chain_autonomy`, `swap_participant_isolation`, `swap_peer_recovery`, `swap_protocol`, `swap_reorg_safety`, `swap_settlement_crash_matrix`, `swap_settlement_fault_matrix`, `swap_settlement_race`, `swap_settlement_recovery` |
+| unit | 29 | no nodes: the `UNIT_SUITES` array in `scripts/test.sh` |
+| regtest | 29 | the two-chain rig: the `REGTEST_SUITES` array in `scripts/test.sh` |
 | nostr | 2 | the rig plus a relay: `swap_isolated_nostr_handshake`, `swap_isolated_full_chain_swap` |
 
-So **13** suites need chain nodes, not 18, and **7** need no nodes at all. An earlier
-version of this document said 18 and 2, which was wrong: it counted every unmapped suite as
-integration and only `chain_cli_transport` and `cli_wiring` as unit.
+So **31** suites need chain nodes and **29** need no nodes at all. The counts are recomputed
+from the script by `TestSuiteInventoryCountsMatch`, because an earlier version of this table
+carried 7 and 11 against a registry that had 29 and 29, and stayed wrong through a green
+documentation gate.
 
-The 7 unit suites are not one kind, and their Go replacements differ accordingly:
+The unit suites are not one kind, and their Go replacements differ accordingly:
 
 - `chain_cli_transport_tests.py` and `cli_wiring_tests.py` test Python *mechanics* that have
   no Go counterpart — a subprocess argv/stdin boundary and argparse attribute wiring. Their
@@ -277,7 +278,7 @@ Recorded here rather than left to be inferred from the manifest:
 Nothing in the suite table is pending. What is left is verification breadth rather than
 port work:
 
-- **`./scripts/test.sh` now sweeps every suite in one pass** (`passed: 58, skipped: 0,
+- **`./scripts/test.sh` now sweeps every suite in one pass** (all registered suites pass, 0 skipped,
   failed: 0`), and the failure that used to need a note here is gone: the one suite that
   drives the browser is separate and is run on its own.
 - **Three guarantees are bounded, not absolute.** A restarted node re-submits its wallets'
@@ -316,7 +317,7 @@ port work:
 |---|---|
 | `go test ./pkg/... ./cmd/...` | exit 0: 36 packages ok; the rig-driven suites skip with a reason when no rig is present, which is what CI runs |
 | `go test -p 1 -timeout 60m ./pkg/... ./internal/... ./cmd/...` | exit 0 with the rig up: 45 packages ok, 0 skipped, including `internal/rigsuites` and the new `pkg/vaultbackup` |
-| `./scripts/test.sh` | `passed: 58  skipped: 0  failed: 0` — every suite that does not need `--with-nostr`; no public relay contacted |
+| `./scripts/test.sh` | every registered suite that does not need `--with-nostr` passes, 0 skipped, 0 failed; no public relay contacted |
 | `make wasmtest` | exit 0: 28 WASM-testable packages under TinyGo, `pkg/vaultbackup` among them |
 | `tinygo test -target=wasm ./pkg/keys ./pkg/event ./pkg/nostr ./pkg/nip44 ./pkg/coord` | pass, all five packages |
 | `make wasm` | pass, both modules |

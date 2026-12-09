@@ -18,7 +18,7 @@ already accepted.
 ## Why this is safe
 
 A filter's hash is committed by the filter header, and the filter header chain is committed by
-the block headers, which the wallet verified itself. `pkg/neutrino/client.go:1023` already does
+the block headers, which the wallet verified itself. the neutrino client at line 1023 (in the nostrino module) already does
 this check on every downloaded filter:
 
 ```go
@@ -160,21 +160,21 @@ Deliverable: a binary that fills the relay for one chain, plus `-status` printin
 One rule per relay, added to the swap relay policy on the forge and to the rig's copy:
 
 ```json
-{"kinds": [3050], "require_auth": true, "authors": ["<sidecar pubkey>"],
- "rate": {"per_second": 20, "burst": 100}}
+{"kinds": [3050], "write_allow": ["<sidecar pubkey>"]}
 ```
 
-Auth on, because a filter cache that any key can write to is a cache any key can poison with
-plausible-looking batches, and a client that falls back on a bad batch spends a round trip to
-find out. Rate above the default because the point is a backfill.
+The author list is the whole control: a filter cache any key can write to is a cache any key can
+poison with plausible-looking batches, and a client that falls back on a bad batch spends a round
+trip to find out. orly has no `require_auth` and no token bucket, so there is nothing else to set;
+the sidecar is far below the relay's per-IP connection cap.
 
-The read side needs nothing: `TORLY_MAX_LIMIT=2000` per REQ and `TORLY_QUERY_PER_SEC=10` are
-already enough, because a REQ now covers a hundred blocks rather than one event.
+The read side needs nothing: a REQ covers a hundred blocks rather than one event, so the sidecar
+sends a few dozen requests for a full backfill.
 
 Status: the rule is in both relay policies. The rig relay has one for the test sidecar key, and
-the public swap relay (torly-swap on the forge) has one for the production key
-`19f98b264291a0aa694b96ec83e7e06396429545085f26017674549b167fd1a3`, added 2026-12-01 with
-`per_second: 20, burst: 100`.
+the public swap relay (orly-swap on the VPS, `/etc/orly/swap-policy.json`) has one for the
+production key `19f98b264291a0aa694b96ec83e7e06396429545085f26017674549b167fd1a3`, in the
+`write_allow` list for kinds 3050 and 3051.
 
 The sidecar runs on the host that holds the nodes, as two user units whose text is below, so the
 deployment is copyable rather than described. Both use the same identity file, which is why one
@@ -381,19 +381,15 @@ What exists, where, and what it does:
 | client seam | `nostrino/pkg/neutrino` `Config.FilterSource` | done, 7 tests |
 | head wiring | `pkg/worker/head_js.go` | done, builds under TinyGo |
 | rig policy | rig relay policy file | done, verified by publishing |
-| public policy | `/etc/torly/policy/swaprelay.json` on the forge | done, verified by publishing |
+| public policy | `/etc/orly/swap-policy.json` on the VPS | done, verified by publishing |
 | coverage at 2026-12-01 | `btc` 976,831..978,331, `xbt` 979,346..984,354 | following the tip |
 
-Deployed 2026-12-01: the running wasm was built from blake-swap `80197e7` and nostrino
-`d4d2e52`, with TinyGo 0.43.0. `page.wasm` is 2,176,259 bytes and `worker.wasm` 10,413,592; both
-later commits in either tree are documentation and tests and change neither module. The same two files are served from both
-origins, `blake-swap.smesh.lol` and `swaprelay.smesh.lol`, so an operator cannot end up on one
-build while reading the other; `sha256sum` both roots to confirm. The sizes are recorded rather
-than the digests because the digests change with every rebuild, and a document that chases them is
-a document that is wrong between builds.
+The deployed modules are the ones built at the commit the release names. Compare `sha256sum` on
+both roots rather than a size in this document: a size is a weak check that has already been
+recorded wrong here once, and it cannot distinguish two builds of the same tree.
 
-The relay origin serves the application itself: `TORLY_STATIC_DIR=/var/www/swaprelay` in
-`/etc/torly/swaprelay.env`, so the page, its worker, the relay it publishes to and the filter
+The relay origin serves the application itself: `ORLY_WEB_APP_DIR=/var/www/swaprelay` in
+`/etc/orly/swaprelay.env`, so the page, its worker, the relay it publishes to and the filter
 cache it reads are one host and one origin. That is the deployment the cache was designed for and
 the one to test on.
 

@@ -88,11 +88,22 @@ The sidecar fills from one of two source classes, configured per unit:
   length-prefixed, which is the instance contract in `btcd-lite/docs/ARCHITECTURE.md`.
 
 `-prefer-lite` puts the lite endpoints before a `-peer`; without it the peer is tried first.
-A source that does not answer is reported and the next one is tried, so a sidecar with both
-survives either side being down. The BTC sidecar runs:
+The switch is not only at startup: every tip check is a health check. When the source in use
+stops answering, it is closed and the next one opens, and the preferred source is tried again
+thirty seconds after the last attempt, so an endpoint that comes back takes the sidecar back
+with it. A peer dial is bounded at twenty seconds, because a dead peer is otherwise answered by
+the kernel's SYN timeout. When every source is down the loop does not exit: it logs the failure,
+saves it in the state and waits for the next poll. The fallback peer above is the old Start9
+node, which is down today; it is listed so the sidecar leaves a dead lite endpoint as soon as one
+is configured, and because that node could return.
+
+That path was exercised on the deployment on 2026-12-11: with insurge.net pointed at loopback and
+the sidecar's socket killed, the log read `chain source btcd-lite https://insurge.net failed`,
+then `no chain source: ... peer ... i/o timeout; btcd-lite ...`, and after the block was lifted
+`chain source: btcd-lite https://insurge.net` with publishing resumed. The BTC sidecar runs:
 
 ```
--lite https://insurge.net -prefer-lite -chain btc -tag btc
+-lite https://insurge.net -prefer-lite -peer 83.45.104.114:8333 -chain btc -tag btc
 ```
 
 and fills from the instance at insurge.net, which holds the BTC chain it pulled itself. The

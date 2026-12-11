@@ -62,14 +62,42 @@ reads them from the announcement it already follows.
 
 ## Relay policy
 
-Kind 3051 is accepted from the sidecar keys beside kind 3050 in
-`/etc/orly/swap-policy.json`. orly has no `require_auth` and no token bucket; the author list
-is the whole rule:
+Kinds 3050 and 3051 are in the relay's kind whitelist and carry no author rule:
 
 ```json
-{"kinds": [3050, 3051],
- "write_allow": ["19f98b26…", "34b7bfa1…", "228947d7…"]}
+{"kinds": [3050, 3051, 30333, 23196, 23197, 23198, ...],
+ "default_policy": "allow"}
 ```
+
+An earlier revision put the three sidecar and gateway keys in a per-kind `write_allow`, and
+nothing could publish: orly's `write_allow` compares the NIP-42 *authenticated* pubkey, not the
+event author, and the relay sends no AUTH challenge, so the list could never be satisfied. The
+rule is gone. It costs nothing to drop: a client verifies a header against its own anchor and a
+filter against the hash its header chain commits to, so an event from a stranger is refused on
+verification, not on its author. The kinds stay whitelisted so the relay is not a general note
+store.
+
+## Chain sources
+
+The sidecar fills from one of two source classes, configured per unit:
+
+- a full node's JSON-RPC (`-node`), the direct route when the node is reachable;
+- a btcd-lite instance's HTTP chunk service (`-lite https://host`, repeatable and
+  comma-separated): `/v1/status` for the tip, `/v1/chains/{chain}/{kind}/{from}-{to}` for chunk
+  names, `/v1/chunks/{name}` for bytes. Headers are concatenated, filters and blocks are
+  length-prefixed, which is the instance contract in `btcd-lite/docs/ARCHITECTURE.md`.
+
+`-prefer-lite` puts the lite endpoints before a `-peer`; without it the peer is tried first.
+A source that does not answer is reported and the next one is tried, so a sidecar with both
+survives either side being down. The BTC sidecar runs:
+
+```
+-lite https://insurge.net -prefer-lite -chain btc -tag btc
+```
+
+and fills from the instance at insurge.net, which holds the BTC chain it pulled itself. The
+BLAKE sidecar still follows a P2P peer: no btcd-lite instance holds xbt yet, and the flag is
+there for when one does.
 
 ## Checking it
 

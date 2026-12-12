@@ -30,7 +30,7 @@ confirmed by reading the files they name.
 
 | Tree | Commit | Date on that commit |
 |---|---|---|
-| this repository, `gjbrr/blake-swap`, branch `dev` | `9b1b79d` (CI run 48318119061 green) | 2026-12-09 |
+| this repository, `gjbrr/blake-swap`, branch `dev` | `590fb89` | 2026-12-11 |
 | tag-like branch `v1.8-two-host` | `d14c503f7fd4594971135c743812f483946d5b31` | 2026-10-09 |
 | branch `wip-chatgpt` | `4b673d39179ecc46bf0df40f83d3d65ccea33158` | 2026-12-08 |
 | companion, `gjbrr/blake-swap-startos`, default branch `master` | `7acc8e1cfd1161b096eae2b5a13b529afc59432c` | 2026-12-01 |
@@ -57,13 +57,10 @@ v1.8-two-host  d14c503  2026-10-09
     |   \  one commit
     |    wip-chatgpt  4b673d3  2026-12-08
     |
-    |  340 commits
+    |  340 commits, then PR #3
     v
-   dev  55c083b  2026-12-02
-    |
-    |  this pull request (docs, plus the three CI fixes)
-    v
-   cursor/project-handoff-context-eee5
+   dev  590fb89  2026-12-11
+        includes wip-chatgpt and the blake-for-btc mainnet gate
 ```
 
 | Comparison | Behind | Ahead | Meaning |
@@ -86,24 +83,21 @@ offers). `src/swap_timeout_policy.py` is identical on those two refs.
 `wip-chatgpt` is one squashed commit of previously uncommitted
 ChatGPT work, applied to the October Python engine, not to `dev`.
 
-**Which line is current.** `dev` is the integrated tree: it has the
-Go CLI, the wasm client, and the Python engine the StartOS package
-was vendored from a later point than `v1.8`. `wip-chatgpt` is the
-newest Python-only delta, and it is not in `dev`. A session that
-starts on `dev` does not have the publication journal, the proposal
-timeout buffers, network selection, or the mainnet gates. A session
-that starts on `wip-chatgpt` does not have the Go port or the
-browser. Neither branch alone is the whole project. The line to
-build on for the client and the protocol port is `dev`. The line
-that holds the unpublished mainnet and recovery work is
-`wip-chatgpt`, and that work still has to be carried forward.
+**Which line is current.** `dev` (`590fb89`) is the integrated tree.
+[PR #3](https://github.com/gjbrr/blake-swap/pull/3) (`fd2f625`)
+brought `wip-chatgpt` and the blake-for-btc mainnet gate onto it,
+including the Python claim margin. [PR #2](https://github.com/gjbrr/blake-swap/pull/2)
+was closed on 2026-12-12 without merging; that work landed through
+PR #3 instead. A session should start on `dev`. The `wip-chatgpt`
+branch still points at `4b673d3` and does not contain the Go port.
 
-## Work present only on wip-chatgpt
+## Python mainnet work, now on dev
 
-Everything in this section was read from commit `4b673d3` compared
-with `d14c503`. None of these files or behaviors exist on `dev` or
-on this pull request. The proposal block counts below are the
-assertions in the new timeout test; this session did not run it.
+The behavior below was first committed as `4b673d3` on
+`wip-chatgpt`. PR #3 merged it, plus the blake-for-btc allowlist and
+`require_claim_margin`, into `dev`. The details live in
+`docs/MAINNET.md`. The proposal block counts are the assertions in
+the timeout test; this session did not re-run it.
 
 The commit touches 15 paths, about +2250 / −111 lines. New files: src/publication_journal.py, scripts/mainnet-preflight, and four
 test files (`btc_immature_refund_guard`, `recovery_discovery`,
@@ -145,10 +139,10 @@ The Go package `pkg/timeout` on `dev` has no proposal buffers.
 `regtest`. The setting defaults to `regtest` and must be `regtest`
 or `main`. A `-regtest`, `-testnet`, `-testnet4`, `-signet`, or
 `-main` flag inside the BLAKE RPC-args variable is refused; the
-error tells the operator to use the network setting instead. On
-`dev`, `blake_cli` always appends `-regtest` and does not read that
-setting. This is the setting the StartOS package already exports
-and that section 10.5 says the current engine ignores.
+error tells the operator to use the network setting instead.
+`dev` now does this. `BLAKE_SWAP_BLAKE_NETWORK` defaults to
+`regtest` and also accepts `main`. The Go CLI still does not append
+`-regtest` and does not reject those flags.
 
 ### Mainnet gates
 
@@ -168,12 +162,20 @@ allowlists and the matching opt-in is `1`.
   `market`, `market-state`, `market-takes`, `market-matches`,
   `list`, `show`, `take-market-offer`, `accept-market-match`,
   `receive-blake-funded`, `reconcile`). `dashboard` uses a slightly
-  smaller RPC allowlist. Other commands, including funding, claims,
-  and refunds, stay refused on mainnet. That refusal is the code at
-  `4b673d3`. The owner says funding, claims, and refunds are meant
-  to be unblocked, and that work is starting on a separate branch
-  off `wip-chatgpt`, for `blake-for-btc` first. Reverse
-  (`btc-for-blake`) follows after that direction is validated.
+  smaller RPC allowlist. A fourth opt-in,
+  `BLAKE_SWAP_MAINNET_BLAKE_FOR_BTC`, allows the blake-for-btc
+  funding, claim, refund, and resume path, including `fund`,
+  `claim-btc`, `claim-blake`, `refund-btc`, `refund-blake`, `resume`,
+  and `run`. Initial BLAKE funding stays an explicit `fund`.
+  `btc-for-blake` stays refused, including a swap whose local market
+  binding says that direction. The owner said reverse follows after
+  blake-for-btc is validated. `claim-btc` and `claim-blake` call
+  `require_claim_margin`: a new claim is refused when the live height
+  is within `BLAKE_SWAP_RUN_MIN_BTC_CLAIM_BLOCKS` (default 2) of that
+  chain's refund timelock. The same variable covers both chains. A
+  claim the record already names is recovery and is not refused. The
+  Go engine applies the same margin inside `ClaimBTC` and
+  `ClaimBlake`.
 
 The engine command `mainnet-preflight` requires the network setting
 `main`. It calls `getblockchaininfo` and `getblockhash` on both
@@ -186,9 +188,18 @@ scripts/mainnet-preflight is a second checker, not that command.
 It shells out to hardcoded paths under the home directory
 (`Downloads/bitcoin-31.1`, `.bitcoin`, `bitcoin-blake-rc2`,
 `blake-mainnet/data`, BLAKE RPC port 18332) and checks the same
-height and the same two hashes. It is tied to one operator machine.
-The owner is not sure those paths or that checkpoint are still
-current.
+height and the same two hashes. The script's paths default to the
+machine that first ran it. `docs/MAINNET.md` says they can be
+overridden with `BLAKE_SWAP_PREFLIGHT_BTC_CLI`,
+`BLAKE_SWAP_PREFLIGHT_BTC_DATADIR`,
+`BLAKE_SWAP_PREFLIGHT_BTC_RPC_ARGS`,
+`BLAKE_SWAP_PREFLIGHT_BLAKE_CLI`,
+`BLAKE_SWAP_PREFLIGHT_BLAKE_DATADIR`, and
+`BLAKE_SWAP_PREFLIGHT_BLAKE_RPC_ARGS`. The engine command uses
+`BLAKE_SWAP_BTC_CLI` and `BLAKE_SWAP_BLAKE_CLI`. The owner was not
+sure the original paths and checkpoint were still current; the
+hashes and height 961640 are unchanged, and the paths are now
+overridable.
 
 ### Publication journal
 
@@ -245,14 +256,17 @@ inside the funding-scan cap.
 `tests/README.md` says 63 and "32 unit" and lists three of the four
 new files. `recovery_discovery_tests.py` is registered and is not in
 that inventory table. The owner says the suite has at least 64
-tests, so 64 is the count and 63 is stale.
+tests, so 64 was the count and 63 was stale. After the gate suite
+landed, `scripts/test.sh` on `dev` registers 34 unit, 29 regtest,
+and 2 nostr: 65 suites.
 
 ## Audit on current dev
 
 mleku's audit is `docs/AUDIT_2026-12-09.md`, written against `77a3b43`.
 The series on `dev` runs from `8acf86e` through `38a3657`, then the CI
 fixes `ebdde42`, `fc1330b`, `35a76fa`, `a551c25`, and `9b1b79d`. CI
-run 48318119061 is green on that tip.
+run 48318119061 was green on `9b1b79d`. `dev` has since moved to
+`590fb89`.
 
 The audit's own verdict is three failure surfaces: gates that lived
 in one caller and not in the engine, idempotency that was assumed,
@@ -298,31 +312,29 @@ follows a BLAKE node, and `nostrino-sidecar-btc` follows a Bitcoin
 node. Filter batches on the relay come from the sidecar that has
 RPC, not from those peers' BIP157.
 
-## Conflict with wip-chatgpt and PR #2
+## After PR #3
 
 This pull request's net diff against `dev` is `docs/CONTEXT.md` and
-the README link. The three code fixes that used to live here are
-on `dev` in mleku's form: the docs search path, the host-only relay
-test, and the market-kind refusal (the opposite of teaching the
-Python parsers).
+the README link.
 
-`wip-chatgpt` is still one commit on `v1.8-two-host`. Replaying it
-onto current `dev` still means a 1,409-line edit of `src/swap_v2.py`
-next to the 23-line expiration check `dev` added, plus
-`src/swap_timeout_policy.py` (unchanged on `dev` since
-`v1.8-two-host`), `README.md`, `scripts/test.sh`, `tests/README.md`,
-and `pyproject.toml`. The Go tree, including the claim margin inside
-`ClaimBTC`/`ClaimBlake`, does not exist on `wip-chatgpt`.
+PR #3 (`fd2f625`, branch `cursor/python-mainnet-on-dev-dd81`) merged
+`wip-chatgpt` and the blake-for-btc gate into `dev`. The Python
+claim margin arrived in that same line (`578d512`): `claim-btc` and
+`claim-blake` read the height themselves. PR #2 was closed without
+merging; `dev` already contains that work. The earlier disagreement,
+where a direct Python claim skipped the margin and the Go engine did
+not, is closed on `dev`. `docs/MAINNET.md` records the remaining
+Python/Go differences: proposal buffers (Python 27/58 blocks, Go
+21/46), the network flag, and `mainnet-preflight` (Python only).
 
-[PR #2](https://github.com/gjbrr/blake-swap/pull/2)
-(`cursor/mainnet-blake-for-btc-6d57`, base `wip-chatgpt`) opens
-funding, claims, and refunds for `blake-for-btc` only, on the Python
-engine. Its description says a direct `claim-btc` does not apply
-`BLAKE_SWAP_RUN_MIN_BTC_CLAIM_BLOCKS`, while `run` and `resume` do.
-On `dev` that margin is inside `ClaimBTC` and `ClaimBlake`, so every
-Go caller has it. The two sides disagree about a direct claim, and
-both edit the claim path: Go on `dev`, Python on PR #2. PR #2 does
-not touch the Go tree. Merging it does not merge `dev`.
+D5 is still open. Python market parsers still refuse kinds
+30340–30343. Go still does not twin a listing-key market event.
+
+After PR #3, two documentation commits landed on `dev`. Kind 3050
+and 3051 no longer require the sidecar keys in `write_allow`,
+because orly compares the NIP-42 pubkey and sends no challenge.
+The sidecar can fill from a btcd-lite source and fall back at
+runtime. Those commits do not change the swap engine.
 
 ---
 
@@ -1118,12 +1130,10 @@ behavioral, and several of them are documents that lagged the code.
    with the code that ships beside them. See section 10.5.
 5. **`BLAKE_SWAP_AUTO_MINE` defaults on** in the engine and off in the
    package. Easy to mine on a chain where that is surprising.
-6. **BLAKE CLI is hard-wired to `-regtest`** on `dev` and on this
-   pull request. Bitcoin's CLI is not. StartOS depends on the adapter
-   discarding the flag. A mainnet BLAKE `bitcoin-cli` invoked without
-   that adapter would be pointed at regtest. `wip-chatgpt` appends
-   `-regtest` only when its network setting is `regtest`. See
-   Branches.
+6. **Python `blake_cli` selects the network from
+   `BLAKE_SWAP_BLAKE_NETWORK`.** It appends `-regtest` only for
+   `regtest`. The Go CLI does not. StartOS still sets that variable
+   and its adapter still drops a `-regtest` argument.
 7. **Confirmation depth.** Policy math uses two confirmations. The
    gate uses one.
 8. **No `blake-refunded` message.** The counterparty learns of Alice's
@@ -1215,9 +1225,10 @@ The code does not settle these.
    swap process sleeps. Which of those is the intended shape?
 10. `BLAKE_SWAP_AUTO_MINE` defaults to on. Is that still wanted
     anywhere except the regtest rig?
-11. Should `wip-chatgpt` be replayed onto `dev`, or reworked for
-    the Go port? The owner has not decided. The mainnet funding
-    work is starting on a branch off `wip-chatgpt`, not off `dev`.
+11. The Python mainnet work was merged onto `dev` by PR #3 rather
+    than reimplemented in Go. `pkg/timeout` still has no proposal
+    buffers. D5 (twin the market events, or teach the Python
+    reference the addressable kinds) is still open.
 
 ## 16. Glossary
 

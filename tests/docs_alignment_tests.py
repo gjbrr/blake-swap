@@ -10,7 +10,7 @@ It checks, without needing chain nodes or relays:
 
   * every fenced code block is balanced;
   * every repository path referenced by the docs exists;
-  * every documented BLAKE_SWAP_* variable is read by src/ or scripts/;
+  * every documented BLAKE_SWAP_* variable is read by src/, scripts/, or the Go tree;
   * every settlement message type is documented;
   * every State member and every allowed transition is documented;
   * the documented HTLC descriptor clauses match the engine's templates;

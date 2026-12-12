@@ -62,14 +62,53 @@ reads them from the announcement it already follows.
 
 ## Relay policy
 
-Kind 3051 is accepted from the sidecar keys beside kind 3050 in
-`/etc/orly/swap-policy.json`. orly has no `require_auth` and no token bucket; the author list
-is the whole rule:
+Kinds 3050 and 3051 are in the relay's kind whitelist and carry no author rule:
 
 ```json
-{"kinds": [3050, 3051],
- "write_allow": ["19f98b26…", "34b7bfa1…", "228947d7…"]}
+{"kinds": [3050, 3051, 30333, 23196, 23197, 23198, ...],
+ "default_policy": "allow"}
 ```
+
+An earlier revision put the three sidecar and gateway keys in a per-kind `write_allow`, and
+nothing could publish: orly's `write_allow` compares the NIP-42 *authenticated* pubkey, not the
+event author, and the relay sends no AUTH challenge, so the list could never be satisfied. The
+rule is gone. It costs nothing to drop: a client verifies a header against its own anchor and a
+filter against the hash its header chain commits to, so an event from a stranger is refused on
+verification, not on its author. The kinds stay whitelisted so the relay is not a general note
+store.
+
+## Chain sources
+
+The sidecar fills from one of two source classes, configured per unit:
+
+- a full node's JSON-RPC (`-node`), the direct route when the node is reachable;
+- a btcd-lite instance's HTTP chunk service (`-lite https://host`, repeatable and
+  comma-separated): `/v1/status` for the tip, `/v1/chains/{chain}/{kind}/{from}-{to}` for chunk
+  names, `/v1/chunks/{name}` for bytes. Headers are concatenated, filters and blocks are
+  length-prefixed, which is the instance contract in `btcd-lite/docs/ARCHITECTURE.md`.
+
+`-prefer-lite` puts the lite endpoints before a `-peer`; without it the peer is tried first.
+The switch is not only at startup: every tip check is a health check. When the source in use
+stops answering, it is closed and the next one opens, and the preferred source is tried again
+thirty seconds after the last attempt, so an endpoint that comes back takes the sidecar back
+with it. A peer dial is bounded at twenty seconds, because a dead peer is otherwise answered by
+the kernel's SYN timeout. When every source is down the loop does not exit: it logs the failure,
+saves it in the state and waits for the next poll. The fallback peer above is the old Start9
+node, which is down today; it is listed so the sidecar leaves a dead lite endpoint as soon as one
+is configured, and because that node could return.
+
+That path was exercised on the deployment on 2026-12-11: with insurge.net pointed at loopback and
+the sidecar's socket killed, the log read `chain source btcd-lite https://insurge.net failed`,
+then `no chain source: ... peer ... i/o timeout; btcd-lite ...`, and after the block was lifted
+`chain source: btcd-lite https://insurge.net` with publishing resumed. The BTC sidecar runs:
+
+```
+-lite https://insurge.net -prefer-lite -peer 83.45.104.114:8333 -chain btc -tag btc
+```
+
+and fills from the instance at insurge.net, which holds the BTC chain it pulled itself. The
+BLAKE sidecar still follows a P2P peer: no btcd-lite instance holds xbt yet, and the flag is
+there for when one does.
 
 ## Checking it
 

@@ -399,7 +399,7 @@ MODULES: list[Module] = [
     ),
     Module(
         "src/swap_v2.py (commands)", "pkg/swap", "ported",
-        "the 58 commands as a Go API: the full settlement lifecycle, refunds, the offer/accept handshake, the market commands, and the reporting/recovery/resume paths; a Go participant completes real swaps and refunds against the Python reference in both directions, and both implementations agree about the protocol report. Output-text parity is tracked on the CLI row, not here",
+        "the Go command API for the settlement lifecycle, refunds, the offer/accept handshake, the market commands, and the reporting/recovery/resume paths. Python's mainnet-preflight is not in this API. A Go participant completes real swaps and refunds against the Python reference in both directions, and both implementations agree about the protocol report. Output-text parity is tracked on the CLI row, not here",
         ["Engine", "Status", "Show", "List", "Advance", "FundBlake", "FundBTC", "VerifyBlake", "VerifyBTC",
          "ClaimBTC", "ClaimBlake", "RefundBTC", "RefundBlake", "Complete", "ExtractSecret",
          "AnnounceBlakeFunding", "ReceiveBlakeFunding", "AnnounceBTCFunding", "ReceiveBTCFunding",
@@ -433,7 +433,7 @@ MODULES: list[Module] = [
     ),
     Module(
         "src/swap_v2.py (CLI)", "cmd/blake-swap-cli", "partial",
-        "the drop-in CLI: every command with the reference's arguments and environment, plus `next` with no argument as discovery and `next SWAP_ID` as an extension. Byte-identical to the reference, proved command by command by a scripted walk that runs both implementations: `show`, `list`, `status`, `reconcile`, `dashboard`, `resume`, `run`, `market`, `market-state`, `new`, `publish-offer`, `accept-offer`, `receive-accept`, every funding, claim and refund publish and receive, `verify-blake`, `verify-btc`, `fund-blake`, `fund-btc`, `claim-btc`, `claim-blake`, `refund-btc`, `refund-blake`, `complete`, `extract-secret`, `resume-all`, `publish-market-offer`, `publish-market-match`. The four market commands that fetch by id still print their relay chatter differently; they are correct and tested, and that wording is the remaining gap",
+        "the drop-in CLI for every command the Go dispatcher implements, with the reference's arguments and environment. mainnet-preflight stays on the Python engine. `next` with no argument is discovery and `next SWAP_ID` is an extension. Byte-identical to the reference, proved command by command by a scripted walk that runs both implementations: `show`, `list`, `status`, `reconcile`, `dashboard`, `resume`, `run`, `market`, `market-state`, `new`, `publish-offer`, `accept-offer`, `receive-accept`, every funding, claim and refund publish and receive, `verify-blake`, `verify-btc`, `fund-blake`, `fund-btc`, `claim-btc`, `claim-blake`, `refund-btc`, `refund-blake`, `complete`, `extract-secret`, `resume-all`, `publish-market-offer`, `publish-market-match`. The four market commands that fetch by id still print their relay chatter differently; they are correct and tested, and that wording is the remaining gap",
         [], ["main"],
     ),
     Module(

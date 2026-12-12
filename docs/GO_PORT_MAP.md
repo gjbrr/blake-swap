@@ -337,7 +337,7 @@ Five layers. Arrows are import direction; nothing lower imports anything higher.
 | `pkg/chainarchive` | (new) | one chain's verified store as bytes: capture from and apply to a neutrino store, with every link proved again on restore |
 | `pkg/opfs` | (new) | the origin private filesystem: one binary file write and read, used for the installed app's chain mirror |
 | `pkg/store` | `save_swap`, spool, bindings | records keyed by (role, swap_id), commit, spool, bindings/selections, tombstones; encrypted at rest |
-| `pkg/swap` | the 58 commands | the typed command API: `New`, `Publish*`, `Receive*`, `Fund*`, `Claim*`, `Refund*`, `Sync*`, `Reconcile`, `Next`, `Dashboard`, `Recover` |
+| `pkg/swap` | the 58 Go commands | the typed command API: `New`, `Publish*`, `Receive*`, `Fund*`, `Claim*`, `Refund*`, `Sync*`, `Reconcile`, `Next`, `Dashboard`, `Recover`. Python's `mainnet-preflight` is not in this API |
 | `pkg/agent` | `swap_agent.py` | polling loop, allowlist, role checks, step budget |
 | `pkg/marketflow` | market lifecycle | offer, take, match, accept, import, cancel, ignore |
 | `cmd/blake-swap-cli` | `argparse` + `main()` | drop-in CLI: parsing, dispatch, output, exit codes |

@@ -95,7 +95,6 @@ node_config_problems = node_config.node_config_problems
 
 ALICE_WALLET = "alice"
 BOB_WALLET = "bob"
-
 #
 # The wallet `scripts/test-nodes` mines its initial maturity run into.
 # On a fresh chain it is the only source of coins, so the BLAKE capital
@@ -364,7 +363,10 @@ def btc_cli(*args, wallet=None):
 
 def blake_cli(*args, wallet=None):
     #
-    # Mirrors the engine's blake_cli, which always targets regtest.
+    # These suites run against the regtest rig, so -regtest is always
+    # passed. The engine appends it only when BLAKE_SWAP_BLAKE_NETWORK
+    # is regtest, which is the default, and refuses a network flag
+    # inside BLAKE_SWAP_BLAKE_RPC_ARGS.
     #
     cmd = [str(BLAKE_CLI), "-regtest"]
     cmd.extend(BLAKE_RPC_ARGS)
@@ -2922,8 +2924,12 @@ def test_refund() -> None:
         "early Bitcoin refund rejected as non-final" in early.stdout,
         "early BTC refund did not prove non-final rejection",
     )
+    require(
+        "PASS: no transaction was broadcast" in early.stdout,
+        "early BTC refund did not use the non-broadcast path",
+    )
     assert_state(swap_id, "bob", "BTC_FUNDED")
-    ok("early BTC refund rejected")
+    ok("early BTC refund rejected without broadcasting")
 
     bob = load_state(swap_id, "bob")
     current_btc = int(btc_cli("getblockcount"))

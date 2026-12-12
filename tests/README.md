@@ -1,6 +1,6 @@
 # BLAKE Swap Test Suites
 
-60 suites covering the atomic-swap engine, the wire format, the market
+65 suites covering the atomic-swap engine, the wire format, the market
 state machine, crash recovery, reorganization safety,
 independent-implementation compatibility, and documentation alignment.
 
@@ -36,7 +36,7 @@ List suites and their prerequisites:
 
 | Class | Needs | Count |
 |---|---|---|
-| `unit` | nothing (some need the declared Python deps) | 29 |
+| `unit` | nothing (some need the declared Python deps) | 34 |
 | `regtest` | reachable Bitcoin + BLAKE regtest nodes | 29 |
 | `nostr` | regtest nodes, real relays, two participant keys | 2 |
 
@@ -280,10 +280,15 @@ honest reading — run `scripts/test-nodes start` first.
 
 ## Suite inventory
 
-### Unit suites — no prerequisites (29)
+### Unit suites — no prerequisites (34)
 
 | Suite | Covers |
 |---|---|
+| `btc_immature_refund_guard_tests.py` | immature refund rejection without transaction broadcasting |
+| `mainnet_blake_for_btc_gate_tests.py` | mainnet blake-for-btc fund, claim, and refund require the opt-in; reverse stays refused; regtest is unchanged. No chain nodes |
+| `recovery_discovery_tests.py` | indexed funding discovery, lazy descriptor checksums, signing compatibility, and pending-funding observation without a node |
+| `swap_network_selection_tests.py` | explicit network selection and contradictory RPC flag rejection |
+| `swap_timeout_proposal_buffer_tests.py` | negotiation and recovery buffers across 49 block advancement combinations |
 | `fee_policy_tests.py` | fee-rate selection, ceiling rounding, and the fail-closed fee cap |
 | `swap_timeout_policy_tests.py` | timeout budget math, integer block rounding, the minimum recovery floor, and the refusal to order cross-chain heights |
 | `swap_model_timeout_invariant_tests.py` | `Swap.validate` must not compare BTC and BLAKE heights as one number line |

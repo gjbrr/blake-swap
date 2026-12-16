@@ -89,3 +89,33 @@ func TestForeignRecordIsNamed(t *testing.T) {
 		t.Fatalf("foreign read = %v, want ErrForeignRecord", err)
 	}
 }
+
+// TestMalformedRecordIsNotForeign: a record whose stored value never parsed is damaged,
+// not sealed by another writer. Naming it foreign would send the operator to the wrong
+// recovery and hide the record that actually needs attention.
+func TestMalformedRecordIsNotForeign(t *testing.T) {
+	ctx := context.Background()
+	kv := NewMemory()
+
+	if _, err := Create(ctx, kv, "mine"); err != nil {
+		t.Fatalf("create = %v", err)
+	}
+
+	id := "aaaa00000005"
+
+	if err := kv.Put(ctx, recordPrefix+id, []byte("!!!! not base64 !!!!")); err != nil {
+		t.Fatalf("kv put = %v", err)
+	}
+
+	st, err := Open(ctx, kv, "mine")
+
+	if err != nil {
+		t.Fatalf("open = %v", err)
+	}
+
+	if _, err := st.Load(ctx, id); err == nil {
+		t.Fatal("a malformed record loaded")
+	} else if errors.Is(err, ErrForeignRecord) {
+		t.Fatalf("a malformed record was reported as foreign: %v", err)
+	}
+}

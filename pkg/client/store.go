@@ -265,14 +265,32 @@ func (e *Encrypted) Save(ctx context.Context, role string, swap *model.Swap) err
 		return err
 	}
 
-	if err := e.put(ctx, recordPrefix+swap.SwapID, encoded); err != nil {
-		return err
-	}
+	//
+	// The tag goes first. If it cannot be written, no record is committed, and the next
+	// save is free to take either side because the store holds nothing for this swap. If
+	// the record write fails after the tag landed, the tag is removed: leaving it would
+	// refuse the correct side later, and leaving an untagged record is the failure this
+	// order removes, because the next save would not see the tag and could overwrite it
+	// with the other participant's view.
+	//
+	tagWritten := false
 
 	if !found {
 		if err := e.put(ctx, rolePrefix+swap.SwapID, []byte(role)); err != nil {
 			return err
 		}
+
+		tagWritten = true
+	}
+
+	if err := e.put(ctx, recordPrefix+swap.SwapID, encoded); err != nil {
+		if tagWritten {
+			if deleteErr := e.kv.Delete(ctx, rolePrefix+swap.SwapID); deleteErr != nil {
+				return fmt.Errorf("%w; the role tag could not be removed: %v", err, deleteErr)
+			}
+		}
+
+		return err
 	}
 
 	return nil

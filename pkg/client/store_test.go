@@ -531,3 +531,121 @@ func TestCreateLeavesNoHalfVault(t *testing.T) {
 		t.Fatalf("the retry could not create the vault: %v", err)
 	}
 }
+
+// prefixFailingKV rejects writes to keys with one prefix, which is how a full disk or an
+// exhausted quota reaches this store: one class of write keeps failing while reads and
+// the rest of the store keep working.
+type prefixFailingKV struct {
+	*Memory
+
+	prefix string
+}
+
+func (v *prefixFailingKV) Put(ctx context.Context, key string, value []byte) error {
+	if v.prefix != "" && strings.HasPrefix(key, v.prefix) {
+		return errors.New("quota exceeded")
+	}
+
+	return v.Memory.Put(ctx, key, value)
+}
+
+// TestRoleTagFailureDoesNotCommitAnUntaggedRecord: the record used to be written before
+// its role tag, so a failed tag left an untagged record that the next save could not see
+// and the other participant could overwrite. With the tag first, a failed tag means no
+// record at all.
+func TestRoleTagFailureDoesNotCommitAnUntaggedRecord(t *testing.T) {
+	ctx := context.Background()
+	kv := &prefixFailingKV{Memory: NewMemory(), prefix: rolePrefix}
+
+	st, err := Create(ctx, kv, "correct horse battery staple")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	record := newRecord(t, "aaaa00000006")
+
+	if err := st.Save(ctx, store.Alice, record); err == nil {
+		t.Fatal("a save whose role tag failed was reported as success")
+	}
+
+	if _, found := kv.Raw(recordPrefix + record.SwapID); found {
+		t.Fatal("a save whose role tag failed committed an untagged record")
+	}
+
+	// Nothing for this swap is in the store, so either side may take it: there is no
+	// record for the other participant to overwrite.
+	kv.prefix = ""
+
+	if err := st.Save(ctx, store.Bob, record); err != nil {
+		t.Fatalf("the save after a failed tag write was refused: %v", err)
+	}
+
+	if role, _ := st.Role(ctx, record.SwapID); role != store.Bob {
+		t.Fatalf("recorded role = %q, want bob", role)
+	}
+}
+
+// TestRecordFailureRemovesTheRoleTag: the tag is written first, so a failed record write
+// has to take it back out. A tag with no record refuses the correct side later, and
+// telling an operator there is a record when there is none is worse than the retry.
+func TestRecordFailureRemovesTheRoleTag(t *testing.T) {
+	ctx := context.Background()
+	kv := &prefixFailingKV{Memory: NewMemory(), prefix: recordPrefix}
+
+	st, err := Create(ctx, kv, "correct horse battery staple")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	record := newRecord(t, "aaaa00000007")
+
+	if err := st.Save(ctx, store.Alice, record); err == nil {
+		t.Fatal("a save whose record failed was reported as success")
+	}
+
+	if _, found := kv.Raw(rolePrefix + record.SwapID); found {
+		t.Fatal("a failed record write left its role tag behind")
+	}
+
+	if _, found := kv.Raw(recordPrefix + record.SwapID); found {
+		t.Fatal("a failed record write left a record behind")
+	}
+
+	kv.prefix = ""
+
+	if err := st.Save(ctx, store.Bob, record); err != nil {
+		t.Fatalf("the store was empty; bob's save was refused: %v", err)
+	}
+}
+
+// TestStaleRoleTagRefusesTheOtherSide: tag-first is safe because a tag with no record
+// still refuses the wrong side. Deleting the record directly leaves the tag, which is
+// the shape a crash between a record delete and its tag would produce.
+func TestStaleRoleTagRefusesTheOtherSide(t *testing.T) {
+	ctx := context.Background()
+	kv := NewMemory()
+
+	st, err := Create(ctx, kv, "correct horse battery staple")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	record := newRecord(t, "aaaa00000008")
+
+	if err := st.Save(ctx, store.Alice, record); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := kv.Delete(ctx, recordPrefix+record.SwapID); err != nil {
+		t.Fatal(err)
+	}
+
+	err = st.Save(ctx, store.Bob, record)
+
+	if err == nil || !strings.Contains(err.Error(), "SECURITY FAILURE") {
+		t.Fatalf("a stale role tag did not refuse the other side: %v", err)
+	}
+}

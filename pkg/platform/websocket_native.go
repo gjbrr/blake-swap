@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -151,8 +152,10 @@ func (w *WebSocket) handshake(parsed *url.URL) error {
 	}
 
 	// Status line and headers, read by hand: the relay's answer is a handful of lines
-	// and net/http would take over the connection this type needs to keep.
-	status, err := w.read.ReadString('\n')
+	// and net/http would take over the connection this type needs to keep. Each line is
+	// read without growing the buffer, so a header stream with no newline is refused
+	// instead of allocated.
+	status, err := readHandshakeLine(w.read)
 
 	if err != nil {
 		return err
@@ -164,12 +167,24 @@ func (w *WebSocket) handshake(parsed *url.URL) error {
 
 	expected := acceptKey(key)
 	accepted := false
+	headerBytes := len(status)
+	headerLines := 0
 
 	for {
-		line, err := w.read.ReadString('\n')
+		line, err := readHandshakeLine(w.read)
 
 		if err != nil {
 			return err
+		}
+
+		headerBytes += len(line)
+		headerLines++
+
+		if headerBytes > maxHandshakeHeaderBytes || headerLines > maxHandshakeHeaderLines {
+			return fmt.Errorf(
+				"relay sent a handshake header larger than %d bytes or %d lines",
+				maxHandshakeHeaderBytes, maxHandshakeHeaderLines,
+			)
 		}
 
 		line = strings.TrimRight(line, "\r\n")
@@ -195,6 +210,35 @@ func (w *WebSocket) handshake(parsed *url.URL) error {
 	}
 
 	return nil
+}
+
+// maxHandshakeHeaderBytes and maxHandshakeHeaderLines bound the upgrade's header block.
+// net/http applies the same kind of bound, and without one a relay that never sends a
+// newline holds the dial until its deadline while the buffer grows.
+const (
+	maxHandshakeHeaderBytes = 16 * 1024
+	maxHandshakeHeaderLines = 64
+)
+
+// readHandshakeLine reads one newline-terminated line without growing the reader.
+//
+// ReadString would allocate until it found the delimiter, which is the attack. ReadSlice
+// returns ErrBufferFull when the line does not fit the reader's fixed buffer, so the bound
+// is the buffer's own size.
+func readHandshakeLine(read *bufio.Reader) (string, error) {
+	line, err := read.ReadSlice('\n')
+
+	if errors.Is(err, bufio.ErrBufferFull) {
+		return "", fmt.Errorf(
+			"relay sent a handshake line longer than %d bytes", read.Size(),
+		)
+	}
+
+	if err != nil {
+		return "", err
+	}
+
+	return string(line), nil
 }
 
 // acceptKey is the server's proof that it read the nonce.
@@ -418,10 +462,6 @@ func (w *WebSocket) readFrame() (opcode byte, fin bool, payload []byte, err erro
 
 	return opcode, fin, payload, nil
 }
-
-// maxFrameBytes bounds one frame. A relay that announces a gigabyte is refused rather
-// than allocated.
-const maxFrameBytes = 8 << 20
 
 // applyDeadline maps a context onto the socket's deadline.
 func applyDeadline(conn net.Conn, ctx context.Context) error {

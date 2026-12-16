@@ -136,22 +136,44 @@ func (i *IndexedDB) store(
 	}
 
 	done := make(chan struct{})
+	finished := sync.Once{}
+	finish := func() { finished.Do(func() { close(done) }) }
 
 	var (
 		result js.Value
 		failed error
 	)
 
+	//
+	// The request callbacks only record what happened. The transaction's oncomplete is
+	// what says the write committed: IndexedDB rolls a readwrite transaction back as a
+	// whole, and a quota abort at commit is not visible from the request that succeeded.
+	// Waiting on the request alone reported that abort as success.
+	//
 	request.Set("onsuccess", js.FuncOf(func(this js.Value, args []js.Value) any {
 		result = args[0].Get("target").Get("result")
-		close(done)
 
 		return nil
 	}))
 
 	request.Set("onerror", js.FuncOf(func(this js.Value, args []js.Value) any {
-		failed = fmt.Errorf("indexeddb: %v", args[0].Get("target").Get("error").Get("message").String())
-		close(done)
+		failed = indexedDBFailure(args[0])
+
+		return nil
+	}))
+
+	transaction.Set("oncomplete", js.FuncOf(func(this js.Value, args []js.Value) any {
+		finish()
+
+		return nil
+	}))
+
+	transaction.Set("onabort", js.FuncOf(func(this js.Value, args []js.Value) any {
+		if failed == nil {
+			failed = indexedDBFailure(args[0])
+		}
+
+		finish()
 
 		return nil
 	}))
@@ -159,6 +181,17 @@ func (i *IndexedDB) store(
 	<-done
 
 	return result, failed
+}
+
+// indexedDBFailure renders a request's or a transaction's failure.
+func indexedDBFailure(event js.Value) error {
+	target := event.Get("target")
+
+	if message := target.Get("error"); !message.IsUndefined() && !message.IsNull() {
+		return fmt.Errorf("indexeddb: %v", message.Get("message").String())
+	}
+
+	return fmt.Errorf("indexeddb: the transaction did not commit")
 }
 
 // Get implements KV.
@@ -397,10 +430,17 @@ func dialOnce(ctx context.Context, url string, open time.Duration) (*WebSocket, 
 	}))
 
 	socket.Set("onmessage", js.FuncOf(func(this js.Value, args []js.Value) any {
-		text := args[0].Get("data").String()
+		frame, err := inboundFrame(args[0])
+
+		if err != nil {
+			conn.fail(err)
+			conn.shutdown()
+
+			return nil
+		}
 
 		select {
-		case conn.inbound <- []byte(text):
+		case conn.inbound <- frame:
 		case <-conn.closed:
 		default:
 			// A full queue means the consumer is not reading; dropping the frame is
@@ -499,6 +539,29 @@ func (w *WebSocket) Send(ctx context.Context, payload string) error {
 	return nil
 }
 
+// jsStringLength is JavaScript's own length property. syscall/js cannot read it off a
+// string primitive (its Get panics on a non-object), and converting the frame to a Go
+// string first is the copy this check exists to avoid.
+var jsStringLength = js.Global().Call("eval", "(s) => s.length")
+
+// inboundFrame returns the bytes of one MessageEvent, refusing a frame above the cap the
+// host reader applies.
+//
+// A relay chooses the frame size, and a browser string of two gigabytes is already in the
+// heap before this code runs; converting it to a byte slice doubles it. The length is read
+// on the JavaScript side, where it is a field, before any copy.
+func inboundFrame(event js.Value) ([]byte, error) {
+	data := event.Get("data")
+
+	if data.Type() == js.TypeString && jsStringLength.Invoke(data).Int() > maxFrameBytes {
+		return nil, fmt.Errorf(
+			"websocket: the relay sent a frame above the %d-byte limit", maxFrameBytes,
+		)
+	}
+
+	return []byte(data.String()), nil
+}
+
 // Receive implements nostr.Conn.
 func (w *WebSocket) Receive(ctx context.Context) (string, error) {
 	select {
@@ -582,7 +645,7 @@ func GetBytes(ctx context.Context, address string, timeout time.Duration, max in
 
 	status := got.Get("status").Int()
 
-	raw, err := readFetchBody(got)
+	raw, err := readFetchBody(got, max)
 
 	if err != nil {
 		if status == 200 {
@@ -685,7 +748,7 @@ func (f *Fetch) Do(ctx context.Context, body []byte) ([]byte, error) {
 			return nil, httpStatusError(status, f.URL)
 		}
 
-		return readFetchBody(result)
+		return readFetchBody(result, maxFrameBytes)
 	}
 }
 
@@ -712,31 +775,64 @@ func httpStatusError(status int, url string) error {
 }
 
 // readFetchBody reads a fetch response body into bytes.
-func readFetchBody(response js.Value) ([]byte, error) {
-	done := make(chan []byte, 1)
-	failure := make(chan error, 1)
+func readFetchBody(response js.Value, max int) ([]byte, error) {
+	body := response.Get("body")
 
-	response.Call("arrayBuffer").Call("then",
-		js.FuncOf(func(this js.Value, args []js.Value) any {
-			buffer := js.Global().Get("Uint8Array").New(args[0])
+	if body.IsUndefined() || body.IsNull() {
+		return nil, nil
+	}
 
-			decoded := make([]byte, buffer.Length())
-			js.CopyBytesToGo(decoded, buffer)
-			done <- decoded
+	reader := body.Call("getReader")
+	buffer := make([]byte, 0, 64*1024)
+
+	for {
+		chunk := make(chan js.Value, 1)
+		failure := make(chan error, 1)
+
+		reader.Call("read").Call("then",
+			js.FuncOf(func(this js.Value, args []js.Value) any {
+				chunk <- args[0]
+
+				return nil
+			}),
+		).Call("catch", js.FuncOf(func(this js.Value, args []js.Value) any {
+			failure <- fmt.Errorf("fetch: %v", args[0].Call("toString").String())
 
 			return nil
-		}),
-	).Call("catch", js.FuncOf(func(this js.Value, args []js.Value) any {
-		failure <- fmt.Errorf("fetch: %v", args[0].Call("toString").String())
+		}))
 
-		return nil
-	}))
+		select {
+		case err := <-failure:
+			return nil, err
+		case result := <-chunk:
+			if result.Get("done").Bool() {
+				return buffer, nil
+			}
 
-	select {
-	case body := <-done:
-		return body, nil
-	case err := <-failure:
-		return nil, err
+			value := result.Get("value")
+
+			//
+			// arrayBuffer would buffer the whole body before Go saw a byte, so a
+			// peer-supplied URL could exhaust the wasm heap before the size check.
+			// The chunks are read and cancelled at the limit instead.
+			//
+			if value.Length() > max-len(buffer) {
+				reader.Call("cancel")
+
+				return nil, fmt.Errorf("fetch: the body is larger than %d bytes", max)
+			}
+
+			part := js.Global().Get("Uint8Array").New(value)
+
+			if part.Length() == 0 {
+				continue
+			}
+
+			appended := make([]byte, part.Length())
+			js.CopyBytesToGo(appended, part)
+
+			buffer = append(buffer, appended...)
+		}
 	}
 }
 

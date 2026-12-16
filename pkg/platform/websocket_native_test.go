@@ -416,3 +416,39 @@ func TestWebSocketRefusesAnOversizedFragmentedMessage(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// TestHandshakeRefusesAnUnboundedHeaderLine: a relay that answers 101 and then streams
+// header bytes with no newline must be refused. ReadString would allocate until the dial's
+// deadline; the line is read without growing the buffer instead.
+func TestHandshakeRefusesAnUnboundedHeaderLine(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = listener.Close() })
+
+	go func() {
+		conn, err := listener.Accept()
+
+		if err != nil {
+			return
+		}
+
+		defer func() { _ = conn.Close() }()
+
+		_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\n")
+		_, _ = io.WriteString(conn, strings.Repeat("x", 64*1024))
+
+		time.Sleep(2 * time.Second)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if _, err := DialWebSocket(ctx, "ws://"+listener.Addr().String()); err == nil ||
+		!strings.Contains(err.Error(), "handshake line") {
+		t.Fatalf("err = %v", err)
+	}
+}

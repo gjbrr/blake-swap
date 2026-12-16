@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -27,5 +28,31 @@ func TestRealClockIsUsableAsAValue(t *testing.T) {
 
 	if clock.Now().IsZero() {
 		t.Fatal("the system clock returned zero")
+	}
+}
+
+// TestMemoryKVGetReturnsACopy: Put copies on the way in, so Get must copy on the way
+// out; otherwise a caller that mutated the returned slice would rewrite the value the
+// store holds, and the next reader would see it.
+func TestMemoryKVGetReturnsACopy(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryKV()
+
+	if err := store.Put(ctx, "k", []byte("value")); err != nil {
+		t.Fatal(err)
+	}
+
+	first, found, err := store.Get(ctx, "k")
+
+	if err != nil || !found {
+		t.Fatalf("get = %v, %v", found, err)
+	}
+
+	first[0] = 'X'
+
+	second, _, _ := store.Get(ctx, "k")
+
+	if string(second) != "value" {
+		t.Fatalf("the store was mutated through a returned slice: %q", second)
 	}
 }

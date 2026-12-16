@@ -17,6 +17,13 @@ import (
 	"time"
 )
 
+// maxFrameBytes bounds one inbound message.
+//
+// A frame is one message on the wire, and a relay chooses its size. The native reader
+// applies this to a single frame and to a reassembled fragmented message; the browser
+// applies it to a MessageEvent, which has no fragmentation to reassemble.
+const maxFrameBytes = 8 << 20
+
 // Clock is the time source.
 //
 // It is an interface because two clocks that disagree by minutes make two
@@ -84,7 +91,16 @@ func (m *MemoryKV) Get(_ context.Context, key string) ([]byte, bool, error) {
 
 	value, found := m.items[key]
 
-	return value, found, nil
+	if !found {
+		return nil, false, nil
+	}
+
+	// A copy, as Put makes one on the way in: a caller that mutated the returned
+	// slice would be rewriting the value the store holds.
+	out := make([]byte, len(value))
+	copy(out, value)
+
+	return out, true, nil
 }
 
 // Put implements KV.

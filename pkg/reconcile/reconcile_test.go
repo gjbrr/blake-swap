@@ -257,12 +257,25 @@ func TestDecideTable(t *testing.T) {
 			name: "Alice refunds BLAKE after a mature Bitcoin refund",
 			setup: func(s *model.Swap) {
 				s.State = state.BTCRefunded
-				s.BlakeTimeout = blakeHeight
+				// One block past the timeout: a refund whose nLockTime is the
+				// timeout is not final at the timeout height.
+				s.BlakeTimeout = blakeHeight - 1
 			},
 			role:  Alice,
 			blake: funded(),
 			btc:   spent(BranchRefund),
 			want:  ActionRefundBlake,
+		},
+		{
+			name: "Alice waits one block on the BLAKE refund boundary",
+			setup: func(s *model.Swap) {
+				s.State = state.BTCRefunded
+				s.BlakeTimeout = blakeHeight
+			},
+			role:  Alice,
+			blake: funded(),
+			btc:   spent(BranchRefund),
+			want:  ActionWait,
 		},
 		{
 			name: "Alice waits for BLAKE refund maturity",
@@ -326,12 +339,24 @@ func TestDecideTable(t *testing.T) {
 			setup: func(s *model.Swap) {
 				pinned(s)
 				s.State = state.BlakeFunded
-				s.BlakeTimeout = blakeHeight
+				s.BlakeTimeout = blakeHeight - 1
 			},
 			role:  Alice,
 			blake: funded(),
 			btc:   absent(),
 			want:  ActionRefundBlake,
+		},
+		{
+			name: "Alice waits one block on the BLAKE refund boundary",
+			setup: func(s *model.Swap) {
+				pinned(s)
+				s.State = state.BlakeFunded
+				s.BlakeTimeout = blakeHeight
+			},
+			role:  Alice,
+			blake: funded(),
+			btc:   absent(),
+			want:  ActionWait,
 		},
 		{
 			name: "Alice waits for BLAKE refund maturity after the Bitcoin window closed",
@@ -425,12 +450,23 @@ func TestDecideTable(t *testing.T) {
 			name: "Bob refunds Bitcoin when the timelock is mature",
 			setup: func(s *model.Swap) {
 				s.State = state.BTCFunded
-				s.BTCTimeout = btcHeight
+				s.BTCTimeout = btcHeight - 1
 			},
 			role:  Bob,
 			blake: funded(),
 			btc:   funded(),
 			want:  ActionRefundBTC,
+		},
+		{
+			name: "Bob waits one block on the Bitcoin refund boundary",
+			setup: func(s *model.Swap) {
+				s.State = state.BTCFunded
+				s.BTCTimeout = btcHeight
+			},
+			role:  Bob,
+			blake: funded(),
+			btc:   funded(),
+			want:  ActionWait,
 		},
 		{
 			name: "Bob waits for Alice's claim while the timelock is open",

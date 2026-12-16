@@ -280,9 +280,19 @@ func Decide(swap *model.Swap, role Role, blake, btc Observation, h Heights) Deci
 			}
 
 			if role == Alice && blake.Status == Funded {
-				if h.Blake >= swap.BlakeTimeout {
+				if h.Blake > swap.BlakeTimeout {
 					return decide(ActionRefundBlake,
 						"Bitcoin was refunded and BLAKE refund is mature")
+				}
+
+				if h.Blake == swap.BlakeTimeout {
+					//
+					// A refund whose nLockTime is the timeout is not final at the
+					// timeout height: consensus admits it in the next block. One
+					// block of waiting is cheaper than a refused broadcast.
+					//
+					return decide(ActionWait,
+						"Bitcoin was refunded; the BLAKE refund is final in the next block")
 				}
 
 				return decide(ActionWait,
@@ -321,9 +331,14 @@ func Decide(swap *model.Swap, role Role, blake, btc Observation, h Heights) Deci
 		}
 
 		if blake.Status == Funded && btc.Status == Absent {
-			if h.Blake >= swap.BlakeTimeout {
+			if h.Blake > swap.BlakeTimeout {
 				return decide(ActionRefundBlake,
 					"Bitcoin was never funded and BLAKE refund is mature")
+			}
+
+			if h.Blake == swap.BlakeTimeout {
+				return decide(ActionWait,
+					"Bitcoin was never funded; the BLAKE refund is final in the next block")
 			}
 
 			if h.BTC >= swap.BTCTimeout {
@@ -367,9 +382,14 @@ func Decide(swap *model.Swap, role Role, blake, btc Observation, h Heights) Deci
 		}
 
 		if btc.Status == Funded {
-			if h.BTC >= swap.BTCTimeout {
+			if h.BTC > swap.BTCTimeout {
 				return decide(ActionRefundBTC,
 					"Bitcoin HTLC is unspent and its refund timelock is mature")
+			}
+
+			if h.BTC == swap.BTCTimeout {
+				return decide(ActionWait,
+					"Bitcoin HTLC refund is final in the next block")
 			}
 
 			return decide(ActionWait,

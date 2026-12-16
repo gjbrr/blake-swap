@@ -420,20 +420,27 @@ func (l *LightChain) fallbackHeights(tip uint32) []uint32 {
 		}
 	}
 
-	if len(heights) > 0 {
-		return heights
-	}
-
+	//
+	// The window is always scanned, after the markers. A marker table that is
+	// empty, stale, or matched on another script must not be able to hide an
+	// output the old fixed window would have found.
+	//
 	from := uint32(1)
 
 	if tip > fallbackScanBlocks {
 		from = tip - fallbackScanBlocks + 1
 	}
 
-	heights = make([]uint32, 0, int(tip-from)+1)
+	seen := make(map[uint32]bool, len(heights))
+
+	for _, height := range heights {
+		seen[height] = true
+	}
 
 	for height := tip; height >= from; height-- {
-		heights = append(heights, height)
+		if !seen[height] {
+			heights = append(heights, height)
+		}
 	}
 
 	return heights

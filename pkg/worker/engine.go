@@ -1857,23 +1857,34 @@ func (d *engineDomain) configureHead(ctx context.Context, request proto.Request)
 
 	// Persist what was supplied, so the next load needs only the vault unlock.
 	// A failure here is not a reason to refuse a working head: the operator can
-	// still connect now and fix the vault later.
+	// still connect now and fix the vault later. It is, however, a reason to stop
+	// claiming the plan was saved: a locked vault or a full quota means the next
+	// load finds nothing and the head has to be configured again.
+	var sealErr error
+
+	seal := func(name, value string) {
+		if sealErr != nil {
+			return
+		}
+
+		sealErr = d.vault.writeSecret(ctx, name, value)
+	}
+
 	if d.vault != nil {
-		_ = d.vault.writeSecret(ctx, headSecretBTCPhrase, plan.Phrases["btc"])
-		_ = d.vault.writeSecret(ctx, headSecretBlakePhrase, plan.Phrases["blake"])
-		_ = d.vault.writeSecret(ctx, headSecretBTCPeer, plan.Peers["btc"])
-		_ = d.vault.writeSecret(ctx, headSecretBlakePeer, plan.Peers["blake"])
-		_ = d.vault.writeSecret(ctx, headSecretNetwork, plan.Network)
-		_ = d.vault.writeSecret(ctx, headSecretHRP, plan.HRP)
-		_ = d.vault.writeSecret(ctx, headSecretRelay, plan.Relay)
+		seal(headSecretBTCPhrase, plan.Phrases["btc"])
+		seal(headSecretBlakePhrase, plan.Phrases["blake"])
+		seal(headSecretBTCPeer, plan.Peers["btc"])
+		seal(headSecretBlakePeer, plan.Peers["blake"])
+		seal(headSecretNetwork, plan.Network)
+		seal(headSecretHRP, plan.HRP)
+		seal(headSecretRelay, plan.Relay)
 
 		for _, name := range []string{"btc", "blake"} {
-			_ = d.vault.writeSecret(ctx, headSecretBlocks+name, plan.Blocks[name])
+			seal(headSecretBlocks+name, plan.Blocks[name])
 		}
 
 		for _, name := range []string{"btc", "blake"} {
-			_ = d.vault.writeSecret(ctx, headSecretFallbacks+name,
-				strings.Join(plan.Fallbacks[name], " "))
+			seal(headSecretFallbacks+name, strings.Join(plan.Fallbacks[name], " "))
 		}
 	}
 
@@ -1881,10 +1892,17 @@ func (d *engineDomain) configureHead(ctx context.Context, request proto.Request)
 	d.headEngine = nil
 	d.headDomain = nil
 
+	text := "head configured: " + plan.Network + ", hrp " + plan.HRP +
+		", relay " + plan.Relay + ", peers " + plan.Peers["btc"] + " / " + plan.Peers["blake"]
+
+	if sealErr != nil {
+		text += "\nhead: the vault did not save this plan: " + sealErr.Error() +
+			"; it will be lost on reload"
+	}
+
 	return proto.Result{
 		Command: request.Command, OK: true,
-		Text: "head configured: " + plan.Network + ", hrp " + plan.HRP +
-			", relay " + plan.Relay + ", peers " + plan.Peers["btc"] + " / " + plan.Peers["blake"],
+		Text: text,
 	}
 }
 

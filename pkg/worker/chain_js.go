@@ -26,6 +26,16 @@ import (
 // what a limit read from a file needs to be.
 const maxChainArchiveText = 96 << 20
 
+// restoreScratchSuffix names the database a restore validates into before the live store
+// is deleted. IndexedDB cannot rename a database, so the scratch is a proof rather than a
+// swap target: the snapshot has to commit there before the live store is touched.
+const restoreScratchSuffix = "-restore"
+
+// restoreScratchName is the scratch database for one chain's restore.
+func restoreScratchName(chain string) string {
+	return chainStoreDBName(chain) + restoreScratchSuffix
+}
+
 // chainBackup exports one chain's verified store as a file the page downloads.
 //
 // The snapshot is public data, so it is offered for sharing: another head that
@@ -142,16 +152,35 @@ func (d *engineDomain) chainRestore(ctx context.Context, request proto.Request) 
 	// A snapshot's anchor replaces the profile's anchor. A mainnet archive
 	// restored into a regtest head would be a different chain accepted as this
 	// one, so the network is checked before the store is touched.
-	if snapshot.Network != "" && snapshot.Network != d.head.Network {
-		network := d.head.Network
+	//
+	// An empty network never matches: an archive that names no network cannot be
+	// shown to belong to this head, and the old check let it through and deleted
+	// the live store before anything had proven the archive was this chain.
+	headNetwork := d.head.Network
+
+	if headNetwork == "" {
+		d.headMu.Unlock()
+
+		return failed(request.Command,
+			errors.New("the head has no network, so a chain snapshot cannot be checked against it"))
+	}
+
+	if snapshot.Network == "" {
+		d.headMu.Unlock()
+
+		return failed(request.Command,
+			errors.New("the snapshot names no network; a chain snapshot must name the network it was captured from"))
+	}
+
+	if snapshot.Network != headNetwork {
 		d.headMu.Unlock()
 
 		return failed(request.Command, fmt.Errorf(
 			"the snapshot is for %s, not this head's %s",
-			snapshot.Network, network))
+			snapshot.Network, headNetwork))
 	}
 
-	// The live store is cleared before Apply, so the snapshot has to be a chain
+	// The live store is cleared before the copy in, so the snapshot has to be a chain
 	// before anything is deleted. Apply proves the same thing as it writes, and by
 	// then the old chain is gone.
 	if err := snapshot.Verify(); err != nil {
@@ -165,7 +194,57 @@ func (d *engineDomain) chainRestore(ctx context.Context, request proto.Request) 
 	d.closeHeadLocked()
 	d.headMu.Unlock()
 
-	if err := idbstore.Delete(ctx, "nostrino-"+chain); err != nil {
+	//
+	// Apply the archive to a scratch database first, with the live store still open
+	// nowhere and still present. The snapshot has to prove that it applies to an empty
+	// store and that its whole transaction commits before the live store is deleted. A
+	// crafted or truncated archive that failed Verify, or one that fails here, now costs
+	// nothing; the only failure left after the live delete is the second Apply, which has
+	// already been run once against the same archive.
+	//
+	scratchName := restoreScratchName(chain)
+
+	if err := idbstore.Delete(ctx, scratchName); err != nil {
+		return failed(request.Command,
+			fmt.Errorf("clearing the %s scratch store: %w", chain, err))
+	}
+
+	scratch, err := idbstore.Open(ctx, idbstore.Config{DBName: scratchName, Chain: chain})
+
+	if err != nil {
+		return failed(request.Command,
+			fmt.Errorf("opening the %s scratch store: %w", chain, err))
+	}
+
+	scratchErr := snapshot.Apply(scratch)
+
+	if scratchErr == nil {
+		scratchErr = scratch.Flush(ctx)
+	}
+
+	closeErr := scratch.Close(context.Background())
+
+	if scratchErr != nil {
+		_ = idbstore.Delete(context.Background(), scratchName)
+
+		return failed(request.Command,
+			fmt.Errorf("applying the %s snapshot to a scratch store: %w", chain, scratchErr))
+	}
+
+	if closeErr != nil {
+		_ = idbstore.Delete(context.Background(), scratchName)
+
+		return failed(request.Command,
+			fmt.Errorf("closing the %s scratch store: %w", chain, closeErr))
+	}
+
+	if err := idbstore.Delete(ctx, scratchName); err != nil {
+		return failed(request.Command,
+			fmt.Errorf("clearing the %s scratch store: %w", chain, err))
+	}
+
+	// Nothing above deleted or wrote the live store. From here the snapshot is the data.
+	if err := idbstore.Delete(ctx, chainStoreDBName(chain)); err != nil {
 		return failed(request.Command, fmt.Errorf("clearing the %s store: %w", chain, err))
 	}
 
@@ -181,7 +260,7 @@ func (d *engineDomain) chainRestore(ctx context.Context, request proto.Request) 
 		applyErr = store.Flush(ctx)
 	}
 
-	closeErr := store.Close(context.Background())
+	closeErr = store.Close(context.Background())
 
 	if applyErr != nil {
 		return failed(request.Command, fmt.Errorf("applying the %s snapshot: %w", chain, applyErr))

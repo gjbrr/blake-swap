@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"strings"
 
 	"git.smesh.lol/nostrino/pkg/idbstore"
 
@@ -26,8 +27,20 @@ import (
 func (d *engineDomain) headChainReset(ctx context.Context, request proto.Request) proto.Result {
 	names := []string{"btc", "blake"}
 
-	if one := request.Args["chain"]; one != "" {
-		names = []string{one}
+	if one := strings.TrimSpace(request.Args["chain"]); one != "" {
+		//
+		// The name reaches idbstore.Delete and opfs.Remove, where a "/" is an invalid
+		// entry name and the JavaScript exception becomes a syscall/js panic that kills
+		// the worker. chainArg is the check chain.backup already applies to the same
+		// argument, so the accepted set is one definition.
+		//
+		chain, err := chainArg(request)
+
+		if err != nil {
+			return failed(request.Command, err)
+		}
+
+		names = []string{chain}
 	}
 
 	if d.head == nil {

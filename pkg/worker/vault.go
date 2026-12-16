@@ -357,14 +357,28 @@ func (d *vaultDomain) handle(ctx context.Context, request proto.Request) proto.R
 		logf("proxy.default: received " + d.defaultProxy)
 
 		if d.store != nil {
-			operator, _ := d.readSecret(ctx, secretProxyOperator)
+			//
+			// An unreadable operator flag is not the same as an absent one. Reading it as
+			// absent would let the page overwrite a proxy the operator set, which is the
+			// decision this flag exists to protect, so the read failure is reported and
+			// nothing is written.
+			//
+			operator, err := d.readSecret(ctx, secretProxyOperator)
+
+			if err != nil {
+				return failed(request.Command,
+					fmt.Errorf("reading the operator's proxy flag: %w", err))
+			}
 
 			if operator != "true" {
 				if err := d.writeSecret(ctx, SecretProxy, d.defaultProxy); err != nil {
 					return failed(request.Command, err)
 				}
 
-				_ = d.writeSecret(ctx, secretProxyOrigin, "true")
+				if err := d.writeSecret(ctx, secretProxyOrigin, "true"); err != nil {
+					return failed(request.Command,
+						fmt.Errorf("recording that the proxy came from the page: %w", err))
+				}
 			}
 		}
 
@@ -383,8 +397,13 @@ func (d *vaultDomain) handle(ctx context.Context, request proto.Request) proto.R
 			return failed(request.Command, err)
 		}
 
-		// An operator decision outranks the page's own origin from here on.
-		_ = d.writeSecret(ctx, secretProxyOperator, "true")
+		// An operator decision outranks the page's own origin from here on. If the flag
+		// cannot be written the decision is not recorded, and silently continuing would
+		// let the next page load overwrite the URL that was just set.
+		if err := d.writeSecret(ctx, secretProxyOperator, "true"); err != nil {
+			return failed(request.Command,
+				fmt.Errorf("recording the operator's proxy flag: %w", err))
+		}
 
 		return proto.Result{
 			Command: request.Command, OK: true, Text: "proxy set: " + value,

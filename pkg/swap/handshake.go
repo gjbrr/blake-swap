@@ -2,6 +2,7 @@ package swap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
@@ -177,6 +178,20 @@ func (e *Engine) New(ctx context.Context, req NewRequest) (*NewResult, error) {
 	if req.NostrBobPub != "" {
 		bob := req.NostrBobPub
 		swap.NostrBobPub = &bob
+	}
+
+	//
+	// A record that already exists is somebody's swap, not a name to reuse. The
+	// save is an upsert, so creating over it would replace a live record (and the
+	// secret it holds) with a fresh OFFERED one.
+	//
+	if existing, err := e.Store.Load(ctx, swap.SwapID); err == nil {
+		return nil, fmt.Errorf(
+			"SECURITY FAILURE: a swap record for %s already exists at %s; refusing "+
+				"to overwrite it", swap.SwapID, existing.State,
+		)
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
 	}
 
 	if err := ssave(e, ctx, swap, store.Alice); err != nil {
@@ -426,6 +441,50 @@ func (e *Engine) AcceptOffer(ctx context.Context, req AcceptRequest) (*AcceptRes
 		return nil, err
 	}
 
+	//
+	// A retried accept is a resend, not a second accept. Accepting over a record
+	// that already exists would replace it with a fresh OFFERED one: Bob's
+	// funding outpoints and settlement evidence are erased, and his scan anchors
+	// move past a funding that may have landed in between. The record at OFFERED
+	// is therefore reused and the acceptance re-sent; any other state means the
+	// swap is live and the offer is stale.
+	//
+	existing, err := e.load(ctx, req.SwapID)
+
+	switch {
+	case err == nil && existing.State != state.Offered:
+		return nil, fmt.Errorf(
+			"SECURITY FAILURE: swap %s is already at %s; refusing to accept an offer "+
+				"over a live swap", req.SwapID, existing.State,
+		)
+	case err == nil:
+		if existing.BlakeAmountBaseUnits != blakeUnits ||
+			existing.BTCSats != sats ||
+			existing.SecretHash != fmt.Sprint(body["secret_hash"]) {
+			return nil, fmt.Errorf(
+				"SECURITY FAILURE: the stored swap %s disagrees with this offer", req.SwapID,
+			)
+		}
+
+		accept, err := MessageBody(existing, "accept")
+
+		if err != nil {
+			return nil, err
+		}
+
+		location, err := e.send(ctx, existing, "accept", accept)
+
+		if err != nil {
+			return nil, err
+		}
+
+		return &AcceptResult{
+			Swap: existing, Timeout: check, Location: location, State: existing.State,
+		}, nil
+	case !errors.Is(err, store.ErrNotFound):
+		return nil, err
+	}
+
 	swap := &model.Swap{
 		SwapID:               req.SwapID,
 		State:                state.Offered,
@@ -436,9 +495,20 @@ func (e *Engine) AcceptOffer(ctx context.Context, req AcceptRequest) (*AcceptRes
 		BTCTimeout:           timeoutOf(body["btc_timeout"]),
 	}
 
-	if createdAt, err := intField(body, "created_at"); err == nil {
-		swap.CreatedAt = createdAt
+	//
+	// created_at is required, not optional. It anchors the expiry of every later
+	// coordination message, and a record with a zero creation time can never
+	// publish an accept: the message would already be expired, every retry would
+	// fail the same way, and Bob's record would be stuck at OFFERED carrying a
+	// swap nobody can advance.
+	//
+	createdAt, err := intField(body, "created_at")
+
+	if err != nil || createdAt <= 0 {
+		return nil, fmt.Errorf("offer has no created_at; its message expiry cannot be derived")
 	}
+
+	swap.CreatedAt = createdAt
 
 	if peer := message.Sender; peer != "" {
 		swap.NostrAlicePub = &peer

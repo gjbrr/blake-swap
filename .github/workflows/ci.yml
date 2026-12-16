@@ -213,6 +213,9 @@ jobs:
           export PATH="/tmp/tinygo/bin:$PATH"
           tinygo version
           make wasm
+          # vet cannot see a *_js.go file from a host build, and the browser modules
+          # are what people run.
+          GOOS=js GOARCH=wasm go vet ./pkg/... ./cmd/webpage ./cmd/webworker
 
           #
           # And then the packages where the browser build differs from the host in a way

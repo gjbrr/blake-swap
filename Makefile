@@ -100,6 +100,9 @@ fmt:
 
 vet:
 	$(GO) vet $(NATIVE_PKGS)
+	# The host pass cannot see a *_js.go file. The browser modules are the product, so
+	# the same vet runs against the wasm build of everything they link.
+	GOOS=js GOARCH=wasm $(GO) vet ./pkg/... ./cmd/webpage ./cmd/webworker
 
 clean:
 	rm -f $(WEB)/page.wasm $(WEB)/worker.wasm $(LOADER)

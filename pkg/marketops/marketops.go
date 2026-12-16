@@ -13,6 +13,7 @@
 package marketops
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -267,9 +268,17 @@ func (e *Env) readDocument(ctx context.Context, name string) (map[string]any, er
 		return nil, nil
 	}
 
+	//
+	// Numbers stay exact. A match binding carries the negotiated BLAKE amount, and
+	// decoding it into a float64 rounds two amounts one base unit apart to the same
+	// value before anything can compare them.
+	//
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+
 	var document map[string]any
 
-	if err := json.Unmarshal(raw, &document); err != nil {
+	if err := decoder.Decode(&document); err != nil {
 		return nil, fmt.Errorf("Existing market record is unreadable")
 	}
 
@@ -295,6 +304,12 @@ func (e *Env) writeDocument(ctx context.Context, name string, document map[strin
 // take prefix unresolvable on the very next command even though the take was read a moment
 // ago.
 func cacheMarketTakes(ctx context.Context, client *nostr.Client, events []event.Event) {
+	// The cache is optional on a client. A read that cannot cache is still a read, so
+	// there is nothing to do here rather than a nil dereference to survive.
+	if client == nil || client.Cache == nil {
+		return
+	}
+
 	for _, candidate := range events {
 		if !event.MessageKind(candidate, event.TypeMarketTake) {
 			continue
@@ -358,6 +373,12 @@ func MarketEvidence(ctx context.Context, env *Env, limit int) ([]event.Event, er
 
 // cachedEvents reads every cached event.
 func cachedEvents(ctx context.Context, cache nostr.Cache) []event.Event {
+	// The cache is optional on a client. No cache means no cached events, not a nil
+	// dereference on a read path that works without one.
+	if cache == nil {
+		return nil
+	}
+
 	ids, err := cache.IDs(ctx)
 
 	if err != nil {

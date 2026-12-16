@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/gjbrr/blake-swap/pkg/amount"
 	"github.com/gjbrr/blake-swap/pkg/event"
 	"github.com/gjbrr/blake-swap/pkg/market"
 	"github.com/gjbrr/blake-swap/pkg/marketflow"
@@ -320,13 +321,22 @@ func bindingConflict(existing, proposed map[string]any) error {
 		}
 	}
 
-	if asFloat(existing["blake_amount"]) != asFloat(proposed["blake_amount"]) {
+	// The BLAKE amount is a decimal string of base units, and the sats count is an
+	// integer. Comparing either through float64 rounds two amounts one base unit apart
+	// into the same number, which would accept a different negotiation as the same one.
+	existingBlake, existingBlakeOK := exactBlakeUnits(existing["blake_amount"])
+	proposedBlake, proposedBlakeOK := exactBlakeUnits(proposed["blake_amount"])
+
+	if !existingBlakeOK || !proposedBlakeOK || existingBlake != proposedBlake {
 		return fmt.Errorf(
 			"SECURITY FAILURE: existing market match binding disagrees with validated match",
 		)
 	}
 
-	if asFloat(existing["btc_sats"]) != asFloat(proposed["btc_sats"]) {
+	existingSats, existingSatsOK := exactSats(existing["btc_sats"])
+	proposedSats, proposedSatsOK := exactSats(proposed["btc_sats"])
+
+	if !existingSatsOK || !proposedSatsOK || existingSats != proposedSats {
 		return fmt.Errorf(
 			"SECURITY FAILURE: existing market match binding disagrees with validated match",
 		)
@@ -335,26 +345,46 @@ func bindingConflict(existing, proposed map[string]any) error {
 	return nil
 }
 
-// asFloat reads a JSON number, which is how both amounts are stored.
-func asFloat(value any) float64 {
-	switch typed := value.(type) {
-	case float64:
-		return typed
-	case json.Number:
-		parsed, err := typed.Float64()
-
-		if err != nil {
-			return math.NaN()
-		}
-
-		return parsed
-	case int64:
-		return float64(typed)
-	case int:
-		return float64(typed)
+// exactBlakeUnits parses a persisted BLAKE amount into base units.
+//
+// It is a decimal string on the wire, and json.Number when the map has not been round
+// tripped through a file. ParseBlake is the one exact parser for that form; it refuses
+// anything finer than a base unit rather than rounding it.
+func exactBlakeUnits(value any) (amount.Blake, bool) {
+	if number, ok := value.(json.Number); ok {
+		value = number.String()
 	}
 
-	return math.NaN()
+	units, err := amount.ParseBlake(value)
+
+	return units, err == nil
+}
+
+// exactSats parses a persisted satoshi count without a float conversion.
+//
+// Only an integer, a json.Number that holds one, or a float that is exactly integral is
+// a satoshi count. Anything else is refused as unequal rather than rounded into
+// agreement: a malformed count cannot be the same count.
+func exactSats(value any) (int64, bool) {
+	switch typed := value.(type) {
+	case json.Number:
+		parsed, err := typed.Int64()
+
+		return parsed, err == nil
+	case int64:
+		return typed, true
+	case int:
+		return int64(typed), true
+	case float64:
+		if typed > math.MaxInt64 || typed < math.MinInt64 ||
+			typed != float64(int64(typed)) {
+			return 0, false
+		}
+
+		return int64(typed), true
+	}
+
+	return 0, false
 }
 
 // ImportReverseMatch imports a btc-for-blake match as the taker.

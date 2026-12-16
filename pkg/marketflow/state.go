@@ -215,7 +215,29 @@ func DeriveStateIndexed(
 		takeEvent, ok := byID[takeID]
 
 		if !ok {
-			return false, nil
+			//
+			// The take is not required for the narrower statement a maker signs about
+			// its own offer. The match restates the offer's economics, names the offer,
+			// and is signed by the listing key, so it is still evidence that the deal
+			// started when the take's event is missing from this relay or this cache.
+			// Dropping it here would make a matched listing look pending and takeable,
+			// and a second taker would be accepted against a deal that already exists.
+			//
+			parsed, err := parseMatchOfferClaims(e, offerEvent, offer, asOf)
+
+			if err != nil || len(parsed.TakeID) != 64 {
+				return false, nil
+			}
+
+			terminalEvents = append(terminalEvents, terminal{
+				createdAt: e.CreatedAt,
+				kind:      e.Kind,
+				id:        e.ID,
+				state:     StateInProgress,
+				matchID:   e.ID,
+			})
+
+			return true, nil
 		}
 
 		if _, err := ParseMatch(e, offerEvent, takeEvent, asOf); err != nil {

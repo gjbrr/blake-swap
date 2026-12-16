@@ -352,7 +352,19 @@ func IgnoredMatchIDs(ctx context.Context, env *Env, ttl time.Duration) (map[stri
 		if seconds > 0 {
 			ignoredAt := int64(0)
 
-			if value, ok := document["ignored_at"].(float64); ok {
+			//
+			// Documents are decoded with UseNumber, so an age written as an
+			// integer arrives as a json.Number; the float64 case keeps a
+			// document written by an older build readable.
+			//
+			switch value := document["ignored_at"].(type) {
+			case json.Number:
+				parsed, err := value.Int64()
+
+				if err == nil {
+					ignoredAt = parsed
+				}
+			case float64:
 				ignoredAt = int64(value)
 			}
 

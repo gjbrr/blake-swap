@@ -60,6 +60,13 @@ func TestNewRecord(t *testing.T) {
 		t.Error("created_at was not set")
 	}
 
+	// The first timeout plan starts with the record, so an old record without the field
+	// and a fresh one mean the same deadline.
+	if swap.TimeoutPlanStartedAt == nil || *swap.TimeoutPlanStartedAt != swap.CreatedAt {
+		t.Errorf("timeout plan start = %v, want created_at %d",
+			swap.TimeoutPlanStartedAt, swap.CreatedAt)
+	}
+
 	if !IsSwapID(swap.SwapID) {
 		t.Errorf("swap id %q is not 12 hex characters", swap.SwapID)
 	}
@@ -484,5 +491,53 @@ func TestSwapIDShape(t *testing.T) {
 		if IsSwapID(bad) {
 			t.Errorf("IsSwapID(%q) = true", bad)
 		}
+	}
+}
+
+// TestMessageExpiryAnchorsAtTheTimeoutPlan: the window is measured from the instant the
+// current plan was computed. A refresh replaces the plan without rewriting created_at,
+// so an expiry computed from created_at is short by exactly the time the offer sat
+// waiting, and an accept that is still publishable is refused.
+func TestMessageExpiryAnchorsAtTheTimeoutPlan(t *testing.T) {
+	const created = int64(1_700_000_000)
+
+	window := int64(27_600)
+	planStart := created
+
+	swap := &Swap{
+		SwapID:                    "abcdef123456",
+		State:                     state.Offered,
+		CreatedAt:                 created,
+		TimeoutPlanStartedAt:      &planStart,
+		BlakeTimeoutWindowSeconds: &window,
+		SecretHash:                strings.Repeat("cc", 32),
+		BlakeAmountBaseUnits:      1,
+		BTCSats:                   1,
+	}
+
+	// The first plan's deadline is created_at plus the window.
+	expiry, err := swap.MessageExpiry("accept", created+2*3600)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if expiry != created+window {
+		t.Fatalf("expiry = %d, want %d", expiry, created+window)
+	}
+
+	// A refresh eight hours later moves the plan, not the creation time. The same
+	// message published at the refresh instant must still land before the deadline.
+	refreshed := created + 8*3600
+	swap.TimeoutPlanStartedAt = &refreshed
+
+	expiry, err = swap.MessageExpiry("accept", refreshed)
+
+	if err != nil {
+		t.Fatalf("after a refresh at %d: %v", refreshed, err)
+	}
+
+	if expiry != refreshed+window || expiry <= refreshed {
+		t.Fatalf("expiry after refresh = %d, want %d", expiry, refreshed+window)
 	}
 }

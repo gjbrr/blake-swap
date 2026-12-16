@@ -97,6 +97,30 @@ func TestMatchBindingConflictAcceptsTheSameNegotiation(t *testing.T) {
 	}
 }
 
+// TestBindingConflictComparesBaseUnitsExactly: one base unit is a different amount, and
+// a comparison through float64 cannot see it at this magnitude. The binding is the tuple
+// the swap will be built from, so an amount that differs by the smallest representable
+// step must be refused rather than rounded into agreement.
+func TestBindingConflictComparesBaseUnitsExactly(t *testing.T) {
+	existing := bindingFixture()
+	existing["blake_amount"] = json.Number("90071992.54740993")
+
+	proposed := bindingFixture()
+	proposed["blake_amount"] = json.Number("90071992.54740994")
+
+	err := bindingConflict(existing, proposed)
+
+	if err == nil || !strings.Contains(err.Error(), "disagrees with validated match") {
+		t.Fatalf("a one-base-unit change was accepted: %v", err)
+	}
+
+	proposed["blake_amount"] = json.Number("90071992.54740993")
+
+	if err := bindingConflict(existing, proposed); err != nil {
+		t.Fatalf("identical amounts were refused: %v", err)
+	}
+}
+
 // TestMatchBindingConflictRefusesEveryRedefinition: each field of the tuple is part of
 // what the binding promises, so changing any one of them is a different negotiation.
 func TestMatchBindingConflictRefusesEveryRedefinition(t *testing.T) {
@@ -268,5 +292,48 @@ func TestRepeatAcceptMarketMatchRefusesDifferentTerms(t *testing.T) {
 		if !strings.Contains(err.Error(), "SECURITY FAILURE") {
 			t.Errorf("%s: refusal = %v", name, err)
 		}
+	}
+}
+
+// TestReadDocumentKeepsAmountsExact: the binding is written with an exact decimal string.
+// Decoding it into a float64 would round the amount before bindingConflict can compare it,
+// so a one-base-unit change would be invisible even with an exact comparison.
+func TestReadDocumentKeepsAmountsExact(t *testing.T) {
+	files := memoryFiles{}
+	env := &Env{Files: files}
+
+	document := map[string]any{
+		"blake_amount": json.Number("90071992.54740993"),
+		"btc_sats":     json.Number("25000"),
+	}
+
+	if err := env.writeDocument(context.Background(), "bindings/test.json", document); err != nil {
+		t.Fatal(err)
+	}
+
+	read, err := env.readDocument(context.Background(), "bindings/test.json")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	other := map[string]any{
+		"offer_id":     "",
+		"take_id":      "",
+		"swap_id":      "",
+		"maker":        "",
+		"taker":        "",
+		"blake_amount": json.Number("90071992.54740994"),
+		"btc_sats":     json.Number("25000"),
+	}
+
+	// bindingConflict refuses the first missing key before comparing anything, so give
+	// both documents the same identity fields and only differ in the amount.
+	for _, key := range []string{"offer_id", "take_id", "swap_id", "maker", "taker"} {
+		read[key] = ""
+	}
+
+	if err := bindingConflict(read, other); err == nil {
+		t.Fatal("a stored amount was rounded before comparison")
 	}
 }

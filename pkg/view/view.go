@@ -623,7 +623,10 @@ func matchViews(matches []marketflow.MatchEntry, me string) []proto.MarketMatch 
 	out := make([]proto.MarketMatch, 0, len(matches))
 
 	for _, match := range matches {
-		mine := me != "" && match.Match.MakerPubkey == me
+		// The event's author is the per-listing key; the proven maker identity is the
+		// participant. Comparing the author would hide a maker's own match and leave
+		// the reverse handshake with no side able to import the taker's offer.
+		mine := me != "" && match.Match.MakerIdentity == me
 		reverse := match.Match.Direction == market.BTCForBlake
 
 		out = append(out, proto.MarketMatch{

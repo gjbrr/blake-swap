@@ -236,6 +236,73 @@ type ParsedMatch struct {
 func ParseMatch(
 	e event.Event, offerEvent, takeEvent event.Event, now time.Time,
 ) (*ParsedMatch, error) {
+	offer, err := ParseOffer(offerEvent, now)
+
+	if err != nil {
+		return nil, err
+	}
+
+	parsed, err := parseMatchOfferClaims(e, offerEvent, offer, now)
+
+	if err != nil {
+		return nil, err
+	}
+
+	// The take it names must be the take given, and both must be named by signed `e`
+	// tags. The offer claims above already checked that the named take id is referenced.
+	if parsed.TakeID != takeEvent.ID {
+		return nil, fmt.Errorf("market match references a different take")
+	}
+
+	take, err := ParseTake(takeEvent, now)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if take.OfferID != offer.EventID {
+		return nil, fmt.Errorf("the take does not reference the offer")
+	}
+
+	if parsed.Taker != take.Taker {
+		return nil, fmt.Errorf("market match taker disagrees with referenced take")
+	}
+
+	if !e.HasTag("p", take.Taker) {
+		return nil, fmt.Errorf("market match does not tag taker")
+	}
+
+	if take.Direction != offer.Direction {
+		return nil, fmt.Errorf("market match direction disagrees with referenced take")
+	}
+
+	if parsed.Version == 2 {
+		if take.MakerRole != offer.MakerRole || take.TakerRole != offer.TakerRole {
+			return nil, fmt.Errorf("market match roles disagree with referenced take")
+		}
+	}
+
+	// A maker cannot seal a take before it exists.
+	if e.CreatedAt < takeEvent.CreatedAt {
+		return nil, fmt.Errorf("market match predates the take")
+	}
+
+	return parsed, nil
+}
+
+// parseMatchOfferClaims verifies the half of a match that names the offer and no take.
+//
+// A match has two halves: the offer it was sealed for and the take it accepts. Every
+// claim this function checks is either the event's own signature or a restatement of
+// the offer, so it holds whether or not the take's event is in the reader's evidence
+// set. ParseMatch continues with the checks that need the take.
+func parseMatchOfferClaims(
+	e event.Event, offerEvent event.Event, offer *ListedOffer, now time.Time,
+) (*ParsedMatch, error) {
+	if offer == nil {
+		return nil, fmt.Errorf("market match: no offer to check it against")
+	}
+
 	if err := event.Verify(e, now); err != nil {
 		return nil, err
 	}
@@ -289,14 +356,8 @@ func ParseMatch(
 		return nil, fmt.Errorf("market match timestamp mismatch")
 	}
 
-	// The two events it references must be the two events given, and both must be
-	// named by signed `e` tags.
 	if match.OfferID != offerEvent.ID {
 		return nil, fmt.Errorf("market match references a different offer")
-	}
-
-	if match.TakeID != takeEvent.ID {
-		return nil, fmt.Errorf("market match references a different take")
 	}
 
 	references := map[string]bool{}
@@ -311,20 +372,12 @@ func ParseMatch(
 		return nil, fmt.Errorf("market match does not reference the offer")
 	}
 
-	if !references[takeEvent.ID] {
+	if !references[match.TakeID] {
 		return nil, fmt.Errorf("market match does not reference the take")
 	}
 
 	if reference, ok := e.TagValue("d"); !ok || reference != match.SwapID {
 		return nil, fmt.Errorf("market match swap_id does not match Nostr d-tag")
-	}
-
-	// The offer and take are re-validated here, not trusted because a caller
-	// supplied them.
-	offer, err := ParseOffer(offerEvent, now)
-
-	if err != nil {
-		return nil, err
 	}
 
 	if e.Pubkey != offer.Maker {
@@ -333,37 +386,14 @@ func ParseMatch(
 		)
 	}
 
+	// The match's maker field is the offer's author, which for a listing-key-signed
+	// offer is the listing key. It is the maker the offer proves, not the identity the
+	// proof reveals, and the two must not be confused.
 	if match.Maker != offer.Maker {
 		return nil, fmt.Errorf("market match maker mismatch")
 	}
 
-	take, err := ParseTake(takeEvent, now)
-
-	if err != nil {
-		return nil, err
-	}
-
-	if take.OfferID != offer.EventID {
-		return nil, fmt.Errorf("the take does not reference the offer")
-	}
-
-	if match.Taker != take.Taker {
-		return nil, fmt.Errorf("market match taker disagrees with referenced take")
-	}
-
-	if !e.HasTag("p", take.Taker) {
-		return nil, fmt.Errorf("market match does not tag taker")
-	}
-
-	if take.Direction != offer.Direction {
-		return nil, fmt.Errorf("market match direction disagrees with referenced take")
-	}
-
 	if match.Version == 2 {
-		if take.MakerRole != offer.MakerRole || take.TakerRole != offer.TakerRole {
-			return nil, fmt.Errorf("market match roles disagree with referenced take")
-		}
-
 		if match.MakerRole != offer.MakerRole || match.TakerRole != offer.TakerRole {
 			return nil, fmt.Errorf("market match role mismatch")
 		}
@@ -380,12 +410,6 @@ func ParseMatch(
 
 	if match.BTCSats != offer.BTCSats {
 		return nil, fmt.Errorf("match changed BTC terms")
-	}
-
-	// A maker cannot seal a take before it exists, and cannot seal one for an offer
-	// that has already expired.
-	if e.CreatedAt < takeEvent.CreatedAt {
-		return nil, fmt.Errorf("market match predates the take")
 	}
 
 	if e.CreatedAt >= offer.ExpiresAt {

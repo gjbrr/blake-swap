@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gjbrr/blake-swap/pkg/amount"
 	"github.com/gjbrr/blake-swap/pkg/decimal"
@@ -333,5 +334,101 @@ func TestMarketViewRendersEvidence(t *testing.T) {
 
 	if failed.Err == "" || len(failed.Open) != 0 {
 		t.Fatal("a failed market read lost its error")
+	}
+}
+
+// TestMarketViewShowsTheMakerItsOwnMatch: a match is authored by the per-listing key
+// and proves the maker's identity in maker_identity. Comparing the author to the
+// participant's identity hides a maker's own match, and a reverse deal then has no
+// side that can import the counterparty's offer.
+func TestMarketViewShowsTheMakerItsOwnMatch(t *testing.T) {
+	makerKey, err := nostr.NewKey(strings.Repeat("11", 32))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	takerKey, err := nostr.NewKey(strings.Repeat("22", 32))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	created := time.Now().Unix()
+
+	offerEvent, _, err := marketflow.BuildOffer(makerKey, marketflow.BuildOfferOptions{
+		BlakeAmount: amount.Blake(10_000_000),
+		BTCSats:     50_000,
+		Minutes:     30,
+		Direction:   market.BTCForBlake,
+		CreatedAt:   created,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	offer, err := marketflow.ParseOffer(offerEvent, time.Unix(created+1, 0))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	takeEvent, take, err := marketflow.BuildTake(takerKey, marketflow.BuildTakeOptions{
+		Offer: *offer, CreatedAt: created + 1,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	built, _, err := marketflow.BuildMatch(makerKey, marketflow.BuildMatchOptions{
+		Expiration:  created + 1800,
+		Offer:       *offer,
+		OfferEvent:  offerEvent,
+		TakeEvent:   takeEvent,
+		Taker:       &take,
+		SwapID:      "aaaa00000001",
+		BlakeAmount: offer.BlakeAmount,
+		BTCSats:     offer.BTCSats,
+		CreatedAt:   created + 2,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	parsed, err := marketflow.ParseMatch(built, offerEvent, takeEvent, time.Unix(created+3, 0))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The signature is the listing key's and the proof names the identity. If those were
+	// the same key this test would not exercise the distinction it is about.
+	if parsed.MakerPubkey == makerKey.Public || parsed.MakerIdentity != makerKey.Public {
+		t.Fatalf("author = %s, identity = %s", parsed.MakerPubkey, parsed.MakerIdentity)
+	}
+
+	market := view.Market(
+		"", nil, nil, nil, nil,
+		[]marketflow.MatchEntry{{
+			Event: built, Match: *parsed, Offer: offerEvent, Take: takeEvent,
+		}},
+		nil,
+		makerKey,
+		12,
+	)
+
+	if len(market.Matches) != 1 {
+		t.Fatalf("matches = %+v", market.Matches)
+	}
+
+	if !market.Matches[0].Mine {
+		t.Fatal("the maker's own match was rendered as somebody else's")
+	}
+
+	if !market.Matches[0].AwaitsOffer {
+		t.Fatal("the maker's reverse match did not await the taker's protocol offer")
 	}
 }

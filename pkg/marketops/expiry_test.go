@@ -1,3 +1,5 @@
+//go:build !js
+
 package marketops
 
 import (
@@ -7,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gjbrr/blake-swap/pkg/amount"
+	"github.com/gjbrr/blake-swap/pkg/event"
 	"github.com/gjbrr/blake-swap/pkg/market"
 	"github.com/gjbrr/blake-swap/pkg/marketflow"
 	"github.com/gjbrr/blake-swap/pkg/nostr"
@@ -77,4 +80,108 @@ func TestAnExpiredOfferIsRefusedWhileItIsStillOnTheRelay(t *testing.T) {
 	if !strings.Contains(err.Error(), "expired") {
 		t.Fatalf("refusal = %q, want an expiry refusal", err)
 	}
+}
+
+// TestMarketEvidenceWithoutACacheIsStillARead: the cache is optional on a client. A
+// read that cannot cache is still a read, and must return the relay's events rather than
+// dereferencing a cache the client does not have.
+func TestMarketEvidenceWithoutACacheIsStillARead(t *testing.T) {
+	stub, err := relaystub.New()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(stub.Close)
+
+	maker, err := nostr.NewKey(strings.Repeat("11", 32))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	offer, _, err := marketflow.BuildOffer(maker, marketflow.BuildOfferOptions{
+		BlakeAmount: amount.Blake(1_000_000),
+		BTCSats:     25_000,
+		Minutes:     30,
+		Direction:   market.BlakeForBTC,
+		CreatedAt:   1_700_000_000,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stub.Inject(offer)
+
+	env := &Env{
+		Client: &nostr.Client{
+			Dialer: func(ctx context.Context, url string) (nostr.Conn, error) {
+				return platform.DialWebSocket(ctx, url)
+			},
+			Relays: []string{stub.URL},
+			Cache:  nil,
+		},
+		Identity: maker,
+		Now:      func() time.Time { return time.Unix(1_700_000_100, 0) },
+	}
+
+	events, err := MarketEvidence(context.Background(), env, 50)
+
+	if err != nil {
+		t.Fatalf("a read without a cache failed: %v", err)
+	}
+
+	for _, seen := range events {
+		if seen.ID == offer.ID {
+			return
+		}
+	}
+
+	t.Fatalf("the relay's offer is missing from %d event(s)", len(events))
+}
+
+// TestCacheMarketTakesWithoutACacheIsANoOp: the take-caching helper must accept a
+// client that has no cache. The take is still evidence in hand, and the optional cache
+// is not a precondition for reading it.
+func TestCacheMarketTakesWithoutACacheIsANoOp(t *testing.T) {
+	maker, err := nostr.NewKey(strings.Repeat("11", 32))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	taker, err := nostr.NewKey(strings.Repeat("22", 32))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	offerEvent, _, err := marketflow.BuildOffer(maker, marketflow.BuildOfferOptions{
+		BlakeAmount: amount.Blake(1_000_000),
+		BTCSats:     25_000,
+		Minutes:     30,
+		Direction:   market.BlakeForBTC,
+		CreatedAt:   1_700_000_000,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	offer, err := marketflow.ParseOffer(offerEvent, time.Unix(1_700_000_100, 0))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	takeEvent, _, err := marketflow.BuildTake(taker, marketflow.BuildTakeOptions{
+		Offer: *offer, CreatedAt: 1_700_000_200,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cacheMarketTakes(context.Background(), &nostr.Client{}, []event.Event{takeEvent})
 }

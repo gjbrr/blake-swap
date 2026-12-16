@@ -48,6 +48,13 @@ type Swap struct {
 	BlakeTimeoutWindowSeconds *int64  `json:"blake_timeout_window_seconds"`
 	BobRecoverySeconds        *int64  `json:"bob_recovery_seconds"`
 
+	// TimeoutPlanStartedAt is when the current timeout plan began. The windows are
+	// relative to this instant, not to CreatedAt: a refresh recomputes the deadlines
+	// and moves the plan forward without rewriting when the swap was created. A record
+	// from before this field falls back to CreatedAt, which was the same instant for
+	// the first plan.
+	TimeoutPlanStartedAt *int64 `json:"timeout_plan_started_at,omitempty"`
+
 	// Recovery anchors: a confirmed funding cannot precede these heights.
 	BlakeScanStartHeight *int64 `json:"blake_scan_start_height"`
 	BTCScanStartHeight   *int64 `json:"btc_scan_start_height"`
@@ -189,10 +196,13 @@ func New(r io.Reader, p NewParams) (*Swap, error) {
 		return nil, fmt.Errorf("BTC amount must be positive")
 	}
 
+	createdAt := time.Now().Unix()
+
 	swap := &Swap{
 		SwapID:               id,
 		State:                state.Offered,
-		CreatedAt:            time.Now().Unix(),
+		CreatedAt:            createdAt,
+		TimeoutPlanStartedAt: &createdAt,
 		BlakeAmountBaseUnits: int64(p.BlakeAmount),
 		BTCSats:              p.BTCSats,
 		SecretHex:            &secretHex,
@@ -572,7 +582,25 @@ func (s Swap) MessageExpiry(messageType string, publishedAt int64) (int64, error
 			return publishedAt + ClaimMessageSeconds, nil
 		}
 
-		expiry := s.CreatedAt + *s.BlakeTimeoutWindowSeconds
+		//
+		// The window belongs to the current plan, not to the record's creation. A
+		// refresh recomputes the deadlines from the chain tips and leaves created_at
+		// alone, so anchoring at created_at would compute a deadline short by the
+		// time the offer spent waiting, and refuse an accept the plan still covers.
+		//
+		//
+		// The window belongs to the current plan, not to the record's creation. A
+		// refresh recomputes the deadlines from the chain tips and leaves created_at
+		// alone, so anchoring at created_at would compute a deadline short by the
+		// time the offer spent waiting, and refuse an accept the plan still covers.
+		//
+		planStart := s.CreatedAt
+
+		if s.TimeoutPlanStartedAt != nil {
+			planStart = *s.TimeoutPlanStartedAt
+		}
+
+		expiry := planStart + *s.BlakeTimeoutWindowSeconds
 
 		if expiry <= publishedAt {
 			return 0, fmt.Errorf(

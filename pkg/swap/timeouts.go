@@ -139,6 +139,10 @@ func (e *Engine) RefreshTimeouts(
 	swap.BlakeTimeoutWindowSeconds = &blakeWindow
 	swap.BobRecoverySeconds = &recovery
 
+	// The deadline windows are measured from this refresh, not from creation.
+	planStarted := e.now().Unix()
+	swap.TimeoutPlanStartedAt = &planStarted
+
 	// The anchors move with the plan: a confirmed funding cannot precede them, and the
 	// scan they bound should start from the chain as it is now.
 	swap.BTCScanStartHeight = &btcHeight

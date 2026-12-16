@@ -142,6 +142,51 @@ func TestBookMatchedOfferStaysMatched(t *testing.T) {
 	}
 }
 
+// TestBookMatchedOfferStaysMatchedWithoutTheTake: a cold cache can hold the maker's
+// match but not the take it names. The match restates the offer and is signed by the
+// listing key, so it is still evidence that the offer is in progress - and a reader
+// that dropped it would show a deal that already has a match as takeable.
+func TestBookMatchedOfferStaysMatchedWithoutTheTake(t *testing.T) {
+	f := buildStateFixture(t)
+	match := matchFor(t, f)
+
+	cases := []struct {
+		name   string
+		events []event.Event
+	}{
+		{"without the take", []event.Event{f.offerEvent, match}},
+		{"with the take", []event.Event{f.offerEvent, f.takeEvent, match}},
+	}
+
+	for _, test := range cases {
+		entries := bookAt(t, test.events)
+
+		if len(entries) != 1 || entries[0].State != StateInProgress {
+			t.Fatalf("%s: entries = %+v, want one IN PROGRESS", test.name, entries)
+		}
+
+		if entries[0].MatchID != match.ID {
+			t.Fatalf("%s: match id = %q, want %q", test.name, entries[0].MatchID, match.ID)
+		}
+
+		if entries[0].Takeable() {
+			t.Fatalf("%s: a matched offer was still takeable", test.name)
+		}
+	}
+
+	// The narrower statement is still checked against the offer: a maker-signed match
+	// that restates different terms is not evidence of anything, take or no take.
+	mangled := resealMatch(t, match, maker(t), f.offer.DealID, func(message map[string]any) {
+		message["btc_sats"] = 30_000
+	})
+
+	entries := bookAt(t, []event.Event{f.offerEvent, mangled})
+
+	if len(entries) != 1 || entries[0].State != StatePending || !entries[0].Takeable() {
+		t.Fatalf("an inconsistent match without the take produced %+v", entries)
+	}
+}
+
 // TestBookCancelledOfferIsHidden: a valid cancellation settles the offer, names the
 // event that did it, and removes it from the open list.
 func TestBookCancelledOfferIsHidden(t *testing.T) {
@@ -249,38 +294,43 @@ func TestBookIgnoresEvidenceAboutNothing(t *testing.T) {
 }
 
 // TestMarketFiltersSizesEvidenceGenerously: offers are asked for at the caller's limit,
-// but cancellations and matches at least at 100, because a window sized for offers would
-// hide the events that settle them.
+// but cancellations, matches and takes at least at 100, because a window sized for
+// offers would hide the events that settle and explain them.
 func TestMarketFiltersSizesEvidenceGenerously(t *testing.T) {
 	small := MarketFilters(5)
 
 	//
-	// Six filters: three addressable kinds and, while the migration's dual read is
-	// on, the three pre-v2 topics as well. The addressable reads come first so that a
+	// Eight filters: four addressable kinds and, while the migration's dual read is
+	// on, the four pre-v2 topics as well. The addressable reads come first so that a
 	// relay which honours a limit sees the current shape before the legacy one.
 	//
-	if len(small) != 6 {
-		t.Fatalf("filters = %d, want 6", len(small))
+	if len(small) != 8 {
+		t.Fatalf("filters = %d, want 8", len(small))
 	}
 
 	if small[0].Limit != 5 {
 		t.Fatalf("offer limit = %d, want 5", small[0].Limit)
 	}
 
-	if small[1].Limit != 100 || small[2].Limit != 100 {
-		t.Fatalf("evidence limits = %d, %d, want 100", small[1].Limit, small[2].Limit)
+	if small[1].Limit != 100 || small[2].Limit != 100 || small[3].Limit != 100 {
+		t.Fatalf("evidence limits = %d, %d, %d, want 100",
+			small[1].Limit, small[2].Limit, small[3].Limit)
 	}
 
 	if small[0].Kinds[0] != int(event.KindMarketOffer) ||
 		small[1].Kinds[0] != int(event.KindMarketCancel) ||
-		small[2].Kinds[0] != int(event.KindMarketMatch) {
-		t.Fatalf("kinds = %v %v %v", small[0].Kinds, small[1].Kinds, small[2].Kinds)
+		small[2].Kinds[0] != int(event.KindMarketMatch) ||
+		small[3].Kinds[0] != int(event.KindMarketTake) {
+		t.Fatalf("kinds = %v %v %v %v",
+			small[0].Kinds, small[1].Kinds, small[2].Kinds, small[3].Kinds)
 	}
 
-	if small[3].Topics[0] != MarketTag ||
-		small[4].Topics[0] != CancelTag ||
-		small[5].Topics[0] != MatchTag {
-		t.Fatalf("topics = %v %v %v", small[3].Topics, small[4].Topics, small[5].Topics)
+	if small[4].Topics[0] != MarketTag ||
+		small[5].Topics[0] != CancelTag ||
+		small[6].Topics[0] != MatchTag ||
+		small[7].Topics[0] != TakeTag {
+		t.Fatalf("topics = %v %v %v %v",
+			small[4].Topics, small[5].Topics, small[6].Topics, small[7].Topics)
 	}
 
 	large := MarketFilters(100)

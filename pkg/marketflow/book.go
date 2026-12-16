@@ -192,10 +192,12 @@ func OpenOffers(entries []Entry) []Entry {
 
 // MarketFilters are the subscriptions one canonical market read issues.
 //
-// Cancellations and matches are asked for in larger numbers than offers, and that is
-// not a tuning choice: they are the evidence that settles offers, so a window sized for
-// advertisements would routinely hide the events that make one in-progress or canceled.
-// The reference sizes them the same way.
+// Cancellations, matches and takes are asked for in larger numbers than offers, and that
+// is not a tuning choice: they are the evidence that settles offers, so a window sized
+// for advertisements would routinely hide the events that make one in-progress or
+// canceled. The take matters even when the match is present, because the full check of
+// a match binds it to the take it names; reading only the match would leave that check
+// with nothing to compare. The reference sizes them the same way.
 func MarketFilters(limit int) []nostr.Filter {
 	if limit <= 0 {
 		limit = 50
@@ -211,6 +213,7 @@ func MarketFilters(limit int) []nostr.Filter {
 		{Kinds: []int{int(event.KindMarketOffer)}, Limit: limit},
 		{Kinds: []int{int(event.KindMarketCancel)}, Limit: evidence},
 		{Kinds: []int{int(event.KindMarketMatch)}, Limit: evidence},
+		{Kinds: []int{int(event.KindMarketTake)}, Limit: evidence},
 	}
 
 	if event.DualRead {
@@ -218,6 +221,7 @@ func MarketFilters(limit int) []nostr.Filter {
 			nostr.Filter{Kinds: []int{int(event.KindTextNote)}, Topics: []string{MarketTag}, Limit: limit},
 			nostr.Filter{Kinds: []int{int(event.KindTextNote)}, Topics: []string{CancelTag}, Limit: evidence},
 			nostr.Filter{Kinds: []int{int(event.KindTextNote)}, Topics: []string{MatchTag}, Limit: evidence},
+			nostr.Filter{Kinds: []int{int(event.KindTextNote)}, Topics: []string{TakeTag}, Limit: evidence},
 		)
 	}
 

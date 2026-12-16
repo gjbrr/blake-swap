@@ -2,6 +2,8 @@ package chainarchive
 
 import (
 	"bytes"
+	"encoding/binary"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -214,5 +216,47 @@ func TestVerifyRefusesABrokenChain(t *testing.T) {
 
 	if err := skipped.Verify(); err == nil {
 		t.Fatal("a height gap verified")
+	}
+}
+
+// TestDecodeDoesNotReserveAnUntrustedCount: the count is read before a single record is,
+// so allocating it in full lets an eighty-byte file reserve hundreds of megabytes before
+// the first read fails.
+func TestDecodeDoesNotReserveAnUntrustedCount(t *testing.T) {
+	store, _ := fixture(t)
+
+	snapshot, err := Capture("btc", "regtest", store)
+
+	if err != nil {
+		t.Fatalf("capture: %v", err)
+	}
+
+	var encoded bytes.Buffer
+
+	if err := snapshot.Encode(&encoded); err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+
+	raw := encoded.Bytes()
+
+	offset := 8 + 2 + 3 + 2 + 7 + 4 + 32 + 4 + 32
+
+	binary.BigEndian.PutUint32(raw[offset:offset+4], MaxHeaders)
+
+	truncated := raw[:offset+4]
+
+	var before, after runtime.MemStats
+
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+
+	if _, err := Decode(bytes.NewReader(truncated)); err == nil {
+		t.Fatal("a count with no records decoded")
+	}
+
+	runtime.ReadMemStats(&after)
+
+	if used := after.TotalAlloc - before.TotalAlloc; used > 8<<20 {
+		t.Fatalf("decode reserved %d bytes for a count with no records", used)
 	}
 }

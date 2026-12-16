@@ -465,7 +465,7 @@ func Decode(r io.Reader) (*Snapshot, error) {
 		return nil, err
 	}
 
-	snapshot.Headers = make([]Header, 0, count)
+	snapshot.Headers = make([]Header, 0, decodePrealloc(count))
 
 	for index := 0; index < count; index++ {
 		var height uint32
@@ -489,7 +489,7 @@ func Decode(r io.Reader) (*Snapshot, error) {
 		return nil, err
 	}
 
-	snapshot.FilterHeaders = make([]FilterHeader, 0, count)
+	snapshot.FilterHeaders = make([]FilterHeader, 0, decodePrealloc(count))
 
 	for index := 0; index < count; index++ {
 		var header FilterHeader
@@ -515,7 +515,7 @@ func Decode(r io.Reader) (*Snapshot, error) {
 		return nil, err
 	}
 
-	snapshot.Filters = make([]Filter, 0, count)
+	snapshot.Filters = make([]Filter, 0, decodePrealloc(count))
 
 	for index := 0; index < count; index++ {
 		var (
@@ -619,6 +619,22 @@ func readBytes(r io.Reader, limit int) ([]byte, error) {
 
 	return buffer, nil
 }
+
+// decodePrealloc bounds the capacity a count may reserve up front.
+//
+// The count is read before a single record is, so allocating it in full lets an
+// eighty-byte file reserve hundreds of megabytes and fail on the first read. The slice
+// still grows to the real count; it just has to prove the records exist as it does.
+func decodePrealloc(count int) int {
+	if count > decodePreallocRecords {
+		return decodePreallocRecords
+	}
+
+	return count
+}
+
+// decodePreallocRecords is how many records one slice may reserve before any is read.
+const decodePreallocRecords = 1024
 
 func readCount(r io.Reader, limit int) (int, error) {
 	var count uint32

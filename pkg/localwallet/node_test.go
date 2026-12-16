@@ -36,6 +36,8 @@ type fakeWallet struct {
 	watched      []byte
 	rewoundTo    uint32
 	rewoundChain string
+	rewinds      int
+	rewindErr    error
 }
 
 func (f *fakeWallet) Height(context.Context, string) (int64, error) { return f.height, nil }
@@ -65,8 +67,9 @@ func (f *fakeWallet) Watch(_ context.Context, _ string, script []byte) error {
 
 func (f *fakeWallet) Rewind(_ context.Context, chainName string, height uint32) error {
 	f.rewoundChain, f.rewoundTo = chainName, height
+	f.rewinds++
 
-	return nil
+	return f.rewindErr
 }
 
 func (f *fakeWallet) SignPSBT(_ context.Context, _ string, _ []byte, policy Policy) ([]byte, int, error) {
@@ -348,4 +351,95 @@ func TestListTransactionsIncludesSends(t *testing.T) {
 	}
 
 	t.Fatal("no send entry was listed")
+}
+
+// recoveryDescriptor is a contract descriptor a recovery import restores: the
+// wallet has not watched this script before, and its funding may already be in a
+// scanned block.
+func recoveryDescriptor(t *testing.T) string {
+	t.Helper()
+
+	const (
+		hash  = "0000000000000000000000000000000000000000000000000000000000000002"
+		alice = "03a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd"
+		bob   = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+	)
+
+	bond := htlc.Bond{
+		SecretHash: hash, BlakeBobPub: bob, BlakeAlicePub: alice,
+		BTCAlicePub: alice, BTCBobPub: bob, BlakeTimeout: 600, BTCTimeout: 500,
+	}
+
+	descriptor, err := bond.Descriptor(htlc.BTC)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return descriptor
+}
+
+// TestImportDescriptorRewindsWithoutAnAnchor: a recovery import of a swap whose
+// record carries no scan anchor arrives with no height, and that restored record
+// is exactly the case where the funding block was scanned before the watch
+// existed. Skipping the rewind leaves the match marker in place, so the funding
+// is never rescanned and the engine funds a second HTLC.
+func TestImportDescriptorRewindsWithoutAnAnchor(t *testing.T) {
+	node, wallet := adapter(t)
+
+	result, err := node.Bind("btc").ImportDescriptor(
+		context.Background(), recoveryDescriptor(t), chain.ImportWhen{Unix: 1_700_000_000},
+	)
+
+	if err != nil || !result.Success {
+		t.Fatalf("ImportDescriptor = %+v, %v", result, err)
+	}
+
+	if wallet.rewinds != 1 {
+		t.Fatalf("a recovery import with no height rewound %d times, want one", wallet.rewinds)
+	}
+
+	if wallet.rewoundChain != "btc" || wallet.rewoundTo != 0 {
+		t.Fatalf("rewind = %q at %d, want btc from the beginning", wallet.rewoundChain, wallet.rewoundTo)
+	}
+}
+
+// TestImportDescriptorDoesNotRewindForANewWatch: a descriptor imported before
+// its funding describes outputs that do not exist yet, so there is nothing to
+// rescan; forcing one would hold the wallet lock for the whole chain on every
+// funding.
+func TestImportDescriptorDoesNotRewindForANewWatch(t *testing.T) {
+	node, wallet := adapter(t)
+
+	result, err := node.Bind("btc").ImportDescriptor(
+		context.Background(), recoveryDescriptor(t), chain.ImportNow(),
+	)
+
+	if err != nil || !result.Success {
+		t.Fatalf("ImportDescriptor = %+v, %v", result, err)
+	}
+
+	if wallet.rewinds != 0 {
+		t.Fatalf("a pre-funding import rewound %d times, want none", wallet.rewinds)
+	}
+}
+
+// TestImportDescriptorFailsWhenTheRewindFails: an import whose rewind failed has
+// not made the funding visible, so reporting Success is a lie the recovery path
+// would act on.
+func TestImportDescriptorFailsWhenTheRewindFails(t *testing.T) {
+	node, wallet := adapter(t)
+	wallet.rewindErr = errors.New("store is read-only")
+
+	result, err := node.Bind("btc").ImportDescriptor(
+		context.Background(), recoveryDescriptor(t), chain.ImportWhen{Unix: 1_700_000_000},
+	)
+
+	if err == nil {
+		t.Fatalf("ImportDescriptor = %+v after a failed rewind, want an error", result)
+	}
+
+	if result != nil {
+		t.Fatalf("ImportDescriptor reported %+v after a failed rewind", result)
+	}
 }

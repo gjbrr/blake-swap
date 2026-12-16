@@ -342,10 +342,19 @@ func (w *boundWallet) ImportDescriptor(
 	}
 
 	// The funding block may already have been scanned for the wallet's own
-	// coins. The height the import carries is where the next scan must start
-	// again, or the HTLC output in that block is never read.
-	if when.Height > 0 {
-		if err := w.node.Wallet.Rewind(ctx, w.node.Chain.Name(), uint32(when.Height)); err != nil {
+	// coins. Any import that is not "now" is restoring history, and the watch
+	// is what makes the HTLC output visible: the scan must start again from the
+	// import's height, or from the beginning when the record carries no anchor.
+	// Skipping the rewind leaves the marker in place, so the block is never
+	// rescanned and the engine funds a second HTLC.
+	if !when.Now {
+		height := uint32(0)
+
+		if when.Height > 0 {
+			height = uint32(when.Height)
+		}
+
+		if err := w.node.Wallet.Rewind(ctx, w.node.Chain.Name(), height); err != nil {
 			return nil, fmt.Errorf("localwallet: importdescriptors: %w", err)
 		}
 	}

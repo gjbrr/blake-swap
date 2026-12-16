@@ -12,11 +12,27 @@ import (
 	"git.smesh.lol/tinywallet/pkg/bech32"
 	"git.smesh.lol/tinywallet/pkg/domain"
 	"git.smesh.lol/tinywallet/pkg/tx"
+	"git.smesh.lol/tinywallet/pkg/utxo"
 
 	"github.com/gjbrr/blake-swap/pkg/amount"
 	"github.com/gjbrr/blake-swap/pkg/chain"
 	"github.com/gjbrr/blake-swap/pkg/decimal"
 )
+
+// Tables is the part of the wallet's store the light reader reads: the coins it
+// may spend, the heights its watched scripts matched, and the journal of what it
+// sent. It is an interface so the reader's recovery paths can be tested without a
+// browser or a wasm module.
+type Tables interface {
+	// SentTx reads one transaction the wallet broadcast.
+	SentTx(chain, txid string) (domain.Sent, error)
+	// SpendableOn lists one chain's spendable coins.
+	SpendableOn(chain string) ([]utxo.Coin, error)
+	// Matches lists the heights whose blocks mention the wallet's scripts.
+	Matches(chain string) []uint32
+	// RecordSent journals a transaction the wallet broadcast.
+	RecordSent(sent domain.Sent) error
+}
 
 // LightChain is the localwallet.Chain backed by the tinywallet domain and its
 // chain client. It is what the head worker uses so the swap engine never opens
@@ -33,8 +49,8 @@ type LightChain struct {
 	HRP string
 	// Client is the domain's chain reader.
 	Client domain.Chain
-	// Wallet is the tinywallet domain holding the UTXO and send tables.
-	Wallet *domain.Domain
+	// Wallet is the tinywallet domain holding the UTXO, match and send tables.
+	Wallet Tables
 	// WalletName selects the chain inside the domain.
 	WalletName string
 	// FeeRate is the fixed sat/vB estimate. A zero value means 1 sat/vB.
@@ -223,7 +239,25 @@ func (l *LightChain) RawTx(_ context.Context, txid, blockHash string) (*chain.Tx
 				decoded.Confirmations = int64(l.tip()) - int64(sent.Height) + 1
 			}
 		} else if blockHash != "" {
-			decoded.BlockHash = blockHash
+			// The journal has the bytes but not the height. The caller names the
+			// block; the walk back from the tip finds its height, and the height
+			// is persisted so the next call need not walk.
+			height, ok, err := l.heightOf(blockHash)
+
+			if err != nil {
+				return nil, err
+			}
+
+			if ok {
+				sent.Height = height
+
+				if err := l.Wallet.RecordSent(sent); err != nil {
+					return nil, err
+				}
+
+				decoded.BlockHash = blockHash
+				decoded.Confirmations = int64(l.tip()) - int64(height) + 1
+			}
 		} else {
 			// The wallet sent it, but the domain has not recorded the height
 			// yet. The caller needs the verified block, which is at the tip.
@@ -351,6 +385,80 @@ func spentScanFrom(coinHeight, tip uint32) uint32 {
 	return coinHeight
 }
 
+// fallbackScanBlocks bounds the backward scan for an output the wallet has no
+// match marker for.
+//
+// A watched script is matched before its block is scanned, so the missing marker
+// is the unusual case: a store that lost them, or an import that has not synced.
+// The bound is a day of blocks, long enough for the funding a recovery reads and
+// short enough that the scan cannot walk the whole chain.
+const fallbackScanBlocks = 288
+
+// journalLookupBlocks bounds the walk that resolves a sent transaction's height
+// from a block hash.
+//
+// A settlement that was just mined is at the tip, so the walk is short. A
+// settlement older than the bound has a journaled height by the time it is read,
+// which is what the persisted height makes true.
+const journalLookupBlocks = 288
+
+// fallbackHeights is the heights to read for an output that is not in the coin
+// table.
+//
+// The match markers answer the question exactly: a marker at height H says the
+// watched script appears in block H, and the funding output is in that block.
+// They are tried newest first because the output the observer just discovered is
+// the one being asked about. Without a marker there is nothing to narrow the
+// search with, so the scan walks back from the tip by fallbackScanBlocks.
+func (l *LightChain) fallbackHeights(tip uint32) []uint32 {
+	matches := l.Wallet.Matches(l.WalletName)
+	heights := make([]uint32, 0, len(matches))
+
+	for index := len(matches) - 1; index >= 0; index-- {
+		if matches[index] > 0 && matches[index] <= tip {
+			heights = append(heights, matches[index])
+		}
+	}
+
+	if len(heights) > 0 {
+		return heights
+	}
+
+	from := uint32(1)
+
+	if tip > fallbackScanBlocks {
+		from = tip - fallbackScanBlocks + 1
+	}
+
+	heights = make([]uint32, 0, int(tip-from)+1)
+
+	for height := tip; height >= from; height-- {
+		heights = append(heights, height)
+	}
+
+	return heights
+}
+
+// heightOf finds the height of a block by its hash, walking back from the tip.
+func (l *LightChain) heightOf(hash string) (uint32, bool, error) {
+	tip := l.tip()
+
+	for height := tip; height > 0 && tip-height < journalLookupBlocks; height-- {
+		parsed, err := l.block(height)
+
+		if err != nil {
+			// A block that cannot be read is not a block without the hash.
+			return 0, false, err
+		}
+
+		if strings.EqualFold(printHash(parsed.Hash), hash) {
+			return height, true, nil
+		}
+	}
+
+	return 0, false, nil
+}
+
 func (l *LightChain) TxOut(_ context.Context, txid string, vout int64) (*chain.TxOut, error) {
 	coins, err := l.Wallet.SpendableOn(l.WalletName)
 
@@ -399,13 +507,19 @@ func (l *LightChain) TxOut(_ context.Context, txid string, vout int64) (*chain.T
 
 	// A counterparty's funding output is not in this wallet's coin table until
 	// the contract is watched. Read it from the verified blocks instead.
+	//
+	// The watched script was matched before its block was scanned, so the match
+	// markers name every height that can hold the transaction. A fixed window
+	// from the tip missed a funding older than the window and left the observer
+	// with the money locked.
 	tip := l.tip()
 
-	for height := tip; height > 0 && height+20 > tip; height-- {
+	for _, height := range l.fallbackHeights(tip) {
 		parsed, err := l.block(height)
 
 		if err != nil {
-			continue
+			// A block that cannot be read is not a block without the output.
+			return nil, err
 		}
 
 		for _, raw := range parsed.Transactions {
@@ -463,7 +577,9 @@ func (l *LightChain) spentIn(txid string, vout int64, from, tip uint32) (bool, e
 		later, err := l.block(scan)
 
 		if err != nil {
-			continue
+			// A failed read is not the absence of a spend: the caller must
+			// hear it rather than see the coin reported unspent.
+			return false, err
 		}
 
 		for _, laterRaw := range later.Transactions {
@@ -539,7 +655,26 @@ func (l *LightChain) SendRaw(_ context.Context, hexTx string) (string, error) {
 		)
 	}
 
-	return decoded.TxIDHex()
+	txid, err := decoded.TxIDHex()
+
+	if err != nil {
+		return "", fmt.Errorf("%s: broadcast accepted but the txid cannot be read: %w", l.ChainName, err)
+	}
+
+	// A settlement this wallet broadcast is not in anyone's node wallet, so the
+	// journal is the only place recovery can find it. The height is not known
+	// yet; RawTx resolves and persists it once a block names it. Address, amount
+	// and vout stay zero so a payment match cannot mistake a settlement for a
+	// funding.
+	if err := l.Wallet.RecordSent(domain.Sent{
+		Chain: l.WalletName,
+		TxID:  txid,
+		Hex:   strings.TrimSpace(hexTx),
+	}); err != nil {
+		return "", fmt.Errorf("%s: broadcast accepted but the send cannot be journaled: %w", l.ChainName, err)
+	}
+
+	return txid, nil
 }
 
 func (l *LightChain) CreateRawTransaction(context.Context, []chain.Outpoint, map[string]decimal.Dec) (string, error) {

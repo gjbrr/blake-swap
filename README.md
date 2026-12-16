@@ -93,8 +93,9 @@ are in [`docs/NOSTRINO_PULL.md`](docs/NOSTRINO_PULL.md).
 > still refused in wasm (`pkg/chain/nodewallet_js.go`), and the fund/claim path through the
 > browser has not been re-verified end to end. The dev proxy binds loopback and refuses a wider
 > address unless `-allow-remote` is passed. What is open is in
-> [`docs/AUDIT_2026-11-20.md`](docs/AUDIT_2026-11-20.md), and again at `77a3b43` in
-> [`docs/AUDIT_2026-12-09.md`](docs/AUDIT_2026-12-09.md). The strict
+> [`docs/AUDIT_2026-11-20.md`](docs/AUDIT_2026-11-20.md), again at `77a3b43` in
+> [`docs/AUDIT_2026-12-09.md`](docs/AUDIT_2026-12-09.md), and again at `590fb89` in
+> [`docs/AUDIT_2026-12-16.md`](docs/AUDIT_2026-12-16.md). The strict
 > fork-native UTXO rule — and why the current CLI does not yet enforce it — is
 > in [`docs/FORK_NATIVE.md`](docs/FORK_NATIVE.md).
 

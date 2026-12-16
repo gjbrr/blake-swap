@@ -77,6 +77,11 @@ filter against the hash its header chain commits to, so an event from a stranger
 verification, not on its author. The kinds stay whitelisted so the relay is not a general note
 store.
 
+Blossom is off on this relay: `ORLY_BLOSSOM_ENABLED=false` in `/etc/orly/swaprelay.env` and the
+startup log carries `Blossom server is nil, routes not registered`. orly enables the blob store by
+default, which turns any relay into an open upload target; the swap relay has no media to serve.
+`/blossom` and `/<hash>` are answered by the web app's catch-all, not by a blob handler.
+
 ## Chain sources
 
 The sidecar fills from one of two source classes, configured per unit:

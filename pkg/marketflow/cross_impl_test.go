@@ -3,6 +3,7 @@
 package marketflow_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -236,12 +237,33 @@ func rigEnv(t *testing.T, extra ...string) []string {
 		t.Skipf("rig-env.json is unreadable: %v", err)
 	}
 
+	//
+	// A rig-env.json outlives the nodes it names: a machine that ran the rig
+	// last month still has the file. Probing keeps that a skip rather than a
+	// failure about a socket nobody opened.
+	//
+	if !rigAnswers(env.BTCCLI, env.BTCDatadir) {
+		t.Skipf("the rig at %s is not running", root)
+	}
+
 	return append([]string{
 		"BLAKE_SWAP_BTC_DATADIR=" + env.BTCDatadir,
 		"BLAKE_SWAP_BLAKE_DATADIR=" + env.BlakeDatadir,
 		"BLAKE_SWAP_BTC_CLI=" + env.BTCCLI,
 		"BLAKE_SWAP_BLAKE_CLI=" + env.BlakeCLI,
 	}, extra...)
+}
+
+// rigAnswers reports whether the rig a configuration names is actually running.
+func rigAnswers(cli, datadir string) bool {
+	if cli == "" {
+		return false
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	return exec.CommandContext(ctx, cli, "-datadir="+datadir, "getblockcount").Run() == nil
 }
 
 // TestGoMatchIsRefusedByThePreV2Reference has the reference meet a Go-built match:

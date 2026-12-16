@@ -40,6 +40,16 @@ func (e *Engine) Reconcile(ctx context.Context, swapID string) (*reconcile.Repor
 	}
 
 	//
+	// A scan over confirmed blocks proves "no confirmed funding", not "no funding".
+	// A light client cannot enumerate a mempool, so the recorded funding intent is
+	// the only evidence that money may already be in flight. Without this the table
+	// reads an in-flight funding as absent and recommends paying the same contract
+	// again.
+	//
+	blake = e.pendingIntent(ctx, swap, chain.Blake, blake)
+	btc = e.pendingIntent(ctx, swap, chain.BTC, btc)
+
+	//
 	// A negotiation that is not ready is reported without asking the chains anything:
 	// the reference does the same, and the reason is not only cost. "We did not look"
 	// and "we looked and found nothing" are different facts, and a report that
@@ -95,6 +105,29 @@ func (e *Engine) Reconcile(ctx context.Context, swapID string) (*reconcile.Repor
 	_ = role
 
 	return &report, nil
+}
+
+// pendingIntent marks an absent leg as pending when a funding intent names a broadcast.
+func (e *Engine) pendingIntent(
+	ctx context.Context, swap *model.Swap, ch chain.Chain, observation reconcile.Observation,
+) reconcile.Observation {
+	if observation.Status != reconcile.Absent || e.Intents == nil {
+		return observation
+	}
+
+	intent, found, err := fund.ReadIntent(ctx, e.Intents, swap.SwapID, ch)
+
+	if err != nil || !found || intent.TxID == "" {
+		return observation
+	}
+
+	observation.Status = reconcile.Pending
+	observation.Reason = fmt.Sprintf(
+		"funding intent %s is recorded for %s but the transaction is not confirmed",
+		intent.TxID, ch,
+	)
+
+	return observation
 }
 
 // Next reports the one action the engine recommends right now.
@@ -155,6 +188,26 @@ func (e *Engine) Resume(ctx context.Context, swapID string) (*ResumeResult, erro
 		result.Performed = true
 		result.TxID = funded.TxID
 		result.State = funded.State
+
+		return result, nil
+
+	//
+	// A sync is a chain read that advances the record; it moves no money, so it is
+	// safe to perform without an operator. It is also the only action that can
+	// leave a state the decision table refuses to act on: without these two cases
+	// resume reports "no automatic action" for the one recommendation it is meant
+	// to carry out.
+	//
+	case reconcile.ActionSyncFunding, reconcile.ActionSyncSettlement:
+		synced, err := e.syncFor(ctx, swapID, report.NextAction)
+
+		if err != nil {
+			return result, err
+		}
+
+		result.Performed = true
+		result.Recovered = synced.Recovered
+		result.State = synced.End
 
 		return result, nil
 	case reconcile.ActionClaimBTC:
@@ -231,6 +284,19 @@ type ResumeResult struct {
 	Performed bool
 	TxID      string
 	State     state.State
+	// Recovered lists the stages a sync recovered, in order.
+	Recovered []string
+}
+
+// syncFor runs the sync command one recommendation names.
+func (e *Engine) syncFor(
+	ctx context.Context, swapID string, action reconcile.Action,
+) (*SyncResult, error) {
+	if action == reconcile.ActionSyncSettlement {
+		return e.SyncSettlement(ctx, swapID)
+	}
+
+	return e.SyncFunding(ctx, swapID)
 }
 
 // WatchHTLC records this swap's HTLC in the watch-only wallet.

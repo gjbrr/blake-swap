@@ -150,7 +150,7 @@ func (e *Engine) AnnounceBTCCLaimed(ctx context.Context, swapID string) (*Announ
 		return nil, fmt.Errorf("Alice has no BTC claim blockhash")
 	}
 
-	return e.announceSettlement(ctx, swap, "btc-claimed", htlc.Claim)
+	return e.announceSettlement(ctx, swap, chain.BTC, "btc-claimed", htlc.Claim)
 }
 
 // ReceiveBTCCLaimed consumes Alice's claim as Bob.
@@ -202,7 +202,7 @@ func (e *Engine) AnnounceBlakeClaimed(ctx context.Context, swapID string) (*Anno
 		return nil, fmt.Errorf("Bob has no BLAKE claim blockhash")
 	}
 
-	return e.announceSettlement(ctx, swap, "blake-claimed", htlc.Claim)
+	return e.announceSettlement(ctx, swap, chain.Blake, "blake-claimed", htlc.Claim)
 }
 
 // ReceiveBlakeClaimed consumes Bob's BLAKE claim as Alice.
@@ -246,7 +246,7 @@ func (e *Engine) AnnounceBTCRefunded(ctx context.Context, swapID string) (*Annou
 		return nil, fmt.Errorf("Bob has no BTC refund blockhash")
 	}
 
-	return e.announceSettlement(ctx, swap, "btc-refunded", htlc.Refund)
+	return e.announceSettlement(ctx, swap, chain.BTC, "btc-refunded", htlc.Refund)
 }
 
 // ReceiveBTCRefunded consumes Bob's refund as Alice.
@@ -271,7 +271,7 @@ func (e *Engine) ReceiveBTCRefunded(ctx context.Context, swapID string) (*Announ
 // The body comes from the same builder the browser worker uses, so a settlement
 // announcement cannot be assembled twice and drift.
 func (e *Engine) announceSettlement(
-	ctx context.Context, swap *model.Swap, kind string, branch htlc.Branch,
+	ctx context.Context, swap *model.Swap, ch chain.Chain, kind string, branch htlc.Branch,
 ) (*Announcement, error) {
 	body, err := MessageBody(swap, kind)
 
@@ -290,7 +290,7 @@ func (e *Engine) announceSettlement(
 	}
 
 	return &Announcement{
-		Kind: kind, TxID: settlementTxID(swap, chain.BTC, branch),
+		Kind: kind, TxID: settlementTxID(swap, ch, branch),
 		Branch: branch, Location: location, State: swap.State,
 	}, nil
 }

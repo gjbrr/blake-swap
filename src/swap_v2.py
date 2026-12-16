@@ -902,6 +902,17 @@ class Swap:
     blake_timeout_window_seconds: int | None = None
     bob_recovery_seconds: int | None = None
 
+    # The instant the current timeout plan was built. The windows above are
+    # measured from here, and a refresh moves it. `created_at` is when the
+    # swap record was made, which a refresh does not move.
+    timeout_plan_started_at: int | None = None
+
+    # The minimum windows this participant measured when it accepted the
+    # offer. Local policy: a funding re-measures against the current tips and
+    # refuses when one no longer holds.
+    required_btc_window_seconds: int | None = None
+    required_recovery_seconds: int | None = None
+
     # Local blockchain scan anchors captured before either
     # funding action can legitimately occur. These are local
     # recovery hints, not counterparty-authorized facts.

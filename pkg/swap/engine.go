@@ -143,14 +143,27 @@ type SettlementSettings struct {
 type FundingSettings struct {
 	// FeeRate is an explicit feerate in sat/vB. It outranks the estimator.
 	FeeRate *decimal.Dec
-	// FeeTargetBlocks is the estimator's confirmation target.
-	FeeTargetBlocks int64
+	// FeeTargetBlocksBTC and FeeTargetBlocksBlake are the estimator's
+	// confirmation targets, one per chain: a funding on each leg is priced
+	// against that chain's own fee market, and the two knobs are separate
+	// because a fast fork block and a slow Bitcoin block are not the same wait.
+	FeeTargetBlocksBTC   int64
+	FeeTargetBlocksBlake int64
 	// FeeMultiplier scales the estimator's answer.
 	FeeMultiplier *decimal.Dec
 	// MinFeeRate is the wallet-construction floor (Bitcoin Core needs 1 sat/vB).
 	MinFeeRate *decimal.Dec
 	// AutoMine mines blocks after broadcasting. It exists for the regtest rig.
 	AutoMine int64
+}
+
+// feeTargetBlocks is the estimator's confirmation target for one chain.
+func (f FundingSettings) feeTargetBlocks(ch chain.Chain) int64 {
+	if ch == chain.BTC {
+		return f.FeeTargetBlocksBTC
+	}
+
+	return f.FeeTargetBlocksBlake
 }
 
 // Identity is the local Nostr identity the engine signs with.

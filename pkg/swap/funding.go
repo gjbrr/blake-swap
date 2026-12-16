@@ -10,6 +10,7 @@ import (
 	"github.com/gjbrr/blake-swap/pkg/fund"
 	"github.com/gjbrr/blake-swap/pkg/model"
 	"github.com/gjbrr/blake-swap/pkg/state"
+	"github.com/gjbrr/blake-swap/pkg/timeout"
 )
 
 // Identity derivation and the role guard.
@@ -135,12 +136,76 @@ func (e *Engine) fundOptions(ch chain.Chain) fund.Options {
 		SkipWatchOnly:   e.SkipWatchOnly,
 		Native:          native,
 		FeeRate:         e.Funding.FeeRate,
-		FeeTargetBlocks: e.Funding.FeeTargetBlocks,
+		FeeTargetBlocks: e.Funding.feeTargetBlocks(ch),
 		FeeMultiplier:   e.Funding.FeeMultiplier,
 		MinFeeRate:      e.Funding.MinFeeRate,
 		AutoMine:        e.Funding.AutoMine,
 		Intents:         e.Intents,
 	}
+}
+
+// requireFundingWindow re-measures the trade against the current tips before money moves.
+//
+// The windows were validated against the chain at the moment the offer was accepted.
+// That is a statement about the tips at that moment: a participant can return days later
+// with one chain advanced and the other stalled, and the cross-chain recovery gap that
+// made the trade safe is gone. Funding against it is the trade the policy says must not
+// be taken, so the accept path's arithmetic is run again here, with the policy minimums.
+//
+// A record from before the timeout policy carries no windows. Nothing can be re-measured
+// against it, and the accept path cannot have created one: an offer without the window
+// fields is refused there.
+func (e *Engine) requireFundingWindow(ctx context.Context, swap *model.Swap) error {
+	if swap.BTCTimeoutWindowSeconds == nil || swap.BlakeTimeoutWindowSeconds == nil ||
+		swap.BobRecoverySeconds == nil {
+		return nil
+	}
+
+	if e.BTC == nil || e.Blake == nil {
+		return fmt.Errorf("the engine needs both chain nodes")
+	}
+
+	btcHeight, err := e.BTC.Height(ctx)
+
+	if err != nil {
+		return err
+	}
+
+	blakeHeight, err := e.Blake.Height(ctx)
+
+	if err != nil {
+		return err
+	}
+
+	policy := timeout.DefaultPolicy()
+
+	minimum, err := timeout.BuildPlan(btcHeight, blakeHeight, policy)
+
+	if err != nil {
+		return err
+	}
+
+	btcRemaining := (swap.BTCTimeout - btcHeight) * int64(policy.BTCBlockSeconds)
+	blakeRemaining := (swap.BlakeTimeout - blakeHeight) * int64(policy.BlakeBlockSeconds)
+
+	if btcRemaining < minimum.BTCWindowSeconds {
+		return fmt.Errorf(
+			"SECURITY FAILURE: the Bitcoin timeout leaves %d seconds, below the "+
+				"%d-second window this trade requires; refusing to fund. Run "+
+				"refresh-timeouts to build a fresh plan",
+			btcRemaining, minimum.BTCWindowSeconds,
+		)
+	}
+
+	if gap := blakeRemaining - btcRemaining; gap < minimum.BobRecoverySeconds {
+		return fmt.Errorf(
+			"SECURITY FAILURE: the cross-chain recovery gap is %d seconds, below the "+
+				"%d-second minimum; refusing to fund. Run refresh-timeouts to build a "+
+				"fresh plan", gap, minimum.BobRecoverySeconds,
+		)
+	}
+
+	return nil
 }
 
 // FundBlake puts Alice's BLAKE HTLC on the chain.
@@ -166,6 +231,10 @@ func (e *Engine) FundBlake(ctx context.Context, swapID string) (*FundingResult, 
 
 	if e.Blake == nil {
 		return nil, fmt.Errorf("the engine has no BLAKE node")
+	}
+
+	if err := e.requireFundingWindow(ctx, swap); err != nil {
+		return nil, err
 	}
 
 	receipt, err := fund.Fund(ctx, e.Blake, swap, chain.Blake, e.fundOptions(chain.Blake))
@@ -199,7 +268,7 @@ func (e *Engine) FundBlake(ctx context.Context, swapID string) (*FundingResult, 
 		Watch:           receipt.Watch,
 		FeeRate:         receipt.FeeRate,
 		FeeSource:       receipt.FeeSource,
-		FeeTargetBlocks: e.Funding.FeeTargetBlocks,
+		FeeTargetBlocks: e.Funding.feeTargetBlocks(chain.Blake),
 		State:           swap.State,
 	}
 
@@ -267,6 +336,10 @@ func (e *Engine) FundBTC(ctx context.Context, swapID string) (*FundingResult, er
 		return nil, fmt.Errorf("the BLAKE contract is not acceptable: %w", err)
 	}
 
+	if err := e.requireFundingWindow(ctx, swap); err != nil {
+		return nil, err
+	}
+
 	receipt, err := fund.Fund(ctx, e.BTC, swap, chain.BTC, e.fundOptions(chain.BTC))
 
 	if err != nil {
@@ -304,7 +377,7 @@ func (e *Engine) FundBTC(ctx context.Context, swapID string) (*FundingResult, er
 		Watch:           receipt.Watch,
 		FeeRate:         receipt.FeeRate,
 		FeeSource:       receipt.FeeSource,
-		FeeTargetBlocks: e.Funding.FeeTargetBlocks,
+		FeeTargetBlocks: e.Funding.feeTargetBlocks(chain.BTC),
 		State:           swap.State,
 	}
 

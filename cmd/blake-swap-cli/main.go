@@ -2658,12 +2658,18 @@ func buildEngine() (*swap.Engine, func(), error) {
 	engine.Settlement.MaxPercent = settlementCapPercent
 	engine.Settlement.MaxSats = settlementCapSats
 
-	fundingTarget, err := fundingFeeTargetBlocksFromEnv(chain.Blake)
+	btcFundingTarget, err := fundingFeeTargetBlocksFromEnv(chain.BTC)
 	if err != nil {
 		return nil, cleanup, err
 	}
 
-	engine.Funding.FeeTargetBlocks = fundingTarget
+	blakeFundingTarget, err := fundingFeeTargetBlocksFromEnv(chain.Blake)
+	if err != nil {
+		return nil, cleanup, err
+	}
+
+	engine.Funding.FeeTargetBlocksBTC = btcFundingTarget
+	engine.Funding.FeeTargetBlocksBlake = blakeFundingTarget
 
 	engine.Funding.AutoMine = autoMine()
 

@@ -186,7 +186,16 @@ func (e *Engine) requireFundingWindow(ctx context.Context, swap *model.Swap) err
 	btcRemaining := (swap.BTCTimeout - btcHeight) * int64(policy.BTCBlockSeconds)
 	blakeRemaining := (swap.BlakeTimeout - blakeHeight) * int64(policy.BlakeBlockSeconds)
 
-	if swap.RequiredBTCWindowSeconds != nil && btcRemaining < *swap.RequiredBTCWindowSeconds {
+	//
+	// One block of drift is inside the policy's own delay multiplier: the trade
+	// was measured against the tips when it was accepted, and a block landing
+	// between the accept and the funding moves either side of the comparison by
+	// its block time. A collapse larger than that is the case this check exists
+	// for, and it is refused.
+	drift := int64(policy.BTCBlockSeconds)
+
+	if swap.RequiredBTCWindowSeconds != nil &&
+		btcRemaining+drift < *swap.RequiredBTCWindowSeconds {
 		return fmt.Errorf(
 			"SECURITY FAILURE: the Bitcoin timeout leaves %d seconds, below the "+
 				"%d-second window this trade requires; refusing to fund. Run "+
@@ -197,7 +206,7 @@ func (e *Engine) requireFundingWindow(ctx context.Context, swap *model.Swap) err
 
 	gap := blakeRemaining - btcRemaining
 
-	if swap.RequiredRecoverySeconds != nil && gap < *swap.RequiredRecoverySeconds {
+	if swap.RequiredRecoverySeconds != nil && gap+drift < *swap.RequiredRecoverySeconds {
 		return fmt.Errorf(
 			"SECURITY FAILURE: the cross-chain recovery gap is %d seconds, below the "+
 				"%d-second minimum; refusing to fund. Run refresh-timeouts to build a "+

@@ -75,6 +75,7 @@ func call(t *testing.T, p *Proxy, path, body string) *httptest.ResponseRecorder 
 	t.Helper()
 
 	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
 	recorder := httptest.NewRecorder()
 
 	p.ServeHTTP(recorder, request)
@@ -161,6 +162,93 @@ func TestNodeErrorBodyIsPassedThrough(t *testing.T) {
 
 	if !strings.Contains(response.Body.String(), "No such transaction") {
 		t.Fatalf("body = %s", response.Body.String())
+	}
+}
+
+// TestCrossOriginSimplePostIsRefused: a page on any origin can send a "simple"
+// cross-origin POST without a preflight, and text/plain is enough to make one. The proxy
+// holds the node's credentials, so that request is exactly the spending oracle the
+// allowlist is meant to be behind: it has to be refused before the body is read.
+func TestCrossOriginSimplePostIsRefused(t *testing.T) {
+	n := newNode(t)
+	p := newProxy(t, n)
+
+	body := `{"jsonrpc":"1.0","id":1,"method":"sendtoaddress","params":["bcrt1qexample",1]}`
+
+	send := func(origin, contentType, fetchSite string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/rpc/btc", strings.NewReader(body))
+		request.Host = "127.0.0.1:8787"
+		request.Header.Set("Content-Type", contentType)
+
+		if origin != "" {
+			request.Header.Set("Origin", origin)
+		}
+
+		if fetchSite != "" {
+			request.Header.Set("Sec-Fetch-Site", fetchSite)
+		}
+
+		recorder := httptest.NewRecorder()
+		p.ServeHTTP(recorder, request)
+
+		return recorder
+	}
+
+	if response := send("https://evil.example", "text/plain", ""); response.Code != http.StatusForbidden {
+		t.Fatalf("simple cross-origin POST = %d, want 403", response.Code)
+	}
+
+	if n.method != "" {
+		t.Fatalf("the cross-origin POST reached the node as %q", n.method)
+	}
+
+	// JSON does not make another origin acceptable; only the proxy's own origin does.
+	if response := send("https://evil.example", "application/json", ""); response.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin JSON POST = %d, want 403", response.Code)
+	}
+
+	if n.method != "" {
+		t.Fatalf("the cross-origin JSON POST reached the node as %q", n.method)
+	}
+
+	// A browser that declares itself cross-site is refused even without an Origin.
+	if response := send("", "application/json", "cross-site"); response.Code != http.StatusForbidden {
+		t.Fatalf("cross-site POST = %d, want 403", response.Code)
+	}
+
+	if n.method != "" {
+		t.Fatalf("the cross-site POST reached the node as %q", n.method)
+	}
+
+	// The app's own request: the page's origin matches the host it was served from, and
+	// the body is JSON with a charset parameter.
+	if response := send("http://127.0.0.1:8787", "application/json; charset=utf-8", "same-origin"); response.Code != http.StatusOK {
+		t.Fatalf("same-origin POST = %d: %s", response.Code, response.Body.String())
+	}
+
+	if n.method != "sendtoaddress" {
+		t.Fatalf("the same-origin POST reached the node as %q", n.method)
+	}
+}
+
+// TestJSONContentTypeIsRequired: the body check runs before the body is read, so a form
+// post or an empty body cannot be smuggled past it.
+func TestJSONContentTypeIsRequired(t *testing.T) {
+	n := newNode(t)
+	p := newProxy(t, n)
+
+	request := httptest.NewRequest(http.MethodPost, "/rpc/btc",
+		strings.NewReader(`{"method":"getblockcount"}`))
+	recorder := httptest.NewRecorder()
+
+	p.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("POST without a JSON Content-Type = %d, want 403", recorder.Code)
+	}
+
+	if n.method != "" {
+		t.Fatalf("a request without a JSON Content-Type reached the node as %q", n.method)
 	}
 }
 

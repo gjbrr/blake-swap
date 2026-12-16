@@ -21,8 +21,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -202,6 +204,25 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	//
+	// A browser attaches its credentials to a cross-origin POST only after a preflight,
+	// unless the request is a "simple" one. text/plain is simple, so without these
+	// checks any page could send sendtoaddress to the loopback proxy and the node's own
+	// Basic auth would carry it. Both refusals happen before the body is read and before
+	// the node is contacted.
+	//
+	if !contentTypeJSON(r.Header.Get("Content-Type")) {
+		http.Error(w, "Content-Type must be application/json", http.StatusForbidden)
+
+		return
+	}
+
+	if reason := crossOrigin(r); reason != "" {
+		http.Error(w, reason, http.StatusForbidden)
+
+		return
+	}
+
 	chainName, wallet, ok := parsePath(r.URL.Path)
 
 	if !ok {
@@ -293,6 +314,56 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(payload)
+}
+
+// contentTypeJSON reports whether a Content-Type names JSON.
+//
+// Parameters after the `;` are allowed, because a browser or a tool may add a charset
+// and the media type is what decides whether the body can be a JSON-RPC request.
+func contentTypeJSON(header string) bool {
+	if header == "" {
+		return false
+	}
+
+	mediaType, _, err := mime.ParseMediaType(header)
+
+	if err != nil {
+		return false
+	}
+
+	return mediaType == "application/json"
+}
+
+// crossOrigin reports why a request did not come from the proxy's own origin, or "" when
+// it may have.
+//
+// An absent Origin is not a browser request and is left to the allowlist and the rate
+// limit. A present Origin has to name the host the request was addressed to: that is the
+// only origin whose page can hold the chain path and node credentials by construction.
+// A cross-site Sec-Fetch-Site is refused by itself, so a browser that sent it cannot rely
+// on the Origin being omitted.
+func crossOrigin(r *http.Request) string {
+	if site := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); strings.EqualFold(site, "cross-site") {
+		return "cross-site request refused"
+	}
+
+	origin := r.Header.Get("Origin")
+
+	if origin == "" {
+		return ""
+	}
+
+	parsed, err := url.Parse(origin)
+
+	if err != nil || parsed.Host == "" {
+		return "unreadable Origin refused"
+	}
+
+	if !strings.EqualFold(parsed.Host, r.Host) {
+		return "Origin does not match this proxy"
+	}
+
+	return ""
 }
 
 // parsePath reads /rpc/<chain>[/wallet/<name>].

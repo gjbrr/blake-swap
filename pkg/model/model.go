@@ -48,6 +48,14 @@ type Swap struct {
 	BlakeTimeoutWindowSeconds *int64  `json:"blake_timeout_window_seconds"`
 	BobRecoverySeconds        *int64  `json:"bob_recovery_seconds"`
 
+	// The minimum windows this participant measured when it accepted the offer.
+	// They are local policy, not a counterparty promise: a funding command
+	// re-measures the trade against the current tips and refuses when one of
+	// them no longer holds. Absent on a record from before the fields existed,
+	// where nothing can be re-measured.
+	RequiredBTCWindowSeconds *int64 `json:"required_btc_window_seconds,omitempty"`
+	RequiredRecoverySeconds  *int64 `json:"required_recovery_seconds,omitempty"`
+
 	// TimeoutPlanStartedAt is when the current timeout plan began. The windows are
 	// relative to this instant, not to CreatedAt: a refresh recomputes the deadlines
 	// and moves the plan forward without rewriting when the swap was created. A record

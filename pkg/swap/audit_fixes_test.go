@@ -224,10 +224,13 @@ func TestFundingRefusesACollapsedWindow(t *testing.T) {
 	btcWindow := int64(3 * 3600)
 	blakeWindow := int64(5 * 3600)
 	recovery := int64(2 * 3600)
+	requiredBTC := int64(1 * 3600)
 
 	record.BTCTimeoutWindowSeconds = &btcWindow
 	record.BlakeTimeoutWindowSeconds = &blakeWindow
 	record.BobRecoverySeconds = &recovery
+	record.RequiredBTCWindowSeconds = &requiredBTC
+	record.RequiredRecoverySeconds = &recovery
 
 	// Bitcoin still has a full window; the BLAKE leg has almost run out, so the
 	// cross-chain recovery gap is what collapsed.

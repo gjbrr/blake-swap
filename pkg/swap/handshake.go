@@ -568,6 +568,16 @@ func (e *Engine) AcceptOffer(ctx context.Context, req AcceptRequest) (*AcceptRes
 	swap.BlakeBobPub = &blakeKey
 	swap.BTCBobPub = &btcKey
 
+	//
+	// Bob's own minimums are kept on the record: the funding command re-measures
+	// the trade against the current tips, and the quantity to compare against is
+	// what he required when he accepted, not a policy default recomputed later.
+	//
+	requiredBTC := check.RequiredBTCWindow
+	requiredRecovery := check.RequiredRecovery
+	swap.RequiredBTCWindowSeconds = &requiredBTC
+	swap.RequiredRecoverySeconds = &requiredRecovery
+
 	if err := swap.Validate(); err != nil {
 		return nil, err
 	}

@@ -156,8 +156,12 @@ func (e *Engine) fundOptions(ch chain.Chain) fund.Options {
 // against it, and the accept path cannot have created one: an offer without the window
 // fields is refused there.
 func (e *Engine) requireFundingWindow(ctx context.Context, swap *model.Swap) error {
-	if swap.BTCTimeoutWindowSeconds == nil || swap.BlakeTimeoutWindowSeconds == nil ||
-		swap.BobRecoverySeconds == nil {
+	//
+	// The minimums Bob measured at accept are the quantity that goes stale. A
+	// record from before they were stored cannot be re-measured; that is stated
+	// by the absence, not guessed from a policy the record does not carry.
+	//
+	if swap.RequiredBTCWindowSeconds == nil && swap.RequiredRecoverySeconds == nil {
 		return nil
 	}
 
@@ -179,29 +183,25 @@ func (e *Engine) requireFundingWindow(ctx context.Context, swap *model.Swap) err
 
 	policy := timeout.DefaultPolicy()
 
-	minimum, err := timeout.BuildPlan(btcHeight, blakeHeight, policy)
-
-	if err != nil {
-		return err
-	}
-
 	btcRemaining := (swap.BTCTimeout - btcHeight) * int64(policy.BTCBlockSeconds)
 	blakeRemaining := (swap.BlakeTimeout - blakeHeight) * int64(policy.BlakeBlockSeconds)
 
-	if btcRemaining < minimum.BTCWindowSeconds {
+	if swap.RequiredBTCWindowSeconds != nil && btcRemaining < *swap.RequiredBTCWindowSeconds {
 		return fmt.Errorf(
 			"SECURITY FAILURE: the Bitcoin timeout leaves %d seconds, below the "+
 				"%d-second window this trade requires; refusing to fund. Run "+
 				"refresh-timeouts to build a fresh plan",
-			btcRemaining, minimum.BTCWindowSeconds,
+			btcRemaining, *swap.RequiredBTCWindowSeconds,
 		)
 	}
 
-	if gap := blakeRemaining - btcRemaining; gap < minimum.BobRecoverySeconds {
+	gap := blakeRemaining - btcRemaining
+
+	if swap.RequiredRecoverySeconds != nil && gap < *swap.RequiredRecoverySeconds {
 		return fmt.Errorf(
 			"SECURITY FAILURE: the cross-chain recovery gap is %d seconds, below the "+
 				"%d-second minimum; refusing to fund. Run refresh-timeouts to build a "+
-				"fresh plan", gap, minimum.BobRecoverySeconds,
+				"fresh plan", gap, *swap.RequiredRecoverySeconds,
 		)
 	}
 

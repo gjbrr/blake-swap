@@ -517,7 +517,15 @@ func TestFetchMergesVerifiesAndSorts(t *testing.T) {
 		return time.Unix(1_700_000_200, 0)
 	}}
 
-	events, err := client.Fetch(context.Background(), Filter{Kinds: []int{1}, DTags: []string{swapID}, Limit: 20})
+	//
+	// The filter names the kind the events actually are. The stub relay answers
+	// with whatever it holds, and the client now drops anything the subscription
+	// would not have returned; asking for kind 1 here used to pass only because
+	// that check was missing.
+	//
+	events, err := client.Fetch(context.Background(), Filter{
+		Kinds: []int{int(newer.Kind)}, DTags: []string{swapID}, Limit: 20,
+	})
 
 	if err != nil {
 		t.Fatal(err)
@@ -666,4 +674,45 @@ func mustHex(value string) []byte {
 	}
 
 	return decoded
+}
+
+// TestFetchDropsEventsTheFilterWouldNotReturn: a relay answers what it likes, and the
+// subscription is a request rather than a guarantee. An event outside the filter must be
+// dropped, or a hostile relay widens every read it answers, and the relay-list read is
+// where that matters most: a stranger's list would be taken for the author's.
+func TestFetchDropsEventsTheFilterWouldNotReturn(t *testing.T) {
+	alice, err := NewKey(strings.Repeat("11", 32))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	swapID := "0123456789ab"
+
+	served, err := BuildCoordinationEvent(alice, swapID, "offer", message(swapID, "offer"), BuildOptions{
+		Expiration: 4000000000,
+		Mode:       ModeOff, CreatedAt: 1_700_000_100,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	relays := &echoRelay{events: map[string][]event.Event{"wss://a": {served}}}
+
+	client := &Client{Dialer: relays.dial, Relays: []string{"wss://a"}, Now: func() time.Time {
+		return time.Unix(1_700_000_200, 0)
+	}}
+
+	events, err := client.Fetch(context.Background(), Filter{
+		Kinds: []int{int(served.Kind) + 1}, DTags: []string{swapID}, Limit: 20,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(events) != 0 {
+		t.Fatalf("an event the filter would not have returned was accepted: %+v", events)
+	}
 }

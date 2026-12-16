@@ -1032,6 +1032,17 @@ type FetchReport struct {
 	Errors map[string]string
 }
 
+// matchesAnyFilter reports whether any one of the filters would have returned the event.
+func matchesAnyFilter(candidate event.Event, filters []Filter) bool {
+	for _, filter := range filters {
+		if filter.Matches(candidate) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // FetchReport queries every relay for several filters and reports the union.
 func (c *Client) FetchReport(ctx context.Context, filters ...Filter) (FetchReport, error) {
 	if len(c.Relays) == 0 {
@@ -1078,6 +1089,16 @@ func (c *Client) FetchReport(ctx context.Context, filters ...Filter) (FetchRepor
 					locations[candidate.ID] = append(locations[candidate.ID], relay)
 				}
 
+				continue
+			}
+
+			//
+			// A relay may answer a REQ with anything; the subscription is a
+			// request, not a guarantee. Without this check a hostile relay widens
+			// every read it answers, and for the relay-list read that means a
+			// stranger's list can be taken for the author's.
+			//
+			if !matchesAnyFilter(candidate, filters) {
 				continue
 			}
 
@@ -1160,6 +1181,11 @@ func hasRelay(relays []string, relay string) bool {
 // is given, which is the whole answer held in memory.
 const maxSubscriptionEvents = 4096
 
+// maxSubscriptionBytes bounds one subscription's payload. MaxEventBytes bounds one
+// event; a relay that ignores the limit can still send 4096 of them, so the reply as a
+// whole is bounded too.
+const maxSubscriptionBytes = 16 * 1024 * 1024
+
 // fetchFromRelay opens a subscription, reads until EOSE and closes it.
 func (c *Client) fetchFromRelay(ctx context.Context, relay string, filters ...Filter) ([]event.Event, error) {
 	conn, err := c.dial(ctx, relay)
@@ -1192,7 +1218,10 @@ func (c *Client) fetchFromRelay(ctx context.Context, relay string, filters ...Fi
 		return nil, err
 	}
 
-	var events []event.Event
+	var (
+		events []event.Event
+		total  int
+	)
 
 	for {
 		raw, err := conn.Receive(attemptCtx)
@@ -1266,6 +1295,28 @@ func (c *Client) fetchFromRelay(ctx context.Context, relay string, filters ...Fi
 
 			if err := json.Unmarshal(encoded, &candidate); err != nil {
 				continue
+			}
+
+			//
+			// The frame cap is one message. A relay is one subscription away
+			// from a multi-gigabyte allocation if that is the only bound: 4096
+			// events of 8 MB each is 32 GB. Both the event and the running
+			// total are capped here.
+			//
+			if len(encoded) > MaxEventBytes {
+				return events, fmt.Errorf(
+					"relay sent an event of %d bytes for one subscription, above the "+
+						"%d-byte limit", len(encoded), MaxEventBytes,
+				)
+			}
+
+			total += len(encoded)
+
+			if total > maxSubscriptionBytes {
+				return events, fmt.Errorf(
+					"relay sent more than %d bytes for one subscription",
+					maxSubscriptionBytes,
+				)
 			}
 
 			// Filter.Limit is advisory. A relay that ignores it and streams

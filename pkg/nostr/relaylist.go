@@ -107,6 +107,12 @@ func ParseRelayList(e event.Event, now time.Time) ([]string, error) {
 
 		seen[tag[1]] = true
 		relays = append(relays, tag[1])
+
+		if len(relays) > MaxRelayListEntries {
+			return nil, fmt.Errorf(
+				"relay list names more than %d relays", MaxRelayListEntries,
+			)
+		}
 	}
 
 	if len(relays) == 0 {
@@ -139,11 +145,21 @@ func FetchRelayList(ctx context.Context, client *Client, author string) ([]strin
 		return nil, err
 	}
 
-	if len(events) == 0 {
-		return nil, fmt.Errorf("no relay list published by %s", author)
+	//
+	// The filter asks for the author, but a relay answers what it likes. Take the
+	// first event the author actually signed: a list signed by somebody else is
+	// that person's preference, and adopting it would let a hostile default relay
+	// choose where this client reads and writes.
+	//
+	for _, candidate := range events {
+		if candidate.Pubkey != author {
+			continue
+		}
+
+		return ParseRelayList(candidate, time.Now())
 	}
 
-	return ParseRelayList(events[0], time.Now())
+	return nil, fmt.Errorf("no relay list published by %s", author)
 }
 
 // RelayURL reports whether a string is a relay URL this client will dial.

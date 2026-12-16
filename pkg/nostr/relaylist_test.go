@@ -4,11 +4,13 @@ package nostr_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gjbrr/blake-swap/pkg/event"
+	"github.com/gjbrr/blake-swap/pkg/keys"
 	"github.com/gjbrr/blake-swap/pkg/nostr"
 	"github.com/gjbrr/blake-swap/pkg/platform"
 	"github.com/gjbrr/blake-swap/pkg/relaystub"
@@ -141,5 +143,40 @@ func TestParseRelayListRefusesAnotherKind(t *testing.T) {
 
 	if _, err := nostr.ParseRelayList(built, time.Unix(1_700_000_100, 0)); err == nil {
 		t.Fatal("an event of another kind was read as a relay list")
+	}
+}
+
+// TestParseRelayListRefusesMoreThanTheCap: the writer enforces the entry cap, so the
+// reader has to as well. A list of a thousand relays from a hostile relay would fan
+// every later read out across all of them.
+func TestParseRelayListRefusesMoreThanTheCap(t *testing.T) {
+	key, err := nostr.NewKey(strings.Repeat("11", 32))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	built, err := nostr.BuildRelayList(key, []string{"wss://relay.one"}, 1_700_000_000)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for index := 0; index <= nostr.MaxRelayListEntries; index++ {
+		built.Tags = append(built.Tags, []string{"r", fmt.Sprintf("wss://relay.%d", index)})
+	}
+
+	signer, err := keys.FromSecretHex(key.Secret)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := event.Sign(&built, signer); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := nostr.ParseRelayList(built, time.Unix(1_700_000_100, 0)); err == nil {
+		t.Fatal("a relay list above the entry cap was accepted")
 	}
 }

@@ -13,7 +13,10 @@
 package nip44
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 
 	"git.smesh.lol/orly/pkg/nostr/crypto/encryption"
@@ -100,17 +103,42 @@ func Encrypt(conversationKey, plaintext, salt []byte) (string, error) {
 	return payload, nil
 }
 
+// ErrAuthentication is a payload whose MAC did not verify: it was sealed under a
+// different conversation key, or it was altered after sealing. It is deliberately
+// distinct from a payload that does not parse, because only one of those means
+// another writer owns the store rather than that the record is damaged.
+var ErrAuthentication = errors.New("the payload MAC did not verify")
+
 // Decrypt decrypts a payload with a conversation key.
 //
 // The payload is checked structurally first, so a truncated or future-version
-// payload is refused by name rather than surfacing as a MAC failure.
+// payload is refused by name rather than surfacing as a MAC failure. The MAC is
+// then checked here before the library's decrypt runs, because its error text is
+// the only thing that distinguishes a MAC failure from a malformed payload, and a
+// caller's recovery depends on that distinction.
 func Decrypt(conversationKey []byte, payload string) (string, error) {
 	if len(conversationKey) != 32 {
 		return "", refuse("conversation key must be 32 bytes")
 	}
 
-	if _, _, _, err := decodePayload(payload); err != nil {
+	salt, ciphertext, mac, err := decodePayload(payload)
+
+	if err != nil {
 		return "", err
+	}
+
+	_, _, auth, err := encryption.MessageKeys(conversationKey, salt)
+
+	if err != nil {
+		return "", fmt.Errorf("message keys: %w", err)
+	}
+
+	expected := hmac.New(sha256.New, auth)
+	expected.Write(salt)
+	expected.Write(ciphertext)
+
+	if !hmac.Equal(mac, expected.Sum(nil)) {
+		return "", fmt.Errorf("%w: the HMAC did not verify", ErrAuthentication)
 	}
 
 	plaintext, err := encryption.Decrypt(conversationKey, payload)

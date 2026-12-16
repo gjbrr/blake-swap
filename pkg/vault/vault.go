@@ -178,11 +178,16 @@ func Open(conversationKey []byte, recordKey, payload string) ([]byte, error) {
 	bound, err := nip44.Decrypt(conversationKey, payload)
 
 	if err != nil {
-		// A payload whose MAC does not verify was sealed under a different key or was
-		// altered. The caller can tell those apart from nothing here, but it can tell
-		// "this is not my record" from "this record is malformed", which is the
-		// distinction a recovery needs.
-		return nil, fmt.Errorf("%w: %v", ErrNotThisKey, err)
+		//
+		// Only a MAC failure means the payload was sealed under another key. A payload
+		// that does not parse at all is malformed, and reporting it as foreign sends an
+		// operator looking for another writer who never existed.
+		//
+		if errors.Is(err, nip44.ErrAuthentication) {
+			return nil, fmt.Errorf("%w: %v", ErrNotThisKey, err)
+		}
+
+		return nil, fmt.Errorf("%w: %v", ErrMalformedPayload, err)
 	}
 
 	raw := []byte(bound)
@@ -204,6 +209,11 @@ func Open(conversationKey []byte, recordKey, payload string) ([]byte, error) {
 // It is wrapped rather than returned bare so a caller can report a foreign record as
 // a foreign record, while the underlying reason stays in the message.
 var ErrNotThisKey = errors.New("the payload was not sealed under this key")
+
+// ErrMalformedPayload is a stored value that is not a NIP-44 payload at all: empty,
+// not base64, or too short. It is not evidence that another key sealed the record,
+// and treating it as one sends an operator to a recovery that does not apply.
+var ErrMalformedPayload = errors.New("the stored payload is not a valid sealed record")
 
 // MarshalHeader / UnmarshalHeader are helpers for storing the header as JSON.
 func (p Params) MarshalHeader() ([]byte, error) {

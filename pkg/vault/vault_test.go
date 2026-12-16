@@ -2,6 +2,7 @@ package vault
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -258,5 +259,49 @@ func TestHeaderRefusals(t *testing.T) {
 
 	if _, err := UnmarshalHeader([]byte("not json")); err == nil {
 		t.Fatal("a non-JSON header was accepted")
+	}
+}
+
+// TestMalformedPayloadIsNotAForeignRecord: a stored value that never was a NIP-44
+// payload says the record is damaged, not that another writer sealed it. The two have
+// different recoveries, so they must not share an error.
+func TestMalformedPayloadIsNotAForeignRecord(t *testing.T) {
+	key, _ := DeriveKey("passphrase", fastParams(t))
+
+	cases := map[string]string{
+		"empty":      "",
+		"not base64": "!!!! not base64 !!!!",
+	}
+
+	for name, payload := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := Open(key, "alice/abcdef123456", payload)
+
+			if err == nil {
+				t.Fatal("a malformed payload opened")
+			}
+
+			if errors.Is(err, ErrNotThisKey) {
+				t.Fatalf("a malformed payload was reported as a foreign record: %v", err)
+			}
+
+			if !errors.Is(err, ErrMalformedPayload) {
+				t.Fatalf("err = %v, want ErrMalformedPayload", err)
+			}
+		})
+	}
+
+	// A well-formed payload sealed under another key still means "not this key": the
+	// MAC verified against the other key, which is the evidence a foreign record has.
+	otherKey, _ := DeriveKey("other passphrase", fastParams(t))
+
+	payload, err := Seal(otherKey, "alice/abcdef123456", []byte("x"), stream(9, 64))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Open(key, "alice/abcdef123456", payload); !errors.Is(err, ErrNotThisKey) {
+		t.Fatalf("a foreign payload = %v, want ErrNotThisKey", err)
 	}
 }

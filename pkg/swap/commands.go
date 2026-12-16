@@ -34,11 +34,18 @@ func (e *Engine) ClaimBTC(ctx context.Context, swapID string) (*SettlementResult
 		return nil, fmt.Errorf("claim-btc requires state BTC_FUNDED")
 	}
 
-	// A claim the record already names is recovery, not a new reveal: the
-	// preimage is public and the only useful move is to get the claim mined. Only
+	public, err := e.claimIsPublic(ctx, swap, chain.BTC, e.BTC, htlc.Claim)
+
+	if err != nil {
+		return nil, err
+	}
+
+	// A claim that is already on the network is recovery, not a new reveal: the
+	// preimage is public and the only useful move is to get that claim mined. Only
 	// a claim that would publish the secret for the first time is raced against
-	// the refund.
-	if swap.BTCCLaimTxID == nil {
+	// the refund. A recorded txid alone is not evidence of that: the candidate is
+	// saved before the broadcast and kept when the broadcast fails.
+	if !public {
 		if err := e.requireClaimMargin(ctx, chain.BTC, e.BTC, swap.BTCTimeout); err != nil {
 			return nil, err
 		}
@@ -119,7 +126,13 @@ func (e *Engine) ClaimBlake(ctx context.Context, swapID string) (*SettlementResu
 		return nil, fmt.Errorf("claim-blake requires state BTC_CLAIMED")
 	}
 
-	if swap.BlakeClaimTxID == nil {
+	public, err := e.claimIsPublic(ctx, swap, chain.Blake, e.Blake, htlc.Claim)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if !public {
 		if err := e.requireClaimMargin(ctx, chain.Blake, e.Blake, swap.BlakeTimeout); err != nil {
 			return nil, err
 		}
@@ -259,6 +272,12 @@ func (e *Engine) RefundBlake(ctx context.Context, swapID string) (*SettlementRes
 		}
 	}
 
+	if swap.State == state.BlakeFunded {
+		if err := e.requireBTCNotLive(ctx, swap); err != nil {
+			return nil, err
+		}
+	}
+
 	recovered, err := e.requireRecoveredBranch(ctx, swap, chain.Blake, htlc.Refund)
 
 	if err != nil {
@@ -376,6 +395,37 @@ func (e *Engine) requireClaimMargin(
 	return nil
 }
 
+// claimIsPublic reports whether the claim this record names is already on the network.
+//
+// The claim margin exists to stop the first reveal of the preimage inside the refund
+// window. Once the claim is confirmed, or is sitting in a mempool, the secret is public
+// and the only useful action is to get that same claim mined, so the margin would refuse
+// the recovery it exists to allow.
+//
+// A recorded txid alone is not evidence of that. The candidate is saved before the
+// broadcast and kept when the broadcast fails, so a txid with no block hash and no
+// mempool entry names a transaction that never reached the network, and the retry is a
+// first reveal.
+func (e *Engine) claimIsPublic(
+	ctx context.Context, swap *model.Swap, ch chain.Chain, node Node, branch htlc.Branch,
+) (bool, error) {
+	fields := settlementFields(swap, ch, branch)
+
+	if fields.txid == nil || *fields.txid == "" {
+		return false, nil
+	}
+
+	if fields.blockHash != nil && *fields.blockHash != "" {
+		return true, nil
+	}
+
+	if node == nil {
+		return false, nil
+	}
+
+	return node.InMempool(ctx, *fields.txid)
+}
+
 func (e *Engine) beforeSettlement(
 	ctx context.Context, swap *model.Swap, ch chain.Chain, branch htlc.Branch,
 ) error {
@@ -427,6 +477,40 @@ func (e *Engine) finishRecovered(
 	result.State = swap.State
 
 	return result, nil
+}
+
+// requireBTCNotLive refuses a BLAKE refund while Bitcoin's leg could still be claimed.
+//
+// The record can be behind the chain: Bob may have funded Bitcoin without the
+// announcement arriving, and a refund built only from the local record would hand
+// Alice her BLAKE collateral back while Bob's sats sit in a contract she can still
+// claim. The decision table already refuses this pairing, and the command is not
+// allowed to be a second opinion.
+func (e *Engine) requireBTCNotLive(ctx context.Context, swap *model.Swap) error {
+	observation, err := observe.Observe(ctx, e.BTC, swap, chain.BTC, e.observeConfig(chain.BTC))
+
+	if err != nil {
+		return err
+	}
+
+	switch observation.Status {
+	case observe.Absent:
+		return nil
+	case observe.Spent:
+		if observation.Branch == htlc.Refund {
+			return nil
+		}
+
+		return fmt.Errorf(
+			"SECURITY FAILURE: the Bitcoin HTLC was spent by the %s branch; refusing "+
+				"to refund BLAKE", observation.Branch,
+		)
+	}
+
+	return fmt.Errorf(
+		"SECURITY FAILURE: the Bitcoin leg is %s; refusing to refund BLAKE while it "+
+			"can still be claimed", observation.Status,
+	)
 }
 
 // requireConfirmedBTCRefund re-proves Bob's Bitcoin refund on the active chain.
